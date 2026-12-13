@@ -343,11 +343,13 @@ pub fn error_page(ctx: &mut Ctx, scope: &Scope, status: u16) -> Option<(Option<u
     if ctx.redirects >= MAX_CYCLES {
         return None;
     }
-    // recursive_error_pages off: no error_page while serving an error page.
-    let recursive = scope.first(ctx, "recursive_error_pages").and_then(|d| d.arg(0)) == Some("on");
-    if ctx.vars.contains_key("\0error_page") && !recursive {
+    // An error_page that ran in a location with `recursive_error_pages off` blocks later ones. The flag is decided
+    // where the first error_page runs (so `recursive_error_pages on` + `error_page 418 = @named` lets the named
+    // location use its own error_page), matching the reference behaviour.
+    if ctx.vars.contains_key("\0error_page") {
         return None;
     }
+    let recursive = scope.first(ctx, "recursive_error_pages").and_then(|d| d.arg(0)) == Some("on");
     let target = scope.get(ctx, "error_page").into_iter().find_map(|d| {
         let n = d.args.len();
         if n < 2 {
@@ -371,7 +373,9 @@ pub fn error_page(ctx: &mut Ctx, scope: &Scope, status: u16) -> Option<(Option<u
         None => Some(status),
     };
     ctx.redirects += 1;
-    ctx.vars.insert("\0error_page".into(), "1".into());
+    if !recursive {
+        ctx.vars.insert("\0error_page".into(), "1".into());
+    }
     let uri = Template::new(&uri).eval(ctx);
     if uri.starts_with("http://") || uri.starts_with("https://") {
         let code = over_code.filter(|c| is_redirect_code(*c)).unwrap_or(302);
@@ -465,6 +469,25 @@ mod tests {
             o => panic!("{o:?}"),
         }
         assert!(matches!(process(&mut ctx(&r, "a.vn", "/gone")), Decision::Close));
+    }
+
+    #[test]
+    fn recursive_flag_comes_from_first_error_page() {
+        let r = rt("http { server { listen 80; server_name a.vn;
+            location / { recursive_error_pages on; error_page 418 = @p; return 418; }
+            location @p { error_page 404 /nf; return 404; }
+            location /x { error_page 418 = @p; return 418; }
+        } }");
+        let mut c = ctx(&r, "a.vn", "/");
+        let s = match process(&mut c) { Decision::Respond { .. } => c.scope_hint.clone().unwrap(), o => panic!("{o:?}") };
+        assert!(error_page(&mut c, &s, 418).is_some());
+        // after a recursive-on hop, a further error_page applies
+        assert!(error_page(&mut c, &s, 418).is_some());
+        // without recursive_error_pages, the second one is refused
+        let mut c = ctx(&r, "a.vn", "/x");
+        let s = match process(&mut c) { Decision::Respond { .. } => c.scope_hint.clone().unwrap(), o => panic!("{o:?}") };
+        assert!(error_page(&mut c, &s, 418).is_some());
+        assert!(error_page(&mut c, &s, 418).is_none());
     }
 
     #[test]
