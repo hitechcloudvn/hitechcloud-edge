@@ -1,0 +1,1 @@
+# TLS: rustls (Rust, memory-safe) for TCP; QUIC/HTTP3 via quiche (BoringSSL). No OpenSSL on the data path.

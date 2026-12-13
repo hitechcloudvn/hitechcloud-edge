@@ -1,0 +1,9 @@
+[Unit]
+Description=Archive rotated logs to MinIO WORM (SHA-256, object lock COMPLIANCE 400 d), prune local > 30 d
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hitechcloud-log-archive
+Nice=10
+IOSchedulingClass=idle

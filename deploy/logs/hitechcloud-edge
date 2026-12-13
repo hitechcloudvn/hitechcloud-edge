@@ -1,0 +1,10 @@
+# hitechcloud-edge own logs (access logs are under /var/log/nginx). Archived to MinIO WORM by hc-log-archive.
+/var/log/hitechcloud-edge/*.log {
+        daily
+        rotate 400
+        missingok
+        notifempty
+        compress
+        delaycompress
+        copytruncate
+}

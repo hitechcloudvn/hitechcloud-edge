@@ -1,0 +1,69 @@
+//! Request-processing engine: variables, rewrite phases, location selection, content handlers.
+pub mod phase;
+pub mod request;
+pub mod vars;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::conf::model::Http;
+use vars::{GeoVar, MapVar};
+
+/// http-level variable tables (map, geo) compiled from the configuration.
+#[derive(Debug, Default)]
+pub struct Tables {
+    pub maps: HashMap<String, Arc<MapVar>>,
+    pub geos: HashMap<String, Arc<GeoVar>>,
+}
+
+impl Tables {
+    pub fn build(http: &Http) -> Result<Tables, String> {
+        let mut t = Tables::default();
+        for d in &http.directives {
+            match d.name.as_str() {
+                "map" => {
+                    let (n, m) = MapVar::build(d)?;
+                    t.maps.insert(n, Arc::new(m));
+                }
+                "geo" => {
+                    let (n, g) = GeoVar::build(d)?;
+                    t.geos.insert(n, Arc::new(g));
+                }
+                _ => {}
+            }
+        }
+        Ok(t)
+    }
+}
+
+/// Everything a request needs from the loaded configuration (swapped atomically on reload).
+#[derive(Debug)]
+pub struct Runtime {
+    pub http: Http,
+    pub tables: Tables,
+    pub geoip: Option<crate::geoip::GeoIp>,
+    pub scripts: phase::Scripts,
+    pub upstreams: std::sync::Arc<crate::proxy::upstream::Upstreams>,
+    pub types: crate::content::Types,
+    pub cache_zones: crate::cache::Zones,
+    pub limits: crate::limit::Zones,
+    pub waf: crate::waf::Rules,
+    pub log_formats: std::collections::HashMap<String, crate::log::Format>,
+    pub hostname: String,
+}
+
+impl Runtime {
+    pub fn build(http: Http) -> Result<Runtime, String> {
+        let tables = Tables::build(&http)?;
+        let geoip = crate::geoip::GeoIp::build(&http.directives)?;
+        let scripts = phase::Scripts::build(&http.servers)?;
+        let upstreams = std::sync::Arc::new(crate::proxy::upstream::Upstreams::build(&http.directives)?);
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
+        let types = crate::content::Types::build(&http.directives);
+        let log_formats = crate::log::formats(&http.directives);
+        let cache_zones = crate::cache::Zones::build(&http.directives)?;
+        let limits = crate::limit::Zones::build(&http.directives)?;
+        let waf = crate::waf::Rules::build(&http.directives, &http.servers)?;
+        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname })
+    }
+}

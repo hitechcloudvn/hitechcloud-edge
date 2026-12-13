@@ -1,0 +1,675 @@
+//! The Pingora service: one per listening socket, running the nginx phases for every request.
+//!
+//! Content handlers:
+//! - `proxy_pass` → Pingora's proxy pipeline (streaming, websocket upgrade, upstream keepalive pool);
+//!   when `proxy_intercept_errors on` → [`Edge::proxy_buffered`] (request body buffered so an intercepted
+//!   status can be re-served through `error_page` — nginx's `error_page 418 502 = @backend` delegate pattern).
+//! - `return` / redirects / error pages → written directly.
+//! - static files and FastCGI → [`crate::content`].
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use pingora::connectors::http::Connector;
+use pingora::http::{RequestHeader, ResponseHeader};
+use pingora::prelude::*;
+use pingora::protocols::http::client::HttpSession as ClientSession;
+use pingora::proxy::{FailToProxy, ProxyHttp, Session};
+use pingora::upstreams::peer::HttpPeer;
+use pingora::{Error, ErrorSource, ErrorType};
+
+use crate::conf::model::VirtualHosts;
+use crate::engine::phase::{self, Decision, Scope};
+use crate::engine::request::{normalize_host, Ctx, ReqInfo, TlsInfo};
+use crate::engine::Runtime;
+use crate::proxy::pass::{self, Target};
+use crate::proxy::upstream::{parse_time, Peer};
+
+pub struct Edge {
+    pub rt: Arc<Runtime>,
+    pub vhosts: Arc<VirtualHosts>,
+    /// Socket is TLS (or served as https in --plain-tls test mode).
+    pub https: bool,
+    pub connector: Arc<Connector>,
+    pub conn_seq: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub ctx: Option<Ctx>,
+    pub scope: Scope,
+    pub target: Option<Target>,
+    pub tried: Vec<SocketAddr>,
+    pub peer: Option<Arc<Peer>>,
+    pub close: bool,
+    pub upstream_start: Option<Instant>,
+    pub body_buf: Option<Bytes>,
+    /// limit_req/limit_conn ran (once per main request, like nginx).
+    pub limited: bool,
+    pub conn_guard: Option<crate::limit::ConnGuard>,
+    /// counted in the in-flight gauge (released in logging()).
+    pub counted: bool,
+    /// custom firewall rules ran (once per main request).
+    pub fw_done: bool,
+}
+
+/// nginx's built-in error page (server_tokens off).
+pub fn error_body(status: u16) -> Option<String> {
+    let reason = reason(status);
+    if status < 300 || status == 304 || reason.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<html>\r\n<head><title>{status} {reason}</title></head>\r\n<body>\r\n<center><h1>{status} {reason}</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+    ))
+}
+
+pub fn reason(status: u16) -> &'static str {
+    match status {
+        494 => "Request Header Or Cookie Too Large",
+        495 => "The SSL certificate error",
+        496 => "No required SSL certificate was sent",
+        497 => "The plain HTTP request was sent to HTTPS port",
+        _ => http::StatusCode::from_u16(status).ok().and_then(|s| s.canonical_reason()).unwrap_or(""),
+    }
+}
+
+fn err(status: u16, why: impl Into<String>) -> Box<Error> {
+    let mut e = Error::explain(ErrorType::HTTPStatus(status), why.into());
+    e.esource = ErrorSource::Internal;
+    e
+}
+
+impl Edge {
+    fn request_info(&self, session: &Session) -> ReqInfo {
+        let h = session.req_header();
+        let protocol = match h.version {
+            http::Version::HTTP_10 => "HTTP/1.0",
+            http::Version::HTTP_2 => "HTTP/2.0",
+            http::Version::HTTP_3 => "HTTP/3.0",
+            _ => "HTTP/1.1",
+        };
+        let request_uri = h.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
+        let headers = h
+            .headers
+            .iter()
+            .map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+            .collect::<Vec<_>>();
+        let mut headers = headers;
+        // HTTP/2 carries the host in :authority.
+        if !headers.iter().any(|(n, _)| n == "host") {
+            if let Some(a) = h.uri.authority() {
+                headers.push(("host".into(), a.as_str().to_string()));
+            }
+        }
+        let inet = |a: Option<&pingora::protocols::l4::socket::SocketAddr>| {
+            a.and_then(|a| a.as_inet().copied()).unwrap_or_else(|| "0.0.0.0:0".parse().expect("addr"))
+        };
+        let tls = session.digest().and_then(|d| d.ssl_digest.as_ref()).map(|s| TlsInfo {
+            protocol: crate::tls::protocol_name(&s.version),
+            cipher: crate::tls::cipher_name(&s.cipher),
+            server_name: s.sni.clone().unwrap_or_default(),
+            client_verify: if s.cert_digest.is_empty() { "NONE".into() } else { "SUCCESS".into() },
+            client_s_dn: s.organization.clone().unwrap_or_default(),
+            early_data: false,
+            group: s.extension.get::<pingora::protocols::tls::digest::KxGroup>().map(|g| g.0.clone()),
+        });
+        ReqInfo {
+            method: h.method.as_str().to_string(),
+            https: self.https,
+            protocol: protocol.into(),
+            request_uri,
+            headers,
+            peer: inet(session.client_addr()),
+            local: inet(session.server_addr()),
+            tls,
+            request_id: format!("{:032x}", rand_id()),
+            started: Instant::now(),
+            started_wall: SystemTime::now(),
+            connection: self.conn_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            connection_requests: 1,
+        }
+    }
+
+    /// Writes a complete response (direct return / error page).
+    async fn respond(&self, session: &mut Session, st: &mut State, status: u16, body: Option<String>, location: Option<String>) -> Result<()> {
+        let ctx = st.ctx.as_mut().expect("ctx");
+        let mut resp = ResponseHeader::build(status, None)?;
+        let body = match body {
+            Some(b) => Some((b, false)),
+            None => error_body(status).map(|mut b| {
+                // msie_padding on: nginx pads error pages for MSIE and Chrome (friendly error pages).
+                let ua = ctx.req.header("user-agent").unwrap_or("");
+                if status >= 400 && (ua.contains("MSIE ") || ua.contains("Chrome/")) {
+                    for _ in 0..6 {
+                        b.push_str("<!-- a padding to disable MSIE and Chrome friendly error page -->\r\n");
+                    }
+                }
+                (b, true)
+            }),
+        };
+        if let Some(l) = location {
+            // Relative redirects become absolute like nginx (absolute_redirect on).
+            let l = if l.starts_with('/') { format!("{}://{}{l}", ctx.scheme(), ctx.host) } else { l };
+            resp.insert_header("Location", l)?;
+        }
+        let ct = if body.as_ref().is_some_and(|(_, builtin)| *builtin) {
+            "text/html".to_string()
+        } else {
+            // nginx (ngx_http_set_content_type): by the extension of $uri, else default_type.
+            let uri = ctx.uri.clone();
+            crate::content::mime(ctx, &st.scope, &uri)
+        };
+        if body.is_some() {
+            resp.insert_header("Content-Type", ct)?;
+        }
+        let bytes = body.map(|(b, _)| Bytes::from(b)).unwrap_or_default();
+        resp.insert_header("Content-Length", bytes.len().to_string())?;
+        pass::finish_headers(ctx, &st.scope, &mut resp);
+        let head = ctx.method == "HEAD";
+        ctx.resp.body_bytes_sent = if head { 0 } else { bytes.len() as u64 };
+        session.write_response_header(Box::new(resp), head || bytes.is_empty()).await?;
+        if !head && !bytes.is_empty() {
+            session.write_response_body(Some(bytes), true).await?;
+        }
+        Ok(())
+    }
+
+    /// Runs decisions until something is served. Ok(true) = response written; Ok(false) = proceed with the
+    /// Pingora proxy pipeline to `st.target`.
+    async fn serve(&self, session: &mut Session, st: &mut State, mut decision: Decision, mut status_override: Option<u16>) -> Result<bool> {
+        loop {
+            match decision {
+                Decision::Close => {
+                    st.close = true;
+                    return Err(Error::explain(ErrorType::ConnectionClosed, "return 444"));
+                }
+                Decision::Respond { status, body, location } => {
+                    let ctx = st.ctx.as_mut().expect("ctx");
+                    if let Some(s) = ctx.scope_hint.take() {
+                        st.scope = s;
+                    }
+                    if body.is_none() && location.is_none() && status >= 400 {
+                        let scope = st.scope.clone();
+                        if let Some((over, d)) = phase::error_page(ctx, &scope, status) {
+                            if let Decision::Content(s) = &d {
+                                st.scope = s.clone();
+                            }
+                            status_override = over;
+                            ctx.status_override = over.filter(|o| *o >= 400 || *o < 300);
+                            decision = d;
+                            continue;
+                        }
+                    }
+                    let status = status_override.filter(|_| status < 300 || status >= 400).unwrap_or(status);
+                    self.respond(session, st, status, body, location).await?;
+                    return Ok(true);
+                }
+                Decision::Content(scope) => {
+                    st.scope = scope;
+                    let ctx = st.ctx.as_mut().expect("ctx");
+                    if !st.fw_done && !ctx.internal {
+                        st.fw_done = true;
+                        if let crate::firewall::Verdict::Block(code) = crate::firewall::check(ctx) {
+                            decision = if code == 444 { Decision::Close } else { Decision::Respond { status: code, body: None, location: None } };
+                            continue;
+                        }
+                    }
+                    let ctx = st.ctx.as_mut().expect("ctx");
+                    if ctx.waf.is_none() && !ctx.internal {
+                        if let Some(i) = self.waf_request(session, ctx, &st.scope).await? {
+                            decision = i;
+                            continue;
+                        }
+                    }
+                    let ctx = st.ctx.as_mut().expect("ctx");
+                    if !st.limited {
+                        st.limited = true;
+                        match crate::limit::check(ctx, &st.scope) {
+                            crate::limit::Verdict::Reject(code) => {
+                                decision = Decision::Respond { status: code, body: None, location: None };
+                                continue;
+                            }
+                            crate::limit::Verdict::Pass { delay, guard } => {
+                                st.conn_guard = guard;
+                                if !delay.is_zero() {
+                                    tokio::time::sleep(delay).await;
+                                }
+                            }
+                        }
+                    }
+                    let ctx = st.ctx.as_mut().expect("ctx");
+                    if let Some(code) = crate::content::access(ctx, &st.scope) {
+                        decision = Decision::Respond { status: code, body: None, location: None };
+                        continue;
+                    }
+                    if let Some(o) = crate::content::try_files(ctx, &st.scope) {
+                        decision = match o {
+                            crate::content::Outcome::Status(s) => Decision::Respond { status: s, body: None, location: None },
+                            crate::content::Outcome::Internal(uri) => {
+                                ctx.redirects += 1;
+                                ctx.internal = true;
+                                if uri.starts_with('@') {
+                                    phase::process_named(ctx, &uri)
+                                } else {
+                                    let (p, q) = uri.split_once('?').map(|(p, q)| (p.to_string(), q.to_string())).unwrap_or((uri, ctx.args.clone()));
+                                    ctx.uri = p;
+                                    ctx.args = q;
+                                    phase::process(ctx)
+                                }
+                            }
+                            _ => Decision::Respond { status: 500, body: None, location: None },
+                        };
+                        continue;
+                    }
+                    match pass::target(ctx, &st.scope) {
+                        Err(e) => {
+                            log::error!("{e}");
+                            decision = Decision::Respond { status: 500, body: None, location: None };
+                            continue;
+                        }
+                        Ok(Some(t)) => {
+                            let buffered = t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some();
+                            st.target = Some(t);
+                            if !buffered {
+                                return Ok(false);
+                            }
+                            match self.proxy_buffered(session, st, status_override).await? {
+                                None => return Ok(true),
+                                Some((over, d)) => {
+                                    status_override = over;
+                                    if let Some(c) = st.ctx.as_mut() {
+                                        c.status_override = over.filter(|o| *o >= 400 || *o < 300);
+                                    }
+                                    decision = d;
+                                    continue;
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            let ctx = st.ctx.as_mut().expect("ctx");
+                            match crate::content::serve(ctx, &st.scope, session).await? {
+                                crate::content::Outcome::Done => return Ok(true),
+                                crate::content::Outcome::Status(s) => {
+                                    decision = Decision::Respond { status: s, body: None, location: None };
+                                    continue;
+                                }
+                                crate::content::Outcome::Redirect(s, l) => {
+                                    decision = Decision::Respond { status: s, body: None, location: Some(l) };
+                                    continue;
+                                }
+                                crate::content::Outcome::Internal(uri) => {
+                                    let ctx = st.ctx.as_mut().expect("ctx");
+                                    ctx.redirects += 1;
+                                    if ctx.redirects > 10 {
+                                        decision = Decision::Respond { status: 500, body: None, location: None };
+                                        continue;
+                                    }
+                                    ctx.internal = true;
+                                    if let Some(n) = uri.strip_prefix('@') {
+                                        decision = phase::process_named(ctx, &format!("@{n}"));
+                                    } else {
+                                        let (p, q) = uri.split_once('?').map(|(p, q)| (p.to_string(), q.to_string())).unwrap_or((uri, ctx.args.clone()));
+                                        ctx.uri = p;
+                                        ctx.args = q;
+                                        decision = phase::process(ctx);
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn make_peer(t: &Target, p: &Peer) -> HttpPeer {
+        let sni = t.proxy_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(&t.proxy_host).trim_matches(['[', ']']).to_string();
+        let mut peer = HttpPeer::new(p.addr, t.tls, sni);
+        peer.options.connection_timeout = Some(t.connect_timeout);
+        peer.options.read_timeout = Some(t.read_timeout);
+        peer.options.write_timeout = Some(t.send_timeout);
+        peer.options.idle_timeout = Some(t.upstream.keepalive_timeout);
+        peer.options.verify_cert = false;
+        peer.options.verify_hostname = false;
+        peer
+    }
+
+    /// ModSecurity request phases (connection, URI, headers, body). Some(decision) = intervention.
+    async fn waf_request(&self, session: &mut Session, ctx: &mut Ctx, scope: &Scope) -> Result<Option<Decision>> {
+        let hdr = session.req_header().clone();
+        let Some((mut tx, mut it)) = crate::waf::begin(ctx, scope, &hdr) else { return Ok(None) };
+        if it.is_none() {
+            // read the body completely (bounded by client_max_body_size, checked by the caller) before upstream.
+            let mut buf = Vec::new();
+            while let Some(c) = session.read_request_body().await? {
+                buf.extend_from_slice(&c);
+            }
+            it = crate::waf::request_body(&mut tx, &buf);
+            ctx.prebody = Some(Bytes::from(buf));
+        }
+        ctx.waf = Some(Arc::new(std::sync::Mutex::new(tx)));
+        Ok(it.map(|i| match i {
+            crate::waf::Intervention::Status(s) => Decision::Respond { status: s, body: None, location: None },
+            crate::waf::Intervention::Redirect(s, u) => Decision::Respond { status: s, body: None, location: Some(u) },
+        }))
+    }
+
+    /// Proxies with a buffered request body; intercepted error statuses go through error_page.
+    /// Ok(None) = response written; Ok(Some(decision)) = error_page redirect to run.
+    async fn proxy_buffered(&self, session: &mut Session, st: &mut State, status_override: Option<u16>) -> Result<Option<(Option<u16>, Decision)>> {
+        // Buffer the client body once (kept for replays).
+        let ctx = st.ctx.as_mut().expect("ctx");
+        if ctx.resp.request_body.is_none() {
+            let mut buf = Vec::new();
+            while let Some(chunk) = crate::content::next_body_chunk(ctx, session).await? {
+                buf.extend_from_slice(&chunk);
+            }
+            ctx.resp.request_body = Some(String::from_utf8_lossy(&buf).into_owned());
+            ctx.vars.insert("\0body".into(), String::new());
+            st.body_buf = Some(Bytes::from(buf));
+        }
+        let body = st.body_buf.clone().unwrap_or_default();
+        let t = st.target.clone().expect("target");
+        let client = session.req_header().clone();
+        let mut req = pass::upstream_request(ctx, &st.scope, &t, &client).map_err(|e| err(500, e))?;
+        if ctx.method == "GET" || ctx.method == "HEAD" {
+            if body.is_empty() {
+                req.remove_header("Content-Length");
+                req.remove_header("Transfer-Encoding");
+            }
+        } else {
+            req.remove_header("Transfer-Encoding");
+            req.insert_header("Content-Length", body.len().to_string())?;
+        }
+        let mut tried = Vec::new();
+        let (mut up, peer, p) = loop {
+            let Some(p) = t.upstream.select(ctx.remote.ip(), &tried) else {
+                let scope = st.scope.clone();
+                return Ok(Some(match phase::error_page(ctx, &scope, 502) {
+                    Some(x) => x,
+                    None => (None, Decision::Respond { status: 502, body: None, location: None }),
+                }));
+            };
+            tried.push(p.addr);
+            let peer = Self::make_peer(&t, &p);
+            let started = Instant::now();
+            let attempt = async {
+                let (mut s, _) = self.connector.get_http_session(&peer).await?;
+                s.write_request_header(Box::new(req.clone())).await?;
+                if !body.is_empty() {
+                    s.write_request_body(body.clone(), true).await?;
+                }
+                s.finish_request_body().await?;
+                s.read_response_header().await?;
+                Ok::<ClientSession, Box<Error>>(s)
+            };
+            p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match attempt.await {
+                Ok(s) => {
+                    p.report_success();
+                    ctx.resp.upstream_addr = Some(p.addr.to_string());
+                    ctx.resp.upstream_header_time = Some(format!("{:.3}", started.elapsed().as_secs_f64()));
+                    break (s, peer, p);
+                }
+                Err(e) => {
+                    p.report_failure();
+                    log::error!("upstream {} failed: {e}", p.addr);
+                    let timeout = matches!(e.etype(), ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout);
+                    if tried.len() >= t.upstream.peers.len() || timeout {
+                        let code = if timeout { 504 } else { 502 };
+                        ctx.resp.upstream_status = Some(code.to_string());
+                        let scope = st.scope.clone();
+                        return Ok(Some(match phase::error_page(ctx, &scope, code) {
+                            Some(x) => x,
+                            None => (None, Decision::Respond { status: code, body: None, location: None }),
+                        }));
+                    }
+                }
+            }
+        };
+        let mut resp = up.response_header().cloned().ok_or_else(|| err(502, "no upstream header"))?;
+        let status = resp.status.as_u16();
+        ctx.resp.upstream_status = Some(status.to_string());
+        if t.intercept_errors && status >= 300 {
+            let scope = st.scope.clone();
+            if let Some(x) = phase::error_page(ctx, &scope, status) {
+                up.shutdown().await;
+                let _ = p;
+                return Ok(Some(x));
+            }
+        }
+        if let Some(o) = status_override {
+            resp.set_status(o)?;
+        }
+        pass::upstream_response(ctx, &st.scope, &t, &mut resp);
+        let head = ctx.method == "HEAD";
+        let mut done = up.response_done() || head;
+        session.write_response_header(Box::new(resp), done).await?;
+        let mut sent = 0u64;
+        while !done {
+            match up.read_response_body().await? {
+                Some(b) => {
+                    sent += b.len() as u64;
+                    session.write_response_body(Some(b), false).await?;
+                }
+                None => {
+                    session.write_response_body(None, true).await?;
+                    done = true;
+                }
+            }
+        }
+        ctx.resp.body_bytes_sent = sent;
+        ctx.resp.upstream_response_time = ctx.resp.upstream_header_time.clone();
+        self.connector.release_http_session(up, &peer, Some(t.upstream.keepalive_timeout)).await;
+        Ok(None)
+    }
+}
+
+fn rand_id() -> u128 {
+    use std::hash::{BuildHasher, Hasher};
+    let a = std::collections::hash_map::RandomState::new().build_hasher().finish() as u128;
+    let b = std::collections::hash_map::RandomState::new().build_hasher().finish() as u128;
+    (a << 64) | b
+}
+
+#[async_trait]
+impl ProxyHttp for Edge {
+    type CTX = State;
+
+    fn new_ctx(&self) -> State {
+        State::default()
+    }
+
+    fn init_downstream_modules(&self, modules: &mut pingora::modules::http::HttpModules) {
+        // nginx gzip semantics (gzip only, per-response decision) instead of Pingora's default module.
+        modules.add_module(Box::new(crate::waf_module::WafBuilder));
+        modules.add_module(Box::new(crate::subfilter::SubFilterBuilder));
+        modules.add_module(Box::new(crate::gzip::NginxGzipBuilder));
+    }
+
+    async fn request_filter(&self, session: &mut Session, st: &mut State) -> Result<bool> {
+        crate::metrics::ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        st.counted = true;
+        let info = self.request_info(session);
+        let host = info.header("host").map(normalize_host).unwrap_or_default();
+        let server = self.vhosts.find(&host).clone();
+        let remote = info.peer;
+        let mut info = info;
+        // nginx: with `underscores_in_headers off` (default) and `ignore_invalid_headers on` (default),
+        // request headers whose name contains "_" are dropped — not visible as $http_*, not proxied.
+        let flag = |name: &str, def: bool| {
+            server.directives.iter().chain(self.rt.http.directives.iter()).find(|d| d.name == name).and_then(|d| d.arg(0)).map(|v| v == "on").unwrap_or(def)
+        };
+        if !flag("underscores_in_headers", false) && flag("ignore_invalid_headers", true) {
+            let bad: Vec<String> = session.req_header().headers.keys().map(|k| k.as_str().to_string()).filter(|k| k.contains('_')).collect();
+            for k in &bad {
+                session.req_header_mut().remove_header(k.as_str());
+            }
+            if !bad.is_empty() {
+                info.headers.retain(|(n, _)| !n.contains('_'));
+            }
+        }
+        let mut ctx = Ctx::new(self.rt.clone(), info, server, remote);
+        crate::content::real_ip(&mut ctx);
+        // client_max_body_size (server/http level; location level checked again in content).
+        let limit = crate::content::body_limit(&ctx, &Scope::default());
+        st.ctx = Some(ctx);
+        let ctx = st.ctx.as_mut().expect("ctx");
+        if let Some(cl) = ctx.req.header("content-length").and_then(|v| v.parse::<u64>().ok()) {
+            if limit > 0 && cl > limit {
+                return self.serve(session, st, Decision::Respond { status: 413, body: None, location: None }, None).await;
+            }
+        }
+        if crate::engine::request::normalize_uri(&ctx.uri).is_none() {
+            return self.serve(session, st, Decision::Respond { status: 400, body: None, location: None }, None).await;
+        }
+        let d = phase::process(ctx);
+        if let Decision::Content(s) = &d {
+            st.scope = s.clone();
+            let l = crate::content::body_limit(st.ctx.as_ref().expect("ctx"), s);
+            let ctx = st.ctx.as_ref().expect("ctx");
+            if let Some(cl) = ctx.req.header("content-length").and_then(|v| v.parse::<u64>().ok()) {
+                if l > 0 && cl > l {
+                    return self.serve(session, st, Decision::Respond { status: 413, body: None, location: None }, None).await;
+                }
+            }
+        }
+        self.serve(session, st, d, None).await
+    }
+
+    async fn upstream_peer(&self, _session: &mut Session, st: &mut State) -> Result<Box<HttpPeer>> {
+        let t = st.target.as_ref().ok_or_else(|| err(500, "no target"))?;
+        let ip = st.ctx.as_ref().expect("ctx").remote.ip();
+        let p = t.upstream.select(ip, &st.tried).ok_or_else(|| {
+            let mut e = Error::explain(ErrorType::ConnectNoRoute, "no live upstreams");
+            e.esource = ErrorSource::Upstream;
+            e
+        })?;
+        st.tried.push(p.addr);
+        p.active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let peer = Self::make_peer(t, &p);
+        if let Some(old) = st.peer.replace(p) {
+            old.active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        st.upstream_start = Some(Instant::now());
+        let ctx = st.ctx.as_mut().expect("ctx");
+        let a = peer._address.to_string();
+        ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
+            Some(prev) => format!("{prev}, {a}"),
+            None => a,
+        });
+        Ok(Box::new(peer))
+    }
+
+    async fn upstream_request_filter(&self, session: &mut Session, upstream_request: &mut RequestHeader, st: &mut State) -> Result<()> {
+        let t = st.target.clone().ok_or_else(|| err(500, "no target"))?;
+        let ctx = st.ctx.as_mut().expect("ctx");
+        *upstream_request = pass::upstream_request(ctx, &st.scope, &t, session.req_header()).map_err(|e| err(500, e))?;
+        Ok(())
+    }
+
+    async fn upstream_response_filter(&self, _session: &mut Session, resp: &mut ResponseHeader, st: &mut State) -> Result<()> {
+        if let Some(p) = &st.peer {
+            p.report_success();
+        }
+        let ctx = st.ctx.as_mut().expect("ctx");
+        ctx.resp.upstream_status = Some(resp.status.as_u16().to_string());
+        if let Some(s) = st.upstream_start {
+            ctx.resp.upstream_header_time = Some(format!("{:.3}", s.elapsed().as_secs_f64()));
+        }
+        let t = st.target.clone().expect("target");
+        pass::upstream_response(ctx, &st.scope, &t, resp);
+        Ok(())
+    }
+
+    fn fail_to_connect(&self, _session: &mut Session, _peer: &HttpPeer, st: &mut State, mut e: Box<Error>) -> Box<Error> {
+        if let Some(p) = &st.peer {
+            p.report_failure();
+        }
+        let total = st.target.as_ref().map(|t| t.upstream.peers.len()).unwrap_or(0);
+        if st.tried.len() < total {
+            e.set_retry(true);
+        }
+        e
+    }
+
+    async fn fail_to_proxy(&self, session: &mut Session, e: &Error, st: &mut State) -> FailToProxy {
+        if st.close {
+            return FailToProxy { error_code: 0, can_reuse_downstream: false };
+        }
+        let code = match e.etype() {
+            ErrorType::HTTPStatus(c) => *c,
+            ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout if e.esource() == &ErrorSource::Upstream => 504,
+            _ => match e.esource() {
+                ErrorSource::Upstream => 502,
+                ErrorSource::Downstream => match e.etype() {
+                    ErrorType::WriteError | ErrorType::ReadError | ErrorType::ConnectionClosed => 0,
+                    _ => 400,
+                },
+                _ => 500,
+            },
+        };
+        if let Some(p) = &st.peer {
+            if code == 502 || code == 504 {
+                p.report_failure();
+            }
+        }
+        if code > 0 && st.ctx.is_some() && session.response_written().is_none() {
+            if let Some(ctx) = st.ctx.as_mut() {
+                if code >= 502 {
+                    ctx.resp.upstream_status = Some(code.to_string());
+                }
+            }
+            let r = self.serve(session, st, Decision::Respond { status: code, body: None, location: None }, None).await;
+            if let Err(e2) = r {
+                log::error!("error page failed: {e2}");
+            }
+        } else if code > 0 && session.response_written().is_none() {
+            let _ = session.respond_error(code).await;
+        }
+        FailToProxy { error_code: code, can_reuse_downstream: false }
+    }
+
+    async fn logging(&self, session: &mut Session, _e: Option<&Error>, st: &mut State) {
+        if std::mem::take(&mut st.counted) {
+            crate::metrics::ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(p) = st.peer.take() {
+            p.active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(ctx) = st.ctx.as_mut() {
+            if let Some(r) = session.response_written() {
+                ctx.resp.status = r.status.as_u16();
+            }
+            ctx.resp.body_bytes_sent = ctx.resp.body_bytes_sent.max(session.body_bytes_sent() as u64);
+            if let (Some(s), true) = (st.upstream_start, ctx.resp.upstream_response_time.is_none()) {
+                ctx.resp.upstream_response_time = Some(format!("{:.3}", s.elapsed().as_secs_f64()));
+            }
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                crate::metrics::observe(ctx.resp.status, ctx.req.started.elapsed().as_millis() as u64);
+                crate::metrics::BYTES_SENT.fetch_add(session.body_bytes_sent() as u64, Relaxed);
+                if let Some(t) = ctx.req.tls.as_ref() {
+                    crate::metrics::observe_tls(&t.protocol, t.group.as_deref());
+                }
+                if _e.is_some() {
+                    crate::metrics::UPSTREAM_ERRORS.fetch_add(1, Relaxed);
+                }
+            }
+            if let Some(w) = ctx.waf.take() {
+                w.lock().unwrap().set_status(ctx.resp.status);
+            }
+            crate::log::write(ctx, &st.scope);
+        }
+    }
+}
+
+pub fn keepalive_timeout(rt: &Runtime) -> Option<u64> {
+    rt.http.directives.iter().find(|d| d.name == "keepalive_timeout").and_then(|d| d.arg(0)).and_then(parse_time).map(|d| d.as_secs())
+}

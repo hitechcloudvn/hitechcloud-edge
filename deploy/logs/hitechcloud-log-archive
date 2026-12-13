@@ -1,0 +1,99 @@
+#!/bin/bash
+# hitechcloud-log-archive: ship rotated logs to MinIO WORM (object lock COMPLIANCE) with SHA-256 integrity.
+#
+# For every rotated, compressed log (*.gz, logrotate dateext names) under $SOURCES:
+#   1. sha256 -> PUT to s3://$BUCKET/logs/<host>/<dir>/<file> with x-amz-checksum-sha256 (MinIO rejects the
+#      upload if a single byte differs) and object lock COMPLIANCE until now+$RETAIN_DAYS (nobody, not even the
+#      MinIO admin, can change or delete it before that date).
+#   2. HEAD the object back: checksum and lock must match.
+#   3. Append to the hash-chained manifest $STATE/manifest.tsv (each line carries the sha256 of the previous
+#      line, so editing history breaks the chain); a snapshot of the manifest is uploaded locked as well.
+#   4. Only verified files older than $LOCAL_KEEP_DAYS (by the date in their name) are removed locally — the
+#      locked copy in MinIO is the legal record (NĐ356/NĐ333: logs >= 12 months).
+# Usage: hitechcloud-log-archive [--dry-run] | hitechcloud-log-archive --verify (re-checks the manifest chain and every object)
+set -uo pipefail
+SOURCES="/var/log/nginx /var/log/nginx/modsec /var/log/hitechcloud-edge"
+BUCKET=hitechcloud-logs-worm
+RETAIN_DAYS=400
+LOCAL_KEEP_DAYS=30
+STATE=/var/lib/hitechcloud-log-archive
+LOG=/var/log/hitechcloud-log-archive.log
+HOST=$(hostname -s)
+DRY=0; [ "${1:-}" = "--dry-run" ] && DRY=1
+
+mkdir -p "$STATE"
+exec 9>"$STATE/lock"; flock -n 9 || { echo "already running"; exit 0; }
+set -a; . /etc/hc-backup/minio.env; set +a
+EP=$RCLONE_CONFIG_MINIO_ENDPOINT; RG=${RCLONE_CONFIG_MINIO_REGION:-us-east-1}
+s3() { printf 'user = "%s:%s"\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | curl -sS -K - --aws-sigv4 "aws:amz:$RG:s3" --retry 3 "$@"; }
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; [ -t 1 ] && echo "$*"; }
+M=$STATE/manifest.tsv
+touch "$M"
+b64sha() { xxd -r -p <<<"$1" | base64 -w0; }
+
+head_ok() { # key sha_hex -> 0 when object exists with that checksum and a COMPLIANCE lock
+  local h; h=$(s3 -I -H "x-amz-checksum-mode: ENABLED" "$EP/$BUCKET/$1" | tr -d '\r')
+  grep -qi "^x-amz-checksum-sha256: $(b64sha "$2")$" <<<"$h" && grep -qi "^x-amz-object-lock-mode: COMPLIANCE" <<<"$h"
+}
+
+put_locked() { # file key sha_hex
+  local until; until=$(date -u -d "+$RETAIN_DAYS days" +%Y-%m-%dT%H:%M:%SZ)
+  s3 -X PUT -T "$1" -o /dev/null -w "%{http_code}" \
+    -H "x-amz-checksum-sha256: $(b64sha "$3")" \
+    -H "x-amz-object-lock-mode: COMPLIANCE" -H "x-amz-object-lock-retain-until-date: $until" \
+    "$EP/$BUCKET/$2"
+}
+
+if [ "${1:-}" = "--verify" ]; then
+  prev=GENESIS; bad=0; n=0
+  while IFS=$'\t' read -r ts key size sha p line; do
+    n=$((n+1))
+    [ "$p" = "$prev" ] || { echo "CHAIN BROKEN at line $n ($key)"; bad=1; }
+    calc=$(printf '%s\t%s\t%s\t%s\t%s' "$ts" "$key" "$size" "$sha" "$p" | sha256sum | cut -d' ' -f1)
+    [ "$calc" = "$line" ] || { echo "LINE TAMPERED at $n ($key)"; bad=1; }
+    head_ok "$key" "$sha" || { echo "OBJECT MISSING/MISMATCH $key"; bad=1; }
+    prev=$line
+  done < "$M"
+  echo "verified $n entries: $([ $bad = 0 ] && echo OK || echo FAILED)"; exit $bad
+fi
+
+prev=$(tail -1 "$M" | cut -f6); prev=${prev:-GENESIS}
+up=0; removed=0; freed=0; failed=0
+cutoff=$(date -d "-$LOCAL_KEEP_DAYS days" +%Y%m%d)
+for dir in $SOURCES; do
+  [ -d "$dir" ] || continue
+  for f in "$dir"/*.gz; do
+    [ -f "$f" ] || continue
+    # only finished rotations (logrotate writes .gz once; skip anything modified in the last 10 minutes)
+    [ $(( $(date +%s) - $(stat -c %Y "$f") )) -gt 600 ] || continue
+    key="logs/$HOST/$(basename "$dir")/$(basename "$f")"
+    size=$(stat -c %s "$f")
+    if ! grep -q -F "$(printf '\t%s\t%s\t' "$key" "$size")" "$M"; then
+      sha=$(sha256sum "$f" | cut -d' ' -f1)
+      if [ $DRY = 1 ]; then log "dry-run: would upload $key ($size bytes)"; continue; fi
+      code=$(put_locked "$f" "$key" "$sha")
+      if [ "$code" != 200 ] || ! head_ok "$key" "$sha"; then
+        log "FAIL upload $key http=$code"; failed=$((failed+1)); continue
+      fi
+      ts=$(date -u +%FT%TZ)
+      line=$(printf '%s\t%s\t%s\t%s\t%s' "$ts" "$key" "$size" "$sha" "$prev" | sha256sum | cut -d' ' -f1)
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$ts" "$key" "$size" "$sha" "$prev" "$line" >> "$M"
+      prev=$line; up=$((up+1))
+    fi
+    # local removal: archived + verified + older than LOCAL_KEEP_DAYS by the dateext suffix
+    d=$(basename "$f" | grep -oE -- '-[0-9]{8}\.gz$' | tr -dc 0-9)
+    if [ -n "$d" ] && [ "$d" -lt "$cutoff" ] && [ $DRY = 0 ]; then
+      sha=$(grep -F "$(printf '\t%s\t%s\t' "$key" "$size")" "$M" | tail -1 | cut -f4)
+      if [ -n "$sha" ] && [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sha" ] && head_ok "$key" "$sha"; then
+        rm -f -- "$f"; removed=$((removed+1)); freed=$((freed+size))
+      fi
+    fi
+  done
+done
+if [ $up -gt 0 ] && [ $DRY = 0 ]; then
+  msha=$(sha256sum "$M" | cut -d' ' -f1)
+  mkey="manifests/$HOST/manifest-$(date -u +%Y%m%dT%H%M%SZ)-${msha:0:16}.tsv"
+  code=$(put_locked "$M" "$mkey" "$msha"); [ "$code" = 200 ] || { log "FAIL manifest upload http=$code"; failed=$((failed+1)); }
+fi
+log "uploaded=$up removed_local=$removed freed=$((freed/1048576))MiB failed=$failed chain_head=${prev:0:16}"
+[ $failed = 0 ]

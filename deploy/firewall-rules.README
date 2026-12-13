@@ -1,0 +1,12 @@
+Luật firewall tuỳ biến của hitechcloud-edge (cú pháp Cloudflare wirefilter). Mỗi file *.rules, mỗi dòng:
+  <hành động> <biểu thức>
+Hành động: block (403) | block=<4xx/5xx> (444 = đóng kết nối) | log (chỉ ghi + đếm, dùng thử trước) | allow (dừng xét)
+Trường: ip.src ip.src.country ip.src.cdn http.host http.request.method http.request.uri http.request.uri.path
+        http.request.uri.query http.request.version http.user_agent http.referer http.cookie http.x_forwarded_for
+        ssl tls.version tls.post_quantum edge.server_port
+Toán tử: eq ne lt le gt ge contains matches(regex) in {…} and or not
+Ví dụ:
+  log       ip.src.country in {"CN" "RU"} and http.request.uri.path contains "/manage"
+  block=444 http.request.uri.path matches "^/(wp-login|xmlrpc)\.php"
+Kiểm tra: hitechcloud-edge -t -c /etc/nginx/nginx.conf ; nạp tự động sau ≤5 s, không cần reload.
+Số lần khớp: curl -s 127.0.0.1:9180/metrics | grep hce_firewall

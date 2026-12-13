@@ -1,0 +1,188 @@
+#!/usr/bin/python3 -I
+"""hitechcloud-log-live: near-real-time log shipping to MinIO WORM (bucket default lock: COMPLIANCE 400 days).
+
+Every INTERVAL seconds, the bytes appended to each active log since the last run (complete lines only) are
+gzipped and uploaded as one object:
+    live/<host>/<log name>/<YYYY-MM-DD>/<HHMMSS>Z-<inode>-<offset>.log.gz
+with x-amz-checksum-sha256 (MinIO rejects a corrupted upload). Each chunk is appended to a hash-chained manifest
+(/var/lib/hitechcloud-log-archive/live-manifest.tsv; snapshot uploaded every hour). Rotation is followed by inode: the
+rest of the rotated file (logrotate delaycompress keeps it plain for a day) is shipped before the new one.
+Read the logs remotely with hitechcloud-log-tail, or browse the bucket in the MinIO console.
+"""
+import gzip
+import hashlib
+import base64
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+SOURCES = ["/var/log/nginx", "/var/log/nginx/modsec", "/var/log/hitechcloud-edge"]
+BUCKET = "hitechcloud-logs-worm"
+INTERVAL = 30
+MAX_CHUNK = 64 << 20
+STATE_DIR = "/var/lib/hitechcloud-log-archive"
+STATE = f"{STATE_DIR}/live-state.json"
+MANIFEST = f"{STATE_DIR}/live-manifest.tsv"
+HOST = socket.gethostname().split(".")[0]
+
+
+def env():
+    e = {}
+    with open("/etc/hc-backup/minio.env") as f:
+        for line in f:
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                e[k] = v.strip().strip('"').strip("'")
+    return e
+
+
+E = env()
+EP = E["RCLONE_CONFIG_MINIO_ENDPOINT"].rstrip("/")
+RG = E.get("RCLONE_CONFIG_MINIO_REGION") or "us-east-1"
+CRED = 'user = "%s:%s"\n' % (E["AWS_ACCESS_KEY_ID"], E["AWS_SECRET_ACCESS_KEY"])
+
+
+def put(key, data):
+    """PUT with a SHA-256 checksum; returns (ok, sha256 hex)."""
+    sha = hashlib.sha256(data).digest()
+    tmp = f"{STATE_DIR}/upload.tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        r = subprocess.run(
+            ["curl", "-sS", "-K", "-", "--aws-sigv4", f"aws:amz:{RG}:s3", "--retry", "3", "-T", tmp,
+             "-o", "/dev/null", "-w", "%{http_code}",
+             "-H", "x-amz-checksum-sha256: " + base64.b64encode(sha).decode(),
+             "-H", "Content-Type: application/octet-stream", f"{EP}/{BUCKET}/{key}"],
+            input=CRED.encode(), capture_output=True, timeout=300,
+        )
+    finally:
+        os.unlink(tmp)
+    return r.stdout.decode().strip() == "200", sha.hex()
+
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(st):
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, STATE)
+
+
+def chain_append(key, size, sha):
+    prev = "GENESIS"
+    try:
+        with open(MANIFEST, "rb") as f:
+            f.seek(0, 2)
+            if f.tell():
+                f.seek(max(0, f.tell() - 4096))
+                prev = f.read().decode().rstrip("\n").split("\n")[-1].split("\t")[-1]
+    except OSError:
+        pass
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    body = f"{ts}\t{key}\t{size}\t{sha}\t{prev}"
+    line = hashlib.sha256(body.encode()).hexdigest()
+    with open(MANIFEST, "a") as f:
+        f.write(f"{body}\t{line}\n")
+
+
+def find_by_inode(d, ino):
+    for n in os.listdir(d):
+        p = os.path.join(d, n)
+        try:
+            if not n.endswith(".gz") and os.stat(p).st_ino == ino:
+                return p
+        except OSError:
+            pass
+    return None
+
+
+def ship(path, ino, off, name):
+    """Ships complete lines of `path` from `off`; returns the new offset (unchanged on failure)."""
+    with open(path, "rb") as f:
+        f.seek(off)
+        data = f.read(MAX_CHUNK)
+    cut = data.rfind(b"\n")
+    if cut < 0:
+        return off
+    data = data[: cut + 1]
+    z = gzip.compress(data, 6)
+    key = f"live/{HOST}/{name}/{time.strftime('%Y-%m-%d', time.gmtime())}/{time.strftime('%H%M%S', time.gmtime())}Z-{ino}-{off}.log.gz"
+    ok, sha = put(key, z)
+    if not ok:
+        print(f"upload failed {key}", file=sys.stderr)
+        return off
+    chain_append(key, len(z), sha)
+    return off + len(data)
+
+
+def run_once(st):
+    for d in SOURCES:
+        if not os.path.isdir(d):
+            continue
+        for n in sorted(os.listdir(d)):
+            if not n.endswith((".log", ".json")):
+                continue
+            p = os.path.join(d, n)
+            try:
+                s = os.stat(p)
+            except OSError:
+                continue
+            name = f"{os.path.basename(d)}/{n}"
+            cur = st.get(p)
+            if cur and cur["ino"] != s.st_ino:  # rotated: finish the old file first
+                old = find_by_inode(d, cur["ino"])
+                if old:
+                    o = cur["off"]
+                    while True:
+                        n2 = ship(old, cur["ino"], o, name)
+                        if n2 == o:
+                            break
+                        o = n2
+                cur = None
+            off = cur["off"] if cur else 0
+            if s.st_size < off:  # truncated
+                off = 0
+            while s.st_size > off:
+                n2 = ship(p, s.st_ino, off, name)
+                if n2 == off:
+                    break
+                off = n2
+            st[p] = {"ino": s.st_ino, "off": off}
+            save(st)
+
+
+def main():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    st = load()
+    last_snap = 0
+    while True:
+        t = time.time()
+        try:
+            run_once(st)
+            if t - last_snap > 3600 and os.path.exists(MANIFEST):
+                with open(MANIFEST, "rb") as f:
+                    m = f.read()
+                h = hashlib.sha256(m).hexdigest()
+                if put(f"manifests/{HOST}/live-manifest-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{h[:16]}.tsv", m)[0]:
+                    last_snap = t
+        except Exception as e:  # keep shipping on transient errors
+            print(f"hitechcloud-log-live: {e!r}", file=sys.stderr)
+        if "--once" in sys.argv:
+            return
+        time.sleep(max(1, INTERVAL - (time.time() - t)))
+
+
+if __name__ == "__main__":
+    main()

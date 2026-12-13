@@ -1,0 +1,14 @@
+[Unit]
+Description=Ship logs to MinIO WORM every 30 s (read remotely with hitechcloud-log-tail)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/hitechcloud-log-live
+Restart=always
+RestartSec=10
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

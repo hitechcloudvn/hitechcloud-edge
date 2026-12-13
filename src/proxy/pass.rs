@@ -1,0 +1,270 @@
+//! `proxy_pass` semantics: target resolution, URI to send, request headers (proxy_set_header), response header
+//! processing (default hidden headers, proxy_hide_header, proxy_redirect default/explicit, add_header).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use pingora::http::{RequestHeader, ResponseHeader};
+
+use super::upstream::{parse_time, Upstream};
+use crate::conf::model::LocKind;
+use crate::engine::phase::Scope;
+use crate::engine::request::Ctx;
+use crate::engine::vars::Template;
+
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub upstream: Arc<Upstream>,
+    pub tls: bool,
+    /// host[:port] as written in proxy_pass ($proxy_host).
+    pub proxy_host: String,
+    /// "http://host[:port]" prefix as written (for proxy_redirect default).
+    pub url_prefix: String,
+    /// URI part as written ("" when none).
+    pub uri_part: String,
+    /// Request target to send (path?query).
+    pub request_uri: String,
+    pub connect_timeout: Duration,
+    pub read_timeout: Duration,
+    pub send_timeout: Duration,
+    pub intercept_errors: bool,
+    pub buffering: bool,
+}
+
+/// nginx ngx_escape_uri(NGX_ESCAPE_URI): escapes controls, space, '#', '%', '?', and bytes >= 0x7f.
+pub fn escape_uri(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b <= 0x20 || b >= 0x7f || matches!(b, b'#' | b'%' | b'?') {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+fn time_of(scope: &Scope, ctx: &Ctx, name: &str, default: u64) -> Duration {
+    scope.first(ctx, name).and_then(|d| d.arg(0)).and_then(parse_time).unwrap_or(Duration::from_secs(default))
+}
+
+/// Resolves the `proxy_pass` of the scope. Err = 500 with the reason (logged).
+pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
+    let Some(d) = scope.chain.last().and_then(|l| l.directives.iter().find(|d| d.name == "proxy_pass")).cloned()
+        .or_else(|| scope.if_block.as_ref().and_then(|i| i.children().iter().find(|d| d.name == "proxy_pass").cloned()))
+    else {
+        return Ok(None);
+    };
+    let raw = d.arg(0).ok_or("proxy_pass without URL")?.to_string();
+    let tpl = Template::new(&raw);
+    let has_vars = !tpl.is_static();
+    let url = tpl.eval(ctx);
+    let (tls, rest) = if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else {
+        return Err(format!("invalid URL prefix in proxy_pass \"{url}\""));
+    };
+    let (host, uri_part) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let rt = ctx.rt.clone();
+    let upstream = rt.upstreams.get(host)?;
+    let args_q = if ctx.args.is_empty() { String::new() } else { format!("?{}", ctx.args) };
+    let loc = scope.location().cloned();
+    let request_uri = if has_vars && !uri_part.is_empty() {
+        // With variables, the URI part is used as is.
+        uri_part.to_string()
+    } else if uri_part.is_empty() {
+        if !ctx.internal && ctx.uri_unchanged() {
+            ctx.req.request_uri.clone()
+        } else {
+            format!("{}{args_q}", escape_uri(&ctx.uri))
+        }
+    } else {
+        // Replace the matched location prefix with the URI part.
+        let prefix = loc
+            .as_ref()
+            .filter(|l| matches!(l.kind, LocKind::Prefix | LocKind::PrefixNoRegex | LocKind::Exact))
+            .map(|l| l.pattern.as_str())
+            .unwrap_or("");
+        let tail = ctx.uri.strip_prefix(prefix).unwrap_or(&ctx.uri);
+        format!("{uri_part}{}{args_q}", escape_uri(tail))
+    };
+    let off = |n: &str| scope.first(ctx, n).and_then(|d| d.arg(0)) == Some("off");
+    let on = |n: &str| scope.first(ctx, n).and_then(|d| d.arg(0)) == Some("on");
+    let t = Target {
+        upstream,
+        tls,
+        proxy_host: host.to_string(),
+        url_prefix: format!("{}://{host}", if tls { "https" } else { "http" }),
+        uri_part: uri_part.to_string(),
+        request_uri,
+        connect_timeout: time_of(scope, ctx, "proxy_connect_timeout", 60),
+        read_timeout: time_of(scope, ctx, "proxy_read_timeout", 60),
+        send_timeout: time_of(scope, ctx, "proxy_send_timeout", 60),
+        intercept_errors: on("proxy_intercept_errors"),
+        buffering: !off("proxy_buffering"),
+    };
+    let port = host.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| if tls { "443".into() } else { "80".into() });
+    ctx.vars.insert("proxy_host".into(), host.to_string());
+    ctx.vars.insert("proxy_port".into(), port);
+    Ok(Some(t))
+}
+
+const HOP: &[&str] = &["connection", "keep-alive", "te", "transfer-encoding", "proxy-connection", "trailer"];
+
+/// Builds the upstream request from the client request header.
+pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &RequestHeader) -> Result<RequestHeader, String> {
+    let mut req = RequestHeader::build(ctx.method.as_str(), t.request_uri.as_bytes(), None).map_err(|e| e.to_string())?;
+    // proxy_set_header: configured list (innermost level) + defaults Host/Connection unless overridden.
+    let mut sets: Vec<(String, String)> = Vec::new();
+    for d in scope.get(ctx, "proxy_set_header") {
+        if let (Some(n), Some(v)) = (d.arg(0), d.arg(1)) {
+            sets.push((n.to_string(), v.to_string()));
+        }
+    }
+    if !sets.iter().any(|(n, _)| n.eq_ignore_ascii_case("host")) {
+        sets.insert(0, ("Host".into(), "$proxy_host".into()));
+    }
+    if !sets.iter().any(|(n, _)| n.eq_ignore_ascii_case("connection")) {
+        sets.push(("Connection".into(), "close".into()));
+    }
+    let pass_headers = scope.first(ctx, "proxy_pass_request_headers").and_then(|d| d.arg(0)) != Some("off");
+    let mut evaluated = Vec::with_capacity(sets.len());
+    for (n, v) in &sets {
+        evaluated.push((n.clone(), Template::new(v).eval(ctx)));
+    }
+    for (n, v) in &evaluated {
+        if !v.is_empty() {
+            req.append_header(n.clone(), v.as_str()).map_err(|e| e.to_string())?;
+        }
+    }
+    if pass_headers {
+        for (name, value) in client.headers.iter() {
+            let ln = name.as_str();
+            if HOP.contains(&ln) || ln == "content-length" || sets.iter().any(|(n, _)| n.eq_ignore_ascii_case(ln)) {
+                continue;
+            }
+            req.append_header(name.clone(), value.clone()).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(cl) = client.headers.get("content-length") {
+        req.insert_header("Content-Length", cl.clone()).map_err(|e| e.to_string())?;
+    } else if client.headers.get("transfer-encoding").is_some() {
+        req.insert_header("Transfer-Encoding", "chunked").map_err(|e| e.to_string())?;
+    }
+    Ok(req)
+}
+
+const DEFAULT_HIDE: &[&str] =
+    &["date", "server", "x-pad", "x-accel-expires", "x-accel-redirect", "x-accel-limit-rate", "x-accel-buffering", "x-accel-charset"];
+
+/// Statuses for which add_header applies without "always".
+fn add_header_status(s: u16) -> bool {
+    matches!(s, 200 | 201 | 204 | 206 | 301 | 302 | 303 | 304 | 307 | 308)
+}
+
+/// Upstream response → client response headers.
+pub fn upstream_response(ctx: &mut Ctx, scope: &Scope, t: &Target, resp: &mut ResponseHeader) {
+    ctx.resp.upstream_headers = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+    let mut hide: Vec<String> = DEFAULT_HIDE.iter().map(|s| s.to_string()).collect();
+    for d in scope.get(ctx, "proxy_hide_header") {
+        if let Some(h) = d.arg(0) {
+            hide.push(h.to_ascii_lowercase());
+        }
+    }
+    for d in scope.get(ctx, "proxy_pass_header") {
+        if let Some(h) = d.arg(0) {
+            hide.retain(|x| !x.eq_ignore_ascii_case(h));
+        }
+    }
+    for h in &hide {
+        resp.remove_header(h.as_str());
+    }
+    // proxy_redirect
+    if let Some(loc) = resp.headers.get("location").and_then(|v| v.to_str().ok()).map(str::to_string) {
+        let rules: Vec<crate::conf::parse::Directive> = scope.get(ctx, "proxy_redirect").into_iter().cloned().collect();
+        let mut out = None;
+        if rules.is_empty() || rules.iter().any(|d| d.arg(0) == Some("default")) {
+            let (pat, rep) = if t.uri_part.is_empty() {
+                (format!("{}/", t.url_prefix), "/".to_string())
+            } else {
+                (format!("{}{}", t.url_prefix, t.uri_part), scope.location().map(|l| l.pattern.clone()).unwrap_or_default())
+            };
+            if let Some(rest) = loc.strip_prefix(&pat) {
+                out = Some(format!("{rep}{rest}"));
+            }
+        }
+        if out.is_none() && !rules.iter().any(|d| d.arg(0) == Some("off")) {
+            for d in &rules {
+                if let (Some(a), Some(b)) = (d.arg(0), d.arg(1)) {
+                    let a = Template::new(a).eval(ctx);
+                    if let Some(rest) = loc.strip_prefix(&a) {
+                        out = Some(format!("{}{rest}", Template::new(b).eval(ctx)));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(v) = out {
+            let _ = resp.insert_header("Location", v);
+        }
+    }
+    finish_headers(ctx, scope, resp);
+}
+
+/// Headers nginx adds to every response it sends (Server, Date) + add_header.
+pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
+    if let Some(o) = ctx.status_override {
+        let _ = resp.set_status(o);
+    }
+    for (n, v) in std::mem::take(&mut ctx.extra_headers) {
+        let _ = resp.insert_header(n, v);
+    }
+    let _ = resp.insert_header("Server", "nginx");
+    let _ = resp.insert_header("Date", httpdate::fmt_http_date(std::time::SystemTime::now()));
+    let status = resp.status.as_u16();
+    let adds: Vec<crate::conf::parse::Directive> = scope.get(ctx, "add_header").into_iter().cloned().collect();
+    for d in adds {
+        let (Some(n), Some(v)) = (d.arg(0), d.arg(1)) else { continue };
+        let always = d.arg(2) == Some("always");
+        if !always && !add_header_status(status) {
+            continue;
+        }
+        let v = Template::new(v).eval(ctx);
+        if !v.is_empty() {
+            let _ = resp.append_header(n.to_string(), v);
+        }
+    }
+    // charset: append "; charset=X" to text types without one (nginx charset_types defaults).
+    if let Some(cs) = scope.first(ctx, "charset").and_then(|d| d.arg(0)).filter(|c| *c != "off").map(str::to_string) {
+        if let Some(ct) = resp.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string) {
+            let base = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            let types: Vec<String> = scope.first(ctx, "charset_types").map(|d| d.args.clone()).unwrap_or_else(|| {
+                ["text/html", "text/xml", "text/plain", "text/vnd.wap.wml", "application/javascript", "application/rss+xml"].iter().map(|s| s.to_string()).collect()
+            });
+            if !ct.to_ascii_lowercase().contains("charset=") && types.iter().any(|t| t == "*" || *t == base) {
+                let _ = resp.insert_header("Content-Type", format!("{ct}; charset={cs}"));
+            }
+        }
+    }
+    crate::waf_module::mark(ctx, resp);
+    crate::subfilter::mark(ctx, scope, resp);
+    crate::gzip::mark(ctx, scope, resp);
+    ctx.resp.status = status;
+    ctx.resp.headers = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaping() {
+        assert_eq!(escape_uri("/a b/ü?#%"), "/a%20b/%C3%BC%3F%23%25");
+        assert_eq!(escape_uri("/x-y_z.~:@!$&'()*+,;="), "/x-y_z.~:@!$&'()*+,;=");
+    }
+}

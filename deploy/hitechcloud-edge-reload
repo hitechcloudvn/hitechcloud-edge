@@ -1,0 +1,19 @@
+#!/bin/bash
+# Zero-downtime reload of hitechcloud-edge: validate, start the new process (-u receives the sockets),
+# then SIGQUIT the old one so it hands them over and drains.
+set -euo pipefail
+BIN=/usr/local/sbin/hitechcloud-edge
+CONF=/etc/nginx/nginx.conf
+PIDF=/run/hitechcloud-edge.pid
+"$BIN" -t -c "$CONF"
+OLD=$(cat "$PIDF")
+"$BIN" serve -c "$CONF" -d -u --threads 32 --xdp eth0 --metrics 127.0.0.1:9180 &
+sleep 1
+kill -QUIT "$OLD"
+for i in $(seq 1 30); do
+  NEW=$(cat "$PIDF" 2>/dev/null || true)
+  [ -n "$NEW" ] && [ "$NEW" != "$OLD" ] && kill -0 "$NEW" 2>/dev/null && exit 0
+  sleep 1
+done
+echo "hitechcloud-edge reload: new process did not take over" >&2
+exit 1

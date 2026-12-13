@@ -1,0 +1,40 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      MODSECURITY_LIB: /usr/lib/x86_64-linux-gnu
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmodsecurity-dev clang llvm libbpf-dev linux-libc-dev pkg-config cmake
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and test
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked
+      - name: Package
+        run: |
+          V=${GITHUB_REF_NAME}
+          D=hitechcloud-edge-${V}-linux-x86_64
+          mkdir -p $D
+          cp target/release/hitechcloud-edge README.md $D/
+          cp -r deploy $D/
+          tar -czf $D.tar.gz $D
+          sha256sum $D.tar.gz > $D.tar.gz.sha256
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${GITHUB_REF_NAME}
+          gh release create "$V" hitechcloud-edge-${V}-linux-x86_64.tar.gz hitechcloud-edge-${V}-linux-x86_64.tar.gz.sha256 \
+            --title "hitechcloud-edge $V" --notes-file RELEASE_NOTES.md

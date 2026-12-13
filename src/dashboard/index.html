@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>HiTechCloud Edge — bảng điều khiển</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>HiTechCloud Edge</h1>
+  <span id="state" class="pill">đang tải…</span>
+  <span id="updated" class="muted"></span>
+</header>
+<main>
+  <section class="tiles" id="tiles"></section>
+  <section class="card">
+    <h2>Lưu lượng (request/giây, 5 phút gần nhất)</h2>
+    <svg id="spark" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="Biểu đồ request mỗi giây"></svg>
+  </section>
+  <div class="grid">
+    <section class="card"><h2>Upstream</h2><table id="upstreams"></table></section>
+    <section class="card"><h2>XDP — nguồn nhiều gói nhất <span class="muted">(chỉ đếm, không chặn)</span></h2><table id="xdp"></table></section>
+  </div>
+  <section class="card"><h2>Luật firewall (wirefilter)</h2><table id="rules"></table></section>
+  <section class="card"><h2>Chứng chỉ TLS</h2><table id="certs"></table></section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+"""hitechcloud-log-tail: read logs shipped by hitechcloud-log-live straight from MinIO (no access to the web server needed).
+
+  hitechcloud-log-tail --list                      log names available today
+  hitechcloud-log-tail nginx/access.log            last chunks of today
+  hitechcloud-log-tail nginx/access.log -f         follow (polls every 10 s, ~30-40 s behind real time)
+  hitechcloud-log-tail nginx/access.log --date 2026-12-14 [--host control] [-n 5]
+Credentials: /etc/hc-backup/minio.env, or the env vars AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
+MINIO_ENDPOINT on another machine.
+"""
+import argparse
+import gzip
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+BUCKET = "hitechcloud-logs-worm"
+
+
+def creds():
+    e = dict(os.environ)
+    if os.path.exists("/etc/hc-backup/minio.env"):
+        with open("/etc/hc-backup/minio.env") as f:
+            for line in f:
+                if "=" in line and not line.startswith("#"):
+                    k, v = line.strip().split("=", 1)
+                    e.setdefault(k, v.strip("\"'"))
+    ep = e.get("MINIO_ENDPOINT") or e["RCLONE_CONFIG_MINIO_ENDPOINT"]
+    return ep.rstrip("/"), e.get("RCLONE_CONFIG_MINIO_REGION") or "us-east-1", e["AWS_ACCESS_KEY_ID"], e["AWS_SECRET_ACCESS_KEY"]
+
+
+EP, RG, AK, SK = creds()
+
+
+def s3(url):
+    r = subprocess.run(["curl", "-sS", "-f", "-K", "-", "--aws-sigv4", f"aws:amz:{RG}:s3", url],
+                       input=f'user = "{AK}:{SK}"\n'.encode(), capture_output=True, timeout=120)
+    if r.returncode:
+        sys.exit(f"S3 error: {r.stderr.decode().strip()}")
+    return r.stdout
+
+
+def list_keys(prefix, after="", delimiter=False):
+    keys, token = [], None
+    while True:
+        q = {"list-type": "2", "prefix": prefix}
+        if after:
+            q["start-after"] = after
+        if token:
+            q["continuation-token"] = token
+        if delimiter:
+            q["delimiter"] = "/"
+        root = ET.fromstring(s3(f"{EP}/{BUCKET}?{urllib.parse.urlencode(q)}"))
+        ns = {"s": root.tag.split("}")[0].strip("{")}
+        if delimiter:
+            keys += [p.find("s:Prefix", ns).text for p in root.findall("s:CommonPrefixes", ns)]
+        else:
+            keys += [c.find("s:Key", ns).text for c in root.findall("s:Contents", ns)]
+        t = root.find("s:NextContinuationToken", ns)
+        if t is None:
+            return keys
+        token = t.text
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("log", nargs="?")
+    a.add_argument("-f", "--follow", action="store_true")
+    a.add_argument("-n", type=int, default=3, help="number of last chunks to print first")
+    a.add_argument("--date", default=time.strftime("%Y-%m-%d", time.gmtime()))
+    a.add_argument("--host", default=socket.gethostname().split(".")[0])
+    a.add_argument("--list", action="store_true")
+    o = a.parse_args()
+    if o.list or not o.log:
+        for d in list_keys(f"live/{o.host}/", delimiter=True):
+            for n in list_keys(d, delimiter=True):
+                print(n[len(f"live/{o.host}/"):].rstrip("/"))
+        return
+    prefix = f"live/{o.host}/{o.log}/{o.date}/"
+    keys = list_keys(prefix)
+    last = ""
+    for k in keys[-o.n:] if o.n else []:
+        sys.stdout.buffer.write(gzip.decompress(s3(f"{EP}/{BUCKET}/{urllib.parse.quote(k)}")))
+    last = keys[-1] if keys else ""
+    while o.follow:
+        sys.stdout.flush()
+        time.sleep(10)
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        if not prefix.endswith(f"/{day}/"):
+            prefix, last = f"live/{o.host}/{o.log}/{day}/", ""
+        for k in list_keys(prefix, after=last):
+            sys.stdout.buffer.write(gzip.decompress(s3(f"{EP}/{BUCKET}/{urllib.parse.quote(k)}")))
+            last = k
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
