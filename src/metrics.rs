@@ -46,7 +46,7 @@ pub fn quantile(q: f64) -> u64 {
     BUCKETS[15]
 }
 
-/// nginx stub_status output.
+/// classic stub_status output.
 pub async fn stub_status(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Result<Outcome> {
     let active = ACTIVE.load(Ordering::Relaxed);
     let writing = WRITING.load(Ordering::Relaxed).max(1);
@@ -204,6 +204,7 @@ impl pingora::apps::http_app::ServeHttp for Admin {
         let (code, ct, body) = match path.as_str() {
             "/metrics" => (200, "text/plain; version=0.0.4", prometheus(&self.0)),
             "/xdp/top" => (200, "application/json", crate::xdp::top_json(50)),
+            "/robots.txt" => (200, "text/plain", "User-agent: *\nDisallow: /\n".to_string()),
             "/" | "/index.html" => (200, "text/html; charset=utf-8", crate::dashboard::INDEX_HTML.to_string()),
             "/app.js" => (200, "text/javascript; charset=utf-8", crate::dashboard::APP_JS.to_string()),
             "/style.css" => (200, "text/css; charset=utf-8", crate::dashboard::STYLE_CSS.to_string()),
@@ -223,6 +224,7 @@ impl pingora::apps::http_app::ServeHttp for Admin {
             .header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             .header("X-Content-Type-Options", "nosniff")
             .header("Referrer-Policy", "no-referrer")
+            .header("X-Robots-Tag", "noindex, nofollow, noarchive")
             .body(body.into_bytes())
             .unwrap()
     }

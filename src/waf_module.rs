@@ -64,7 +64,7 @@ impl HttpModule for WafResponse {
             let body = crate::server::error_body(code).unwrap_or_default();
             let keep_loc = resp.headers.get("location").cloned();
             let mut fresh = ResponseHeader::build(code, None)?;
-            fresh.insert_header("Server", "nginx")?;
+            fresh.insert_header("Server", "hitechcloud-edge")?;
             fresh.insert_header("Date", httpdate::fmt_http_date(std::time::SystemTime::now()))?;
             fresh.insert_header("Content-Type", "text/html")?;
             fresh.insert_header("Content-Length", body.len().to_string())?;
@@ -99,7 +99,7 @@ impl HttpModule for WafResponse {
 pub struct WafBuilder;
 
 impl HttpModuleBuilder for WafBuilder {
-    /// Sees the body before sub_filter/gzip (like ModSecurity-nginx's position in the filter chain).
+    /// Sees the body before sub_filter/gzip (like ModSecurity-the classic server's position in the filter chain).
     fn order(&self) -> i16 {
         20
     }

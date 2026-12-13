@@ -1,4 +1,4 @@
-//! Access log compatible with nginx `log_format` / `access_log` (same files and line format — CrowdSec reads them).
+//! Access log compatible with classic `log_format` / `access_log` (same files and line format — CrowdSec reads them).
 //! Lines go through a channel to one writer thread that batches writes, flushes every second and reopens a file
 //! when logrotate moved it (inode changed), so no USR1 is needed.
 
@@ -156,7 +156,7 @@ fn writer() -> &'static Sender<Msg> {
 pub fn write(ctx: &mut Ctx, scope: &Scope) {
     let ds: Vec<Directive> = scope.get(ctx, "access_log").into_iter().cloned().collect();
     let ds = if ds.is_empty() {
-        vec![Directive { name: "access_log".into(), args: vec!["/var/log/nginx/access.log".into(), "combined".into()], ..Default::default() }]
+        vec![Directive { name: "access_log".into(), args: vec!["/var/log/hitechcloud-edge/access.log".into(), "combined".into()], ..Default::default() }]
     } else {
         ds
     };
@@ -176,7 +176,7 @@ pub fn write(ctx: &mut Ctx, scope: &Scope) {
         let Some(f) = rt.log_formats.get(fmt) else { continue };
         let line = render(ctx, f);
         let path = Template::new(path).eval(ctx);
-        let path = if path.starts_with('/') { path } else { format!("/etc/nginx/{path}") };
+        let path = crate::util::conf_path(&path);
         let _ = writer().send(Msg::Line(path, line));
     }
     let _ = Cond::parse;

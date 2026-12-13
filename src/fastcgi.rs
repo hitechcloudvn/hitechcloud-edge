@@ -95,7 +95,7 @@ pub fn params(ctx: &mut Ctx, scope: &Scope) -> Vec<(String, String)> {
         out.retain(|(x, _)| x != k);
         out.push((k.to_string(), val));
     }
-    // Request headers as HTTP_* (nginx fastcgi_pass_request_headers on), unless set explicitly.
+    // Request headers as HTTP_* (classic fastcgi_pass_request_headers on), unless set explicitly.
     for (n, v) in &ctx.req.headers {
         let k = format!("HTTP_{}", n.to_ascii_uppercase().replace('-', "_"));
         if k == "HTTP_PROXY" || out.iter().any(|(x, _)| *x == k) {

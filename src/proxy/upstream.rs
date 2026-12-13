@@ -96,7 +96,7 @@ pub fn parse_time(s: &str) -> Option<Duration> {
     parse_duration(s)
 }
 
-/// "127.0.0.1:8081", "[::1]:3200", "localhost:80" (resolved once at load, like nginx).
+/// "127.0.0.1:8081", "[::1]:3200", "localhost:80" (resolved once at load, like the classic server).
 fn resolve(addr: &str) -> Result<Vec<SocketAddr>, String> {
     use std::net::ToSocketAddrs;
     let with_port = if addr.starts_with('[') && !addr.contains("]:") || !addr.starts_with('[') && !addr.contains(':') {
@@ -172,7 +172,7 @@ impl Upstream {
         Ok(u)
     }
 
-    /// A single-address pseudo upstream for `proxy_pass http://host:port` (nginx creates an implicit upstream).
+    /// A single-address pseudo upstream for `proxy_pass http://host:port` (classic creates an implicit upstream).
     pub fn implicit(name: &str, addrs: Vec<SocketAddr>) -> Upstream {
         Upstream {
             name: name.to_string(),
@@ -213,7 +213,7 @@ impl Upstream {
             }
             match self.method {
                 Method::IpHash if !backup => {
-                    // nginx ip_hash: first 3 octets of IPv4, whole IPv6 address; rehash on unusable peers.
+                    // classic ip_hash: first 3 octets of IPv4, whole IPv6 address; rehash on unusable peers.
                     let key: Vec<u8> = match client {
                         IpAddr::V4(v) => v.octets()[..3].to_vec(),
                         IpAddr::V6(v) => v.octets().to_vec(),
@@ -244,7 +244,7 @@ impl Upstream {
                     Some((*best).clone())
                 }
                 _ => {
-                    // Smooth weighted round-robin (nginx ngx_http_upstream_get_peer).
+                    // Smooth weighted round-robin (classic the reference module).
                     let total: i64 = cands.iter().map(|p| p.weight).sum();
                     let mut best: Option<&Arc<Peer>> = None;
                     let mut best_w = i64::MIN;

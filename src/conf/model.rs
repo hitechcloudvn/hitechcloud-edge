@@ -1,6 +1,6 @@
 //! Compiled configuration model: http block, servers (listen + server_name), nested locations.
 //!
-//! Matching follows nginx (ngx_http_core_module.c / ngx_http_find_virtual_server):
+//! Matching follows classic (the reference module.c / the reference module):
 //! - server_name: exact → longest leading wildcard (`*.a.b`, `.a.b`) → longest trailing wildcard (`a.*`) → regex in
 //!   order of appearance → the `default_server` of the listen socket (else the first server on it);
 //! - location: `=` exact; else the longest prefix (case-sensitive); a `^~` prefix stops there; otherwise regex
@@ -35,7 +35,7 @@ fn cerr<T>(d: &Directive, msg: impl std::fmt::Display) -> Result<T, ConfigError>
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listen {
     pub addr: SocketAddr,
-    /// `*:port` / bare port: bound on all IPv4 addresses (nginx does not add [::] implicitly).
+    /// `*:port` / bare port: bound on all IPv4 addresses (classic does not add [::] implicitly).
     pub wildcard: bool,
     pub ssl: bool,
     pub http2: bool,
@@ -102,7 +102,7 @@ impl ServerNames {
     fn add(&mut self, d: &Directive, n: &str) -> Result<(), ConfigError> {
         let n = n.to_ascii_lowercase();
         if let Some(re) = n.strip_prefix('~') {
-            // nginx compiles server_name regexes case-insensitively.
+            // classic compiles server_name regexes case-insensitively.
             let r = Pattern::new(re, true).or_else(|e| cerr(d, format!("server_name regex \"{re}\": {e}")))?;
             self.regex.push(r);
         } else if let Some(s) = n.strip_prefix("*.") {
@@ -193,7 +193,7 @@ impl Location {
 pub struct Server {
     pub listens: Vec<Listen>,
     pub names: ServerNames,
-    /// First server_name (nginx $server_name).
+    /// First server_name (classic $server_name).
     pub primary_name: String,
     pub directives: Vec<Directive>,
     pub locations: Vec<Arc<Location>>,
@@ -235,7 +235,7 @@ impl Server {
             }
         }
         if s.listens.is_empty() {
-            // nginx default: listen *:80 (or 8000 when not root) — production configs always declare listen.
+            // classic default: listen *:80 (or 8000 when not root) — production configs always declare listen.
             s.listens.push(Listen {
                 addr: "0.0.0.0:80".parse().expect("static addr"),
                 wildcard: true,
@@ -250,7 +250,7 @@ impl Server {
     }
 
     /// Finds the location for `uri` (already normalized). Returns the chain from outermost to the matched location
-    /// (inheritance path) — empty when nothing matches (nginx then uses the server level: 404 for static content).
+    /// (inheritance path) — empty when nothing matches (classic then uses the server level: 404 for static content).
     pub fn find_location(&self, uri: &str) -> Vec<Arc<Location>> {
         let mut chain = Vec::new();
         find_in(&self.locations, uri, &mut chain);
@@ -258,7 +258,7 @@ impl Server {
     }
 }
 
-/// One level of ngx_http_core_find_location: static (exact/prefix) lookup, recurse into the matched prefix's nested
+/// One level of the reference module: static (exact/prefix) lookup, recurse into the matched prefix's nested
 /// locations, then this level's regexes (unless `^~` or `=`).
 fn find_in(locs: &[Arc<Location>], uri: &str, chain: &mut Vec<Arc<Location>>) -> bool {
     if let Some(e) = locs.iter().find(|l| l.kind == LocKind::Exact && l.pattern == uri) {
@@ -275,7 +275,7 @@ fn find_in(locs: &[Arc<Location>], uri: &str, chain: &mut Vec<Arc<Location>>) ->
             let before = chain.len();
             if find_in(&p.children, uri, chain) {
                 // A nested exact or regex match is final; a nested prefix match falls through to this level's regexes
-                // only if it did not end with a regex (nginx returns NGX_OK for nested regex matches).
+                // only if it did not end with a regex (classic returns NGX_OK for nested regex matches).
                 let last = chain.last().expect("pushed");
                 if matches!(last.kind, LocKind::Exact | LocKind::Regex | LocKind::RegexCaseless) {
                     return true;
@@ -375,7 +375,7 @@ impl VirtualHosts {
         Some(VirtualHosts { servers, default })
     }
 
-    /// nginx ngx_http_find_virtual_server for `host` (lowercased, port stripped, trailing dot removed).
+    /// classic the reference module for `host` (lowercased, port stripped, trailing dot removed).
     pub fn find(&self, host: &str) -> &Arc<Server> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         if host.is_empty() {

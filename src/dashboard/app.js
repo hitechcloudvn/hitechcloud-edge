@@ -84,6 +84,8 @@ async function tick() {
       fmt(get(m, `hitechcloud_edge_upstream_peer_requests_total{upstream="${labels.upstream}",peer="${labels.peer}"}`)),
       fmt(get(m, `hitechcloud_edge_upstream_peer_errors_total{upstream="${labels.upstream}",peer="${labels.peer}"}`)),
     ]));
+    const xt = [['all', 'Tổng gói/giây'], ['tcp_syn', 'SYN/giây'], ['udp', 'UDP/giây'], ['ipv6', 'IPv6/giây'], ['fragment', 'Phân mảnh/giây']];
+    $('xdp-tiles').replaceChildren(...xt.map(([c, k]) => { const d = el('div', undefined, 'tile'); d.append(el('div', k, 'k'), el('div', m.has(`hitechcloud_edge_xdp_packets_total{class="${c}"}`) ? fmt(rate(`hitechcloud_edge_xdp_packets_total{class="${c}"}`), 1) : 'tắt', 'v')); return d; }));
     table('xdp', [['Nguồn'], ['Gói', 1], ['Byte', 1], ['SYN', 1]], (xdp.sources || []).slice(0, 15).map((s) => [{ text: s.source, code: 1 }, fmt(s.packets), bytes(s.bytes), fmt(s.syn)]));
     table('rules', [['Luật'], ['Hành động'], ['Biểu thức'], ['Khớp', 1]], fw.map((r) => [r.id, r.action, { text: r.expr, code: 1 }, fmt(r.hits)]));
     const ok = get(m, 'hitechcloud_edge_responses_total{class="5xx"}') >= 0;
@@ -106,6 +108,13 @@ async function certs() {
   ]));
 }
 
+function route() {
+  const v = (location.hash || '#overview').slice(1);
+  document.querySelectorAll('.view').forEach((s) => { s.hidden = s.id !== 'view-' + v; });
+  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === v));
+}
+window.addEventListener('hashchange', route);
+route();
 tick(); certs();
 setInterval(tick, POLL);
 setInterval(certs, 600000);

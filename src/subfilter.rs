@@ -1,4 +1,4 @@
-//! nginx `sub_filter`: streaming, ASCII case-insensitive literal replacement in response bodies.
+//! classic `sub_filter`: streaming, ASCII case-insensitive literal replacement in response bodies.
 //!
 //! Applies when the Content-Type is in `sub_filter_types` (default text/html) and the body is not encoded.
 //! `sub_filter_once on` (default) replaces each pattern once. Content-Length is dropped; Last-Modified is

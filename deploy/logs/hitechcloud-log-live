@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-SOURCES = ["/var/log/nginx", "/var/log/nginx/modsec", "/var/log/hitechcloud-edge"]
+SOURCES = ["/var/log/hitechcloud-edge/vhosts", "/var/log/hitechcloud-edge/vhosts/modsec", "/var/log/hitechcloud-edge"]
 BUCKET = "hitechcloud-logs-worm"
 INTERVAL = 30
 MAX_CHUNK = 64 << 20

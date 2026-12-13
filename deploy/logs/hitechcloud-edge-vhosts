@@ -1,0 +1,11 @@
+/var/log/hitechcloud-edge/vhosts/*.log /var/log/hitechcloud-edge/vhosts/*.json {
+        daily
+        missingok
+        # 14/12/2026: lưu >=12 tháng (NĐ 333 Đ16 k6c, Đ20 k3; CSPL 15.3). Cũ: rotate 52
+        rotate 400
+        compress
+        delaycompress
+        notifempty
+        create 640 nginx adm
+        # hitechcloud-edge reopens a log when its inode changes: no signal needed
+}

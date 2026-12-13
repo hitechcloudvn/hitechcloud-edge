@@ -1,13 +1,12 @@
-# hitechcloud-edge v1.0.0
+# hitechcloud-edge v1.1.0
 
-Bản phát hành đầu tiên, đang chạy production thay nginx trên 80/443 từ ngày 14/12/2026.
+- Thương hiệu riêng hoàn toàn: header `Server: hitechcloud-edge`, trang lỗi mang tên hitechcloud-edge, `SERVER_SOFTWARE` cho FastCGI qua biến `$edge_version`.
+- Thư mục riêng: cấu hình `/etc/hitechcloud-edge/hitechcloud-edge.conf`; đường dẫn tương đối tính theo thư mục của file cấu hình; log trong `/var/log/hitechcloud-edge/`; log của tiến trình daemon là `daemon.log`.
+- Dashboard: thanh điều hướng bên trái; chặn index (`robots.txt`, `X-Robots-Tag`); chỉ IP whitelist quản trị.
+- Sửa lỗi: URI đã qua `rewrite` (kể cả `rewrite` ở cấp server) giờ vào được location `internal`, đúng ngữ nghĩa chuẩn. Lỗi này làm CORS preflight của IAM trả 404.
+- Sửa lỗi: `add_header Content-Length` không còn tạo header trùng (trước đây làm hỏng HTTP/2); response 1xx/204/304 không gửi Content-Length.
+- Sửa lỗi: health check upstream, nạp chỉ mục cache và XDP giờ khởi động sau khi daemonize (bản 1.0.0 mất các thread này ở chế độ `-d`).
 
-- Đọc cấu hình nginx hiện có. So với nginx trên 528 URL × HTTP/HTTPS: khớp 1056/1056 (status, Location, Content-Type).
-- TLS hậu lượng tử X25519MLKEM768, chỉ AEAD, chọn chứng chỉ theo SNI, mTLS, HTTP/2.
-- ModSecurity v3 (CRS), firewall wirefilter nạp nóng, lớp XDP chỉ đếm, danh sách IP CDN tin cậy.
-- Cache bản nén gzip cho file tĩnh: 23,8k rps so với 4,1k của nginx. WAF keepalive: 8k rps so với 975.
-- Dashboard tích hợp, Prometheus, theo dõi hạn chứng chỉ.
-- Log che tham số nhạy cảm, ghi cổng nguồn, lưu lên MinIO WORM có khoá 400 ngày.
-- Nâng cấp nóng không rớt kết nối; cutover/rollback tự động.
+# v1.0.0
 
-Cài đặt: giải nén, chạy `deploy/cutover.sh <thư mục>` (lần đầu) hoặc thay `/usr/local/sbin/hitechcloud-edge` rồi `systemctl reload hitechcloud-edge`. Kiểm tra checksum bằng file `.sha256`.
+Bản đầu tiên chạy production trên 80/443: TLS hậu lượng tử X25519MLKEM768, ModSecurity v3, firewall wirefilter, XDP chỉ đếm, danh sách IP CDN, cache bản nén gzip (23,8k rps với file tĩnh), WAF keepalive 8k rps, Prometheus, log che tham số nhạy cảm và lưu MinIO WORM, nâng cấp nóng không rớt kết nối.

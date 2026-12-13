@@ -1,8 +1,8 @@
-//! nginx request phases up to the content handler: server rewrite → find location → location rewrite (with
+//! classic request phases up to the content handler: server rewrite → find location → location rewrite (with
 //! `rewrite … last` re-search) → result. Also `error_page` (internal redirect / named location / redirect).
 //!
 //! Rewrite-module directives (`set`, `rewrite`, `return`, `if`, `break`) are compiled into [`Script`]s at load time.
-//! An `if` that matches inside a location becomes the request's configuration level (nginx "if pseudo-location"):
+//! An `if` that matches inside a location becomes the request's configuration level (classic "if pseudo-location"):
 //! its non-rewrite directives override the location's, everything else is inherited.
 
 use std::collections::HashMap;
@@ -133,7 +133,7 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// nginx merge rule: the innermost level that has `name` wins and supplies all of its occurrences.
+    /// classic merge rule: the innermost level that has `name` wins and supplies all of its occurrences.
     pub fn get<'a>(&'a self, ctx: &'a Ctx, name: &str) -> Vec<&'a Directive> {
         let pick = |ds: &'a [Directive]| -> Vec<&'a Directive> { ds.iter().filter(|d| d.name == name).collect() };
         if let Some(i) = &self.if_block {
@@ -280,14 +280,17 @@ pub fn process(ctx: &mut Ctx) -> Decision {
     let rt = ctx.rt.clone();
     let server = ctx.server.clone();
     let mut scope = Scope::default();
+    let original_uri = ctx.uri.clone();
     if let Some(s) = rt.scripts.server(&server) {
         if let Flow::Done(d) = run_script(ctx, s, false, &mut scope) {
             return d;
         }
     }
+    // A URI changed by `rewrite` (server level or `last` in a location) may reach `internal` locations.
+    let mut rewritten = ctx.uri != original_uri;
     for _ in 0..MAX_CYCLES {
         let chain = server.find_location(&ctx.uri);
-        if chain.last().is_some_and(|l| l.internal) && !ctx.internal {
+        if chain.last().is_some_and(|l| l.internal) && !ctx.internal && !rewritten {
             return Decision::Respond { status: 404, body: None, location: None };
         }
         if let Some(last) = chain.last() {
@@ -307,7 +310,10 @@ pub fn process(ctx: &mut Ctx) -> Decision {
                 ctx.scope_hint = Some(scope);
                 return d;
             }
-            Flow::Relocate => continue,
+            Flow::Relocate => {
+                rewritten = true;
+                continue;
+            }
             Flow::Next | Flow::Stop => return Decision::Content(scope),
         }
     }
@@ -459,6 +465,18 @@ mod tests {
             o => panic!("{o:?}"),
         }
         assert!(matches!(process(&mut ctx(&r, "a.vn", "/gone")), Decision::Close));
+    }
+
+    #[test]
+    fn rewrite_reaches_internal_location() {
+        let r = rt("http { server { listen 80; server_name a.vn;
+            if ($uri ~ ^/api/) { rewrite ^/api/ /__pf last; }
+            location = /__pf { internal; return 204; }
+            location / { rewrite ^/l/ /__pf last; return 404; }
+        } }");
+        assert!(matches!(process(&mut ctx(&r, "a.vn", "/api/x")), Decision::Respond { status: 204, .. }));
+        assert!(matches!(process(&mut ctx(&r, "a.vn", "/l/x")), Decision::Respond { status: 204, .. }));
+        assert!(matches!(process(&mut ctx(&r, "a.vn", "/__pf")), Decision::Respond { status: 404, .. }));
     }
 
     #[test]

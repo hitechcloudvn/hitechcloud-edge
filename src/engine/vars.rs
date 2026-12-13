@@ -1,7 +1,7 @@
-//! nginx variables: compiled templates ("complex values"), `map`, `geo`, and `if` conditions.
+//! classic variables: compiled templates ("complex values"), `map`, `geo`, and `if` conditions.
 //!
 //! A [`Template`] is compiled once at config load: literal text and `$name` / `${name}` references. Evaluation asks a
-//! [`Resolver`] (the request context) for each variable; unknown variables expand to "" (nginx refuses unknown
+//! [`Resolver`] (the request context) for each variable; unknown variables expand to "" (classic refuses unknown
 //! variables at config time — [`Tables::check`] reports them the same way).
 
 use std::collections::HashMap;
@@ -167,7 +167,7 @@ impl MapVar {
                     } else if let Some(re) = k.strip_prefix('~') {
                         m.regex.push((Pattern::new(re, false).map_err(|x| format!("{x} in {}", e.at()))?, val));
                     } else {
-                        // A leading backslash escapes a key that starts with ~ or a keyword (nginx).
+                        // A leading backslash escapes a key that starts with ~ or a keyword (classic).
                         let k = k.strip_prefix('\\').unwrap_or(k);
                         if m.hostnames {
                             let k = k.to_ascii_lowercase();
@@ -186,7 +186,7 @@ impl MapVar {
                             }
                             m.exact.entry(k).or_insert(val);
                         } else {
-                            // First definition wins for duplicates (nginx warns "conflicting parameter").
+                            // First definition wins for duplicates (classic warns "conflicting parameter").
                             m.exact.entry(k.to_string()).or_insert(val);
                         }
                     }
@@ -289,7 +289,7 @@ impl GeoVar {
                 _ => return Err(format!("invalid number of the geo parameters in {}", e.at())),
             }
         }
-        // Longest prefix first; stable sort keeps the first of equal networks like nginx's radix tree insert.
+        // Longest prefix first; stable sort keeps the first of equal networks like the classic server's radix tree insert.
         g.nets.sort_by(|a, b| b.0.len.cmp(&a.0.len));
         Ok((name.to_string(), g))
     }
@@ -367,7 +367,7 @@ impl Cond {
         }
     }
 
-    /// Evaluates; a regex match returns its captures (they become $1…$9 for the if block, as in nginx).
+    /// Evaluates; a regex match returns its captures (they become $1…$9 for the if block, as in classic).
     pub fn eval(&self, r: &mut dyn Resolver) -> (bool, Option<Caps>) {
         match self {
             Cond::Truthy(t) => {

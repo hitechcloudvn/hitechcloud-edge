@@ -1,12 +1,12 @@
 //! ModSecurity v3 (libmodsecurity) — same engine, rules (OWASP CRS + exclusions) and audit log as
-//! ModSecurity-nginx, driven from the edge:
+//! ModSecurity-classic, driven from the edge:
 //!
-//! - `modsecurity on|off`, `modsecurity_rules_file`, `modsecurity_rules` with nginx inheritance; a level that
-//!   declares rules gets its own set = own rules merged with the parent's (as ngx_http_modsecurity_merge_conf).
+//! - `modsecurity on|off`, `modsecurity_rules_file`, `modsecurity_rules` with classic inheritance; a level that
+//!   declares rules gets its own set = own rules merged with the parent's (as the reference module).
 //! - request: connection → URI → headers → body (read completely before the upstream sees anything, like the
-//!   nginx connector) → intervention (deny/redirect) before content handling.
+//!   classic connector) → intervention (deny/redirect) before content handling.
 //! - response: headers (phase 3) can still block; body (phase 4) is inspected and logged, never blocks after
-//!   the header was sent (the nginx connector behaves the same).
+//!   the header was sent (the classic connector behaves the same).
 //! - logging phase (audit log) when the request ends.
 
 use std::collections::HashMap;
@@ -65,7 +65,7 @@ extern "C" fn log_cb(_data: *mut c_void, msg: *const c_void) {
     if msg.is_null() {
         return;
     }
-    // same as the nginx connector: rule messages go to the error log at warn.
+    // same as the classic connector: rule messages go to the error log at warn.
     let m = unsafe { CStr::from_ptr(msg as *const c_char) }.to_string_lossy();
     log::warn!("{m}");
 }
@@ -89,7 +89,7 @@ fn engine() -> &'static Engine {
     static E: OnceLock<Engine> = OnceLock::new();
     E.get_or_init(|| unsafe {
         let ms = msc_init();
-        let info = CString::new("ModSecurity-nginx v1.0.4 (hitechcloud-edge)").unwrap();
+        let info = CString::new("hitechcloud-edge").unwrap();
         msc_set_connector_info(ms, info.as_ptr());
         msc_set_log_cb(ms, log_cb);
         Engine(ms)
@@ -106,11 +106,7 @@ fn take_err(e: *const c_char) -> String {
 }
 
 fn abs(p: &str) -> String {
-    if p.starts_with('/') {
-        p.to_string()
-    } else {
-        format!("/etc/nginx/{p}")
-    }
+    crate::util::conf_path(p)
 }
 
 /// Rule sets per configuration level, keyed by the address of the level's directive list.
@@ -169,7 +165,7 @@ impl Rules {
         }
         let _ = engine();
         let mut http_own = own_rules(http)?;
-        // Parallel runs must not write into nginx's audit log: HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG redirects it.
+        // Parallel runs must not write into the classic server's audit log: HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG redirects it.
         if let Ok(path) = std::env::var("HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG") {
             let set = *http_own.get_or_insert_with(|| unsafe { msc_create_rules_set() });
             let txt = CString::new(format!("SecAuditLog {path}")).map_err(|e| e.to_string())?;
@@ -355,7 +351,7 @@ pub fn begin(ctx: &Ctx, scope: &Scope, headers: &pingora::http::RequestHeader) -
     }
     for (k, v) in headers.headers.iter() {
         let k = k.as_str();
-        // h2 has no Host header: the nginx connector exposes the authority as Host.
+        // h2 has no Host header: the classic connector exposes the authority as Host.
         unsafe { msc_add_n_request_header(t, k.as_ptr(), k.len(), v.as_bytes().as_ptr(), v.as_bytes().len()) };
     }
     if headers.headers.get("host").is_none() {

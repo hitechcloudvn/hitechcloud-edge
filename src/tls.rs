@@ -1,6 +1,6 @@
 //! TLS termination with rustls (memory-safe; no OpenSSL on the data path).
 //!
-//! One `ServerConfig` per nginx `server` (picked after the ClientHello by SNI with the same server-name rules
+//! One `ServerConfig` per classic `server` (picked after the ClientHello by SNI with the same server-name rules
 //! as HTTP), so certificates, client-certificate policy (`ssl_verify_client`) and ALPN (`http2 on`) are
 //! per virtual host — browsers on other hosts are never asked for a client certificate.
 //!
@@ -44,7 +44,7 @@ impl ResolvesServerCert for MultiCert {
     }
 }
 
-/// Directive lookup: server level, then http level (nginx inheritance for ssl_*).
+/// Directive lookup: server level, then http level (classic inheritance for ssl_*).
 fn dirs<'a>(server: &'a Server, http: &'a [Directive], name: &str) -> Vec<&'a Directive> {
     let s: Vec<&Directive> = server.directives.iter().filter(|d| d.name == name).collect();
     if s.is_empty() {
@@ -55,11 +55,7 @@ fn dirs<'a>(server: &'a Server, http: &'a [Directive], name: &str) -> Vec<&'a Di
 }
 
 pub fn abs(p: &str) -> String {
-    if p.starts_with('/') {
-        p.to_string()
-    } else {
-        format!("/etc/nginx/{p}")
-    }
+    crate::util::conf_path(p)
 }
 
 fn load_key(provider: &CryptoProvider, cert: &str, key: &str) -> Result<Arc<CertifiedKey>, String> {
@@ -145,7 +141,7 @@ pub fn acceptor(vh: Arc<VirtualHosts>, http: &[Directive], listen_h2: bool) -> R
     Ok(pingora::listeners::tls::Acceptor::from_selector(fallback, selector))
 }
 
-/// nginx-style names: $ssl_protocol "TLSv1.3", $ssl_cipher OpenSSL names.
+/// classic-style names: $ssl_protocol "TLSv1.3", $ssl_cipher OpenSSL names.
 pub fn protocol_name(rustls_name: &str) -> String {
     rustls_name.replace('_', ".")
 }

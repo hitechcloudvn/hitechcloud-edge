@@ -1,5 +1,5 @@
 //! PCRE-compatible patterns: the `regex` crate (linear time) when it accepts the pattern, else `fancy-regex`
-//! (backtracking: look-around, backreferences) — nginx compiles every pattern with PCRE, so both kinds occur.
+//! (backtracking: look-around, backreferences) — classic compiles every pattern with PCRE, so both kinds occur.
 
 use std::borrow::Cow;
 
@@ -9,7 +9,7 @@ pub enum Pattern {
     Fancy(fancy_regex::Regex),
 }
 
-/// Capture groups of a match: index → text, plus named groups (nginx `$1`…`$9`, `$name`).
+/// Capture groups of a match: index → text, plus named groups (classic `$1`…`$9`, `$name`).
 #[derive(Debug, Default, Clone)]
 pub struct Caps {
     pub groups: Vec<Option<String>>,
@@ -34,7 +34,7 @@ impl Pattern {
     pub fn is_match(&self, s: &str) -> bool {
         match self {
             Pattern::Fast(r) => r.is_match(s),
-            // A backtracking limit error counts as no match (PCRE: PCRE_ERROR_MATCHLIMIT → nginx logs, no match).
+            // A backtracking limit error counts as no match (PCRE: PCRE_ERROR_MATCHLIMIT → classic logs, no match).
             Pattern::Fancy(r) => r.is_match(s).unwrap_or(false),
         }
     }

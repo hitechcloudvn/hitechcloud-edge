@@ -1,8 +1,8 @@
 [package]
 name = "hitechcloud-edge"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "HiTechCloud edge: Pingora reverse proxy that runs the nginx-syntax configuration (replaces nginx)"
+description = "HiTechCloud edge web server on Pingora"
 
 [[bin]]
 name = "hitechcloud-edge"

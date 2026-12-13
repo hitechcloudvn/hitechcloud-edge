@@ -137,7 +137,7 @@ pub fn access(ctx: &mut Ctx, scope: &Scope) -> Option<u16> {
             return Some(403);
         }
     }
-    // auth_basic (checked after allow/deny below; nginx `satisfy all`).
+    // auth_basic (checked after allow/deny below; classic `satisfy all`).
     let denied = access_rules(ctx, scope);
     if denied.is_some() {
         return denied;
@@ -146,7 +146,7 @@ pub fn access(ctx: &mut Ctx, scope: &Scope) -> Option<u16> {
     if let Some(realm) = realm.map(|r| Template::new(&r).eval(ctx)).filter(|r| r != "off") {
         let file = scope.first(ctx, "auth_basic_user_file").and_then(|d| d.arg(0)).map(str::to_string).unwrap_or_default();
         let file = Template::new(&file).eval(ctx);
-        let file = if file.starts_with('/') { file } else { format!("/etc/nginx/{file}") };
+        let file = crate::util::conf_path(&file);
         match crate::auth::check(ctx.req.header("authorization"), &file) {
             Ok(u) => ctx.remote_user = u,
             Err(()) => {
@@ -207,9 +207,9 @@ pub fn map_path(ctx: &mut Ctx, scope: &Scope, uri: &str) -> String {
             _ => format!("{a}{}", uri.strip_prefix(loc.pattern.as_str()).unwrap_or(uri)),
         }
     } else {
-        let root = scope.first(ctx, "root").and_then(|d| d.arg(0)).map(str::to_string).unwrap_or_else(|| "/usr/share/nginx/html".into());
+        let root = scope.first(ctx, "root").and_then(|d| d.arg(0)).map(str::to_string).unwrap_or_else(|| "/usr/share/hitechcloud-edge/html".into());
         let r = Template::new(&root).eval(ctx);
-        let r = if r.starts_with('/') { r } else { format!("/etc/nginx/{r}") };
+        let r = crate::util::conf_path(&r);
         ctx.document_root = r.clone();
         format!("{r}{uri}")
     };

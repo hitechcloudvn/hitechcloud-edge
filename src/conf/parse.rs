@@ -1,9 +1,9 @@
-//! nginx-syntax configuration reader: tokenizer + directive tree + `include` expansion.
+//! classic-syntax configuration reader: tokenizer + directive tree + `include` expansion.
 //!
-//! Follows ngx_conf_file.c: words are separated by whitespace, `;` ends a directive, `{`…`}` opens a block,
+//! Follows the reference module.c: words are separated by whitespace, `;` ends a directive, `{`…`}` opens a block,
 //! `#` starts a comment outside quotes, "…" / '…' quote a word (backslash escapes `"`, `'`, `\`, and keeps any other
-//! escaped char with its backslash, like nginx), `${var}` may contain braces. `include` (glob, relative to the prefix
-//! directory) is expanded in place at parse time, so the tree is what `nginx -T` shows.
+//! escaped char with its backslash, like the classic server), `${var}` may contain braces. `include` (glob, relative to the prefix
+//! directory) is expanded in place at parse time, so the tree is what `classic -T` shows.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -135,8 +135,8 @@ impl<'a> Lexer<'a> {
                 match self.peek() {
                     None | Some(b';' | b'{' | b'}') => {}
                     Some(n) if n.is_ascii_whitespace() => {}
-                    // nginx accepts `if ($a = "x")`: a `)` right after a quoted word ends it and is dropped
-                    // (ngx_conf_read_token: need_space + ')'); the if parser then sees no closing paren on it.
+                    // classic accepts `if ($a = "x")`: a `)` right after a quoted word ends it and is dropped
+                    // (the reference module: need_space + ')'); the if parser then sees no closing paren on it.
                     Some(b')') => {
                         self.bump();
                     }
@@ -185,7 +185,7 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// Parses `path` and every file it includes. `prefix` resolves relative include paths (nginx: the conf prefix).
+/// Parses `path` and every file it includes. `prefix` resolves relative include paths (classic: the conf prefix).
 pub fn parse_file(path: &Path, prefix: &Path) -> Result<Vec<Directive>, ParseError> {
     let mut stack = Vec::new();
     parse_file_inner(path, prefix, &mut stack)
@@ -274,7 +274,7 @@ fn parse_str(src: &str, name: &str, prefix: &Path, stack: &mut Vec<PathBuf>) -> 
 }
 
 /// `include` argument → matching files, sorted (glob(3) order). A pattern may match nothing; a missing literal file
-/// is an error (nginx: "open() … failed").
+/// is an error (classic: "open() … failed").
 fn expand_include(arg: &str, prefix: &Path) -> Result<Vec<PathBuf>, String> {
     let full = if Path::new(arg).is_absolute() { PathBuf::from(arg) } else { prefix.join(arg) };
     let pat = full.to_string_lossy().into_owned();

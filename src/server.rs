@@ -1,9 +1,9 @@
-//! The Pingora service: one per listening socket, running the nginx phases for every request.
+//! The Pingora service: one per listening socket, running the classic phases for every request.
 //!
 //! Content handlers:
 //! - `proxy_pass` → Pingora's proxy pipeline (streaming, websocket upgrade, upstream keepalive pool);
 //!   when `proxy_intercept_errors on` → [`Edge::proxy_buffered`] (request body buffered so an intercepted
-//!   status can be re-served through `error_page` — nginx's `error_page 418 502 = @backend` delegate pattern).
+//!   status can be re-served through `error_page` — the classic server's `error_page 418 502 = @backend` delegate pattern).
 //! - `return` / redirects / error pages → written directly.
 //! - static files and FastCGI → [`crate::content`].
 
@@ -47,7 +47,7 @@ pub struct State {
     pub close: bool,
     pub upstream_start: Option<Instant>,
     pub body_buf: Option<Bytes>,
-    /// limit_req/limit_conn ran (once per main request, like nginx).
+    /// limit_req/limit_conn ran (once per main request, like the classic server).
     pub limited: bool,
     pub conn_guard: Option<crate::limit::ConnGuard>,
     /// counted in the in-flight gauge (released in logging()).
@@ -56,14 +56,14 @@ pub struct State {
     pub fw_done: bool,
 }
 
-/// nginx's built-in error page (server_tokens off).
+/// the classic server's built-in error page (server_tokens off).
 pub fn error_body(status: u16) -> Option<String> {
     let reason = reason(status);
     if status < 300 || status == 304 || reason.is_empty() {
         return None;
     }
     Some(format!(
-        "<html>\r\n<head><title>{status} {reason}</title></head>\r\n<body>\r\n<center><h1>{status} {reason}</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+        "<html>\r\n<head><title>{status} {reason}</title></head>\r\n<body>\r\n<center><h1>{status} {reason}</h1></center>\r\n<hr><center>hitechcloud-edge</center>\r\n</body>\r\n</html>\r\n"
     ))
 }
 
@@ -141,7 +141,7 @@ impl Edge {
         let body = match body {
             Some(b) => Some((b, false)),
             None => error_body(status).map(|mut b| {
-                // msie_padding on: nginx pads error pages for MSIE and Chrome (friendly error pages).
+                // msie_padding on: classic pads error pages for MSIE and Chrome (friendly error pages).
                 let ua = ctx.req.header("user-agent").unwrap_or("");
                 if status >= 400 && (ua.contains("MSIE ") || ua.contains("Chrome/")) {
                     for _ in 0..6 {
@@ -152,14 +152,14 @@ impl Edge {
             }),
         };
         if let Some(l) = location {
-            // Relative redirects become absolute like nginx (absolute_redirect on).
+            // Relative redirects become absolute like the classic server (absolute_redirect on).
             let l = if l.starts_with('/') { format!("{}://{}{l}", ctx.scheme(), ctx.host) } else { l };
             resp.insert_header("Location", l)?;
         }
         let ct = if body.as_ref().is_some_and(|(_, builtin)| *builtin) {
             "text/html".to_string()
         } else {
-            // nginx (ngx_http_set_content_type): by the extension of $uri, else default_type.
+            // classic : by the extension of $uri, else default_type.
             let uri = ctx.uri.clone();
             crate::content::mime(ctx, &st.scope, &uri)
         };
@@ -486,10 +486,10 @@ impl ProxyHttp for Edge {
     }
 
     fn init_downstream_modules(&self, modules: &mut pingora::modules::http::HttpModules) {
-        // nginx gzip semantics (gzip only, per-response decision) instead of Pingora's default module.
+        // classic gzip semantics (gzip only, per-response decision) instead of Pingora's default module.
         modules.add_module(Box::new(crate::waf_module::WafBuilder));
         modules.add_module(Box::new(crate::subfilter::SubFilterBuilder));
-        modules.add_module(Box::new(crate::gzip::NginxGzipBuilder));
+        modules.add_module(Box::new(crate::gzip::EdgeGzipBuilder));
     }
 
     async fn request_filter(&self, session: &mut Session, st: &mut State) -> Result<bool> {
@@ -500,7 +500,7 @@ impl ProxyHttp for Edge {
         let server = self.vhosts.find(&host).clone();
         let remote = info.peer;
         let mut info = info;
-        // nginx: with `underscores_in_headers off` (default) and `ignore_invalid_headers on` (default),
+        // classic: with `underscores_in_headers off` (default) and `ignore_invalid_headers on` (default),
         // request headers whose name contains "_" are dropped — not visible as $http_*, not proxied.
         let flag = |name: &str, def: bool| {
             server.directives.iter().chain(self.rt.http.directives.iter()).find(|d| d.name == name).and_then(|d| d.arg(0)).map(|v| v == "on").unwrap_or(def)

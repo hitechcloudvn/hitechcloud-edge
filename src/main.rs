@@ -1,4 +1,4 @@
-//! hitechcloud-edge — HiTechCloud edge proxy on Pingora, running the nginx-syntax configuration.
+//! hitechcloud-edge — HiTechCloud edge proxy on Pingora, running the classic-syntax configuration.
 
 mod auth;
 mod cache;
@@ -59,7 +59,7 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
         graceful_shutdown_timeout_seconds: Some(opt(args, "--shutdown-timeout").and_then(|v| v.parse().ok()).unwrap_or(30)),
         pid_file: opt(args, "--pid").unwrap_or("/run/hitechcloud-edge.pid").to_string(),
         upgrade_sock: opt(args, "--upgrade-sock").unwrap_or("/run/hitechcloud-edge-upgrade.sock").to_string(),
-        error_log: daemon.then(|| opt(args, "--error-log").unwrap_or("/var/log/hitechcloud-edge/error.log").to_string()),
+        error_log: daemon.then(|| opt(args, "--error-log").unwrap_or("/var/log/hitechcloud-edge/daemon.log").to_string()),
         daemon,
         ..Default::default()
     };
@@ -116,8 +116,9 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().collect();
-    let conf_path = args.windows(2).find(|w| w[0] == "-c").map(|w| PathBuf::from(&w[1])).unwrap_or_else(|| "/etc/nginx/nginx.conf".into());
-    let prefix = conf_path.parent().map(PathBuf::from).unwrap_or_else(|| "/etc/nginx".into());
+    let conf_path = args.windows(2).find(|w| w[0] == "-c").map(|w| PathBuf::from(&w[1])).unwrap_or_else(|| "/etc/hitechcloud-edge/hitechcloud-edge.conf".into());
+    let prefix = conf_path.parent().map(PathBuf::from).unwrap_or_else(|| "/etc/hitechcloud-edge".into());
+    util::set_conf_dir(&prefix.to_string_lossy());
     match conf::parse::parse_file(&conf_path, &prefix) {
         Ok(tree) => {
             let http = match conf::model::Http::build(&tree) {

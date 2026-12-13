@@ -1,9 +1,9 @@
-//! `limit_req` / `limit_conn` with nginx's algorithms.
+//! `limit_req` / `limit_conn` with the classic server's algorithms.
 //!
 //! limit_req: leaky bucket per key in milli-requests (`excess = max(0, excess - rate*ms/1000 + 1000)`),
 //! rejected when `excess > burst*1000`; with `nodelay` (or `delay=N` covering the excess) accepted requests pass
 //! at once, otherwise they wait `excess/rate`. Several limits are all checked and only committed when every one
-//! passes. An empty key is not limited (nginx: trusted clients map to ""). Checked once per main request.
+//! passes. An empty key is not limited (classic: trusted clients map to ""). Checked once per main request.
 //!
 //! limit_conn: concurrent requests per key, released when the request finishes (guard dropped).
 
@@ -18,7 +18,7 @@ use crate::engine::request::Ctx;
 use crate::engine::vars::Template;
 
 const SHARDS: usize = 64;
-/// nginx keeps ~ 64 bytes of key + 64 bytes node per state; budget entries from the zone size the same way.
+/// classic keeps ~ 64 bytes of key + 64 bytes node per state; budget entries from the zone size the same way.
 const BYTES_PER_ENTRY: u64 = 128;
 
 #[derive(Clone, Copy)]
@@ -30,7 +30,7 @@ struct Bucket {
 pub struct ReqZone {
     pub name: String,
     key: Template,
-    /// requests per 1000 seconds (nginx "rate" in milli-requests per second).
+    /// requests per 1000 seconds (classic "rate" in milli-requests per second).
     rate: u64,
     max_entries: usize,
     shards: Vec<Mutex<HashMap<String, Bucket>>>,
@@ -162,7 +162,7 @@ fn status_of(ctx: &Ctx, scope: &Scope, name: &str) -> u16 {
     scope.first(ctx, name).and_then(|d| d.arg(0)).and_then(|v| v.parse().ok()).unwrap_or(503)
 }
 
-/// Preaccess phase (limit_conn first, then limit_req, like nginx's module order).
+/// Preaccess phase (limit_conn first, then limit_req, like the classic server's module order).
 pub fn check(ctx: &mut Ctx, scope: &Scope) -> Verdict {
     let rt = ctx.rt.clone();
     let zones = &rt.limits;
@@ -260,7 +260,7 @@ pub fn check(ctx: &mut Ctx, scope: &Scope) -> Verdict {
     for (z, key, b) in pending {
         let mut m = z.shards[shard_of(&key)].lock().unwrap();
         if m.len() >= z.max_entries / SHARDS && !m.contains_key(&key) {
-            // nginx frees the least recently used states when the zone is full; drop fully drained ones.
+            // classic frees the least recently used states when the zone is full; drop fully drained ones.
             let rate = z.rate;
             m.retain(|_, v| v.excess > rate * now.saturating_sub(v.last) / 1000);
         }

@@ -3,7 +3,7 @@
 # then SIGQUIT the old one so it hands them over and drains.
 set -euo pipefail
 BIN=/usr/local/sbin/hitechcloud-edge
-CONF=/etc/nginx/nginx.conf
+CONF=/etc/hitechcloud-edge/hitechcloud-edge.conf
 PIDF=/run/hitechcloud-edge.pid
 "$BIN" -t -c "$CONF"
 OLD=$(cat "$PIDF")

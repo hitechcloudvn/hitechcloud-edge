@@ -12,7 +12,7 @@
 #      locked copy in MinIO is the legal record (NĐ356/NĐ333: logs >= 12 months).
 # Usage: hitechcloud-log-archive [--dry-run] | hitechcloud-log-archive --verify (re-checks the manifest chain and every object)
 set -uo pipefail
-SOURCES="/var/log/nginx /var/log/nginx/modsec /var/log/hitechcloud-edge"
+SOURCES="/var/log/hitechcloud-edge/vhosts /var/log/hitechcloud-edge/vhosts/modsec /var/log/hitechcloud-edge"
 BUCKET=hitechcloud-logs-worm
 RETAIN_DAYS=400
 LOCAL_KEEP_DAYS=30

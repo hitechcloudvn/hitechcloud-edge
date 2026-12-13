@@ -1,4 +1,4 @@
-//! CDN / WAF node address lists (better than nginx's static set_real_ip_from):
+//! CDN / WAF node address lists (better than the classic server's static set_real_ip_from):
 //!
 //! `/etc/hitechcloud-edge/cdn-ips.d/<name>.list` — one CIDR (IPv4/IPv6) per line, `#` comments. Re-read every
 //! 10 s when a file's mtime changes, so adding or removing CDN nodes needs no reload.

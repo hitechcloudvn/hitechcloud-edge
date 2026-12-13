@@ -1,13 +1,13 @@
-//! HTTP cache for fastcgi_cache / proxy_cache with nginx semantics.
+//! HTTP cache for fastcgi_cache / proxy_cache with classic semantics.
 //!
 //! - Zones come from `fastcgi_cache_path` / `proxy_cache_path` (keys_zone=NAME:size, levels, max_size, inactive).
-//!   Files live under `/var/cache/hitechcloud-edge/<zone>` (never inside nginx's own cache directories).
+//!   Files live under `/var/cache/hitechcloud-edge/<zone>` (never inside the classic server's own cache directories).
 //! - The in-memory index and eviction use Cloudflare's TinyUFO (TinyLFU admission + S3-FIFO eviction), weighted
 //!   by entry size in KiB; evicted entries have their file removed. The index is rebuilt from disk at start.
 //! - Policy: *_cache_key, *_cache_valid, *_cache_bypass, *_no_cache, *_ignore_headers, *_cache_methods,
 //!   *_cache_use_stale (updating/error/timeout/invalid_header/http_5xx), *_cache_background_update,
 //!   *_cache_lock + *_cache_lock_timeout, *_cache_revalidate; upstream X-Accel-Expires / Cache-Control /
-//!   Expires / Set-Cookie / Vary handling as nginx.
+//!   Expires / Set-Cookie / Vary handling as classic.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -133,7 +133,7 @@ impl Zone {
         Md5::digest(key.as_bytes()).into()
     }
 
-    /// nginx layout: md5 hex, levels taken from the end (levels=1:2 → c/29/…c29b).
+    /// classic layout: md5 hex, levels taken from the end (levels=1:2 → c/29/…c29b).
     fn path_for(&self, h: &[u8; 16]) -> PathBuf {
         let hex: String = h.iter().map(|b| format!("{b:02x}")).collect();
         let mut p = self.dir.clone();

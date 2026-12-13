@@ -31,7 +31,7 @@ pub struct Target {
     pub buffering: bool,
 }
 
-/// nginx ngx_escape_uri(NGX_ESCAPE_URI): escapes controls, space, '#', '%', '?', and bytes >= 0x7f.
+/// classic the reference module(NGX_ESCAPE_URI): escapes controls, space, '#', '%', '?', and bytes >= 0x7f.
 pub fn escape_uri(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
@@ -216,7 +216,7 @@ pub fn upstream_response(ctx: &mut Ctx, scope: &Scope, t: &Target, resp: &mut Re
     finish_headers(ctx, scope, resp);
 }
 
-/// Headers nginx adds to every response it sends (Server, Date) + add_header.
+/// Headers classic adds to every response it sends (Server, Date) + add_header.
 pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
     if let Some(o) = ctx.status_override {
         let _ = resp.set_status(o);
@@ -224,7 +224,7 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
     for (n, v) in std::mem::take(&mut ctx.extra_headers) {
         let _ = resp.insert_header(n, v);
     }
-    let _ = resp.insert_header("Server", "nginx");
+    let _ = resp.insert_header("Server", "hitechcloud-edge");
     let _ = resp.insert_header("Date", httpdate::fmt_http_date(std::time::SystemTime::now()));
     let status = resp.status.as_u16();
     let adds: Vec<crate::conf::parse::Directive> = scope.get(ctx, "add_header").into_iter().cloned().collect();
@@ -235,11 +235,22 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
             continue;
         }
         let v = Template::new(v).eval(ctx);
-        if !v.is_empty() {
+        if v.is_empty() {
+            continue;
+        }
+        // Framing headers are single-valued: a duplicate Content-Length breaks HTTP/2 (and is a smuggling risk).
+        if n.eq_ignore_ascii_case("content-length") || n.eq_ignore_ascii_case("transfer-encoding") {
+            let _ = resp.insert_header(n.to_string(), v);
+        } else {
             let _ = resp.append_header(n.to_string(), v);
         }
     }
-    // charset: append "; charset=X" to text types without one (nginx charset_types defaults).
+    // 1xx/204/304 carry no body: no Content-Length / Transfer-Encoding (RFC 9110 §8.6, RFC 9113 §8.1.1).
+    if status == 204 || status == 304 || status < 200 {
+        resp.remove_header("Content-Length");
+        resp.remove_header("Transfer-Encoding");
+    }
+    // charset: append "; charset=X" to text types without one (classic charset_types defaults).
     if let Some(cs) = scope.first(ctx, "charset").and_then(|d| d.arg(0)).filter(|c| *c != "off").map(str::to_string) {
         if let Some(ct) = resp.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string) {
             let base = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();

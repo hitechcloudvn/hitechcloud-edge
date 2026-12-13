@@ -1,6 +1,6 @@
-//! nginx `gzip` semantics on top of Pingora's compression engine (Cloudflare's ResponseCompressionCtx).
+//! classic `gzip` semantics on top of Pingora's compression engine (Cloudflare's ResponseCompressionCtx).
 //!
-//! `finish_headers` decides eligibility per nginx rules (gzip on, status 200/403/404, text/html or gzip_types,
+//! `finish_headers` decides eligibility per classic rules (gzip on, status 200/403/404, text/html or gzip_types,
 //! Content-Length >= gzip_min_length, no Content-Encoding, HTTP/1.1+, client accepts gzip) and leaves an
 //! internal marker header with the level. This downstream module removes the marker and, only then, runs a
 //! gzip-only compression ctx — no brotli/zstd substitution and no decompression of upstream bodies.
@@ -18,7 +18,7 @@ use crate::engine::vars::Template;
 
 pub const MARKER: &str = "x-hitechcloud-edge-gzip";
 
-pub struct NginxGzip {
+pub struct EdgeGzip {
     accepts_gzip: bool,
     ctx: Option<ResponseCompressionCtx>,
     /// compressed-variant cache key (static files) and the hit / accumulated output.
@@ -38,7 +38,7 @@ pub static VARIANT_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub static VARIANT_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[async_trait]
-impl HttpModule for NginxGzip {
+impl HttpModule for EdgeGzip {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -108,7 +108,7 @@ impl HttpModule for NginxGzip {
         c.request_filter(&req);
         let had_vary: Vec<http::HeaderValue> = resp.headers.get_all("vary").iter().cloned().collect();
         c.response_header_filter(resp, end);
-        // nginx: "Vary: Accept-Encoding" (capitalised) and only with gzip_vary on.
+        // classic: "Vary: Accept-Encoding" (capitalised) and only with gzip_vary on.
         resp.remove_header("vary");
         for v in had_vary {
             let _ = resp.append_header("Vary", v);
@@ -150,15 +150,15 @@ impl HttpModule for NginxGzip {
     }
 }
 
-pub struct NginxGzipBuilder;
+pub struct EdgeGzipBuilder;
 
-impl HttpModuleBuilder for NginxGzipBuilder {
+impl HttpModuleBuilder for EdgeGzipBuilder {
     fn init(&self) -> Module {
-        Box::new(NginxGzip { accepts_gzip: false, ctx: None, key: None, hit: None, acc: None })
+        Box::new(EdgeGzip { accepts_gzip: false, ctx: None, key: None, hit: None, acc: None })
     }
 }
 
-/// Marks the response for gzip when nginx would compress it.
+/// Marks the response for gzip when classic would compress it.
 pub fn mark(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
     if scope.first(ctx, "gzip").and_then(|d| d.arg(0)) != Some("on") {
         return;

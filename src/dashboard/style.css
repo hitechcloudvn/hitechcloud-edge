@@ -2,9 +2,18 @@
 @media (prefers-color-scheme: dark) { :root { --bg:#0f1217; --card:#171b22; --fg:#e7eaf0; --muted:#98a2b3; --line:#2a303a; --ok:#4ccb8a; --warn:#f0a83a; --bad:#f2735f; --accent:#7aa2ff; } }
 * { box-sizing: border-box; }
 body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg); }
-header { display:flex; gap:12px; align-items:center; padding:14px 24px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; }
-h1 { font-size:17px; margin:0; } h2 { font-size:14px; margin:0 0 10px; }
-main { padding:20px 24px; max-width:1400px; margin:0 auto; display:flex; flex-direction:column; gap:16px; }
+body { display:flex; min-height:100vh; }
+.sidebar { width:220px; flex:none; background:var(--card); border-right:1px solid var(--line); display:flex; flex-direction:column; position:sticky; top:0; height:100vh; }
+.brand { padding:18px 18px 14px; font-size:16px; border-bottom:1px solid var(--line); }
+nav { display:flex; flex-direction:column; padding:8px; gap:2px; flex:1; }
+nav a { padding:8px 12px; border-radius:8px; color:var(--fg); text-decoration:none; }
+nav a:hover { background:var(--bg); }
+nav a.active { background:color-mix(in srgb, var(--accent) 14%, transparent); color:var(--accent); font-weight:600; }
+.sidebar-foot { padding:14px 18px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:6px; font-size:12px; }
+h1 { font-size:18px; margin:0 0 4px; } h2 { font-size:14px; margin:0 0 10px; }
+main { flex:1; min-width:0; padding:22px 28px; }
+.view { display:flex; flex-direction:column; gap:16px; max-width:1400px; }
+@media (max-width: 760px) { body { flex-direction:column; } .sidebar { width:auto; height:auto; position:static; } nav { flex-direction:row; flex-wrap:wrap; } }
 .muted { color:var(--muted); font-weight:400; }
 .pill { padding:2px 10px; border-radius:999px; background:var(--line); font-size:12px; }
 .pill.ok { background:color-mix(in srgb, var(--ok) 18%, transparent); color:var(--ok); }

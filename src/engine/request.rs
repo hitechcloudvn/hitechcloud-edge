@@ -1,4 +1,4 @@
-//! Per-request context: request facts, nginx built-in variables, user variables (`set`, map, geo), captures.
+//! Per-request context: request facts, classic built-in variables, user variables (`set`, map, geo), captures.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -161,7 +161,7 @@ impl Ctx {
         c
     }
 
-    /// True while neither rewrite nor internal redirect changed $uri/$args (nginx passes the unparsed URI then).
+    /// True while neither rewrite nor internal redirect changed $uri/$args (classic passes the unparsed URI then).
     pub fn uri_unchanged(&self) -> bool {
         self.uri == self.orig_uri && self.args == self.orig_args
     }
@@ -177,7 +177,7 @@ impl Ctx {
     fn builtin(&mut self, name: &str) -> Option<String> {
         if let Some(rest) = name.strip_prefix("http_") {
             let h = rest.replace('_', "-");
-            // nginx joins repeated Cookie with "; " and X-Forwarded-For with ", "; others: first value.
+            // classic joins repeated Cookie with "; " and X-Forwarded-For with ", "; others: first value.
             let vals: Vec<&str> = self.req.headers.iter().filter(|(n, _)| *n == h).map(|(_, v)| v.as_str()).collect();
             if vals.is_empty() {
                 return None;
@@ -255,7 +255,7 @@ impl Ctx {
             "request_id" => self.req.request_id.clone(),
             "connection" => self.req.connection.to_string(),
             "connection_requests" => self.req.connection_requests.to_string(),
-            "nginx_version" => "1.31.10".into(),
+            "edge_version" => env!("CARGO_PKG_VERSION").into(),
             "pid" => std::process::id().to_string(),
             "msec" => {
                 let d = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
@@ -315,7 +315,7 @@ impl Resolver for Ctx {
         if let Some(m) = rt.tables.maps.get(name) {
             let key = m.source.eval(self);
             let hit = m.lookup(&key);
-            // Captures of a regex map key are visible to its value only (nginx evaluates the value right away).
+            // Captures of a regex map key are visible to its value only (classic evaluates the value right away).
             let next = hit.caps.clone().or_else(|| self.caps.clone());
             let saved = std::mem::replace(&mut self.caps, next);
             let v = hit.value.eval(self);
@@ -343,7 +343,7 @@ impl Resolver for Ctx {
     }
 }
 
-/// Host header → nginx $host: lowercase, port stripped, trailing dot removed; IPv6 literal keeps brackets.
+/// Host header → classic $host: lowercase, port stripped, trailing dot removed; IPv6 literal keeps brackets.
 pub fn normalize_host(h: &str) -> String {
     let h = h.trim();
     let host = if h.starts_with('[') {
@@ -357,8 +357,8 @@ pub fn normalize_host(h: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// nginx ngx_http_parse_complex_uri: percent-decode, merge slashes, resolve "." and ".." segments.
-/// None when the URI escapes the root ("/../") — nginx answers 400.
+/// classic the reference module: percent-decode, merge slashes, resolve "." and ".." segments.
+/// None when the URI escapes the root ("/../") — classic answers 400.
 pub fn normalize_uri(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let mut dec = Vec::with_capacity(bytes.len());
