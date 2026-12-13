@@ -31,7 +31,7 @@ pub struct Target {
     pub buffering: bool,
 }
 
-/// classic the reference module(NGX_ESCAPE_URI): escapes controls, space, '#', '%', '?', and bytes >= 0x7f.
+/// Reference URI escaping: escapes controls, space, '#', '%', '?', and bytes >= 0x7f.
 pub fn escape_uri(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {

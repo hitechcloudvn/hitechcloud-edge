@@ -1,6 +1,6 @@
 //! Compiled configuration model: http block, servers (listen + server_name), nested locations.
 //!
-//! Matching follows classic (the reference module.c / the reference module):
+//! Matching follows classic (the reference parser / the reference implementation):
 //! - server_name: exact → longest leading wildcard (`*.a.b`, `.a.b`) → longest trailing wildcard (`a.*`) → regex in
 //!   order of appearance → the `default_server` of the listen socket (else the first server on it);
 //! - location: `=` exact; else the longest prefix (case-sensitive); a `^~` prefix stops there; otherwise regex
@@ -258,7 +258,7 @@ impl Server {
     }
 }
 
-/// One level of the reference module: static (exact/prefix) lookup, recurse into the matched prefix's nested
+/// One level of the reference implementation: static (exact/prefix) lookup, recurse into the matched prefix's nested
 /// locations, then this level's regexes (unless `^~` or `=`).
 fn find_in(locs: &[Arc<Location>], uri: &str, chain: &mut Vec<Arc<Location>>) -> bool {
     if let Some(e) = locs.iter().find(|l| l.kind == LocKind::Exact && l.pattern == uri) {
@@ -275,7 +275,7 @@ fn find_in(locs: &[Arc<Location>], uri: &str, chain: &mut Vec<Arc<Location>>) ->
             let before = chain.len();
             if find_in(&p.children, uri, chain) {
                 // A nested exact or regex match is final; a nested prefix match falls through to this level's regexes
-                // only if it did not end with a regex (classic returns NGX_OK for nested regex matches).
+                // only if it did not end with a regex (classic returns  for nested regex matches).
                 let last = chain.last().expect("pushed");
                 if matches!(last.kind, LocKind::Exact | LocKind::Regex | LocKind::RegexCaseless) {
                     return true;
@@ -375,7 +375,7 @@ impl VirtualHosts {
         Some(VirtualHosts { servers, default })
     }
 
-    /// classic the reference module for `host` (lowercased, port stripped, trailing dot removed).
+    /// Reference behaviour for `host` (lowercased, port stripped, trailing dot removed).
     pub fn find(&self, host: &str) -> &Arc<Server> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         if host.is_empty() {

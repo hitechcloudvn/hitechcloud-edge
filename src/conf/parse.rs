@@ -1,6 +1,6 @@
 //! classic-syntax configuration reader: tokenizer + directive tree + `include` expansion.
 //!
-//! Follows the reference module.c: words are separated by whitespace, `;` ends a directive, `{`…`}` opens a block,
+//! Follows the reference parser: words are separated by whitespace, `;` ends a directive, `{`…`}` opens a block,
 //! `#` starts a comment outside quotes, "…" / '…' quote a word (backslash escapes `"`, `'`, `\`, and keeps any other
 //! escaped char with its backslash, like the classic server), `${var}` may contain braces. `include` (glob, relative to the prefix
 //! directory) is expanded in place at parse time, so the tree is what `classic -T` shows.
@@ -136,7 +136,7 @@ impl<'a> Lexer<'a> {
                     None | Some(b';' | b'{' | b'}') => {}
                     Some(n) if n.is_ascii_whitespace() => {}
                     // classic accepts `if ($a = "x")`: a `)` right after a quoted word ends it and is dropped
-                    // (the reference module: need_space + ')'); the if parser then sees no closing paren on it.
+                    // (the reference implementation: need_space + ')'); the if parser then sees no closing paren on it.
                     Some(b')') => {
                         self.bump();
                     }

@@ -244,7 +244,7 @@ impl Upstream {
                     Some((*best).clone())
                 }
                 _ => {
-                    // Smooth weighted round-robin (classic the reference module).
+                    // Smooth weighted round-robin.
                     let total: i64 = cands.iter().map(|p| p.weight).sum();
                     let mut best: Option<&Arc<Peer>> = None;
                     let mut best_w = i64::MIN;
@@ -261,7 +261,15 @@ impl Upstream {
                 }
             }
         };
-        pick(false).or_else(|| pick(true))
+        pick(false).or_else(|| pick(true)).or_else(|| {
+            // Every peer is marked failed (health check or fail_timeout): try one anyway instead of an instant 502,
+            // so a backend that just restarted is served again without waiting for the next check.
+            self.peers
+                .iter()
+                .filter(|p| !p.down && !exclude.contains(&p.addr))
+                .min_by_key(|p| p.active.load(Ordering::Relaxed))
+                .cloned()
+        })
     }
 }
 

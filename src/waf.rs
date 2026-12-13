@@ -2,7 +2,7 @@
 //! ModSecurity-classic, driven from the edge:
 //!
 //! - `modsecurity on|off`, `modsecurity_rules_file`, `modsecurity_rules` with classic inheritance; a level that
-//!   declares rules gets its own set = own rules merged with the parent's (as the reference module).
+//!   declares rules gets its own set = own rules merged with the parent's (as the reference implementation).
 //! - request: connection → URI → headers → body (read completely before the upstream sees anything, like the
 //!   classic connector) → intervention (deny/redirect) before content handling.
 //! - response: headers (phase 3) can still block; body (phase 4) is inspected and logged, never blocks after

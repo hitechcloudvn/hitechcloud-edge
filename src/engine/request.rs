@@ -357,7 +357,7 @@ pub fn normalize_host(h: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// classic the reference module: percent-decode, merge slashes, resolve "." and ".." segments.
+/// Reference behaviour: percent-decode, merge slashes, resolve "." and ".." segments.
 /// None when the URI escapes the root ("/../") — classic answers 400.
 pub fn normalize_uri(path: &str) -> Option<String> {
     let bytes = path.as_bytes();

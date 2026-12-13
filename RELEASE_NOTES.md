@@ -5,6 +5,7 @@
 - Dashboard: thanh điều hướng bên trái; chặn index (`robots.txt`, `X-Robots-Tag`); chỉ IP whitelist quản trị.
 - Sửa lỗi: URI đã qua `rewrite` (kể cả `rewrite` ở cấp server) giờ vào được location `internal`, đúng ngữ nghĩa chuẩn. Lỗi này làm CORS preflight của IAM trả 404.
 - Sửa lỗi: `add_header Content-Length` không còn tạo header trùng (trước đây làm hỏng HTTP/2); response 1xx/204/304 không gửi Content-Length.
+- Upstream: khi mọi peer đều bị đánh dấu lỗi, edge vẫn thử một peer thay vì trả 502 ngay. Backend vừa khởi động lại sẽ được phục vụ lại liền, không phải chờ lượt health check kế tiếp.
 - Sửa lỗi: health check upstream, nạp chỉ mục cache và XDP giờ khởi động sau khi daemonize (bản 1.0.0 mất các thread này ở chế độ `-d`).
 
 # v1.0.0

@@ -1,4 +1,4 @@
-//! geoip2 (ngx_http_geoip2_module) variables: `geoip2 <mmdb> { $var [default=X] path…; }`.
+//! geoip2 variables: `geoip2 <mmdb> { $var [default=X] path…; }`.
 //! Each variable walks the record by its path (map keys / array indexes) for the client address ($remote_addr).
 
 use std::net::IpAddr;
