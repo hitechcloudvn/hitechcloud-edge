@@ -8,14 +8,32 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     env:
-      MODSECURITY_LIB: /usr/lib/x86_64-linux-gnu
+      MODSECURITY_LIB: /usr/local/modsecurity/lib
+      MODSECURITY_VERSION: v3.0.17
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
       - name: System dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libmodsecurity-dev clang llvm libbpf-dev linux-libc-dev pkg-config cmake
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev pkg-config cmake \
+            git autoconf automake libtool g++ libpcre2-dev libxml2-dev libyajl-dev libcurl4-openssl-dev liblmdb-dev libmaxminddb-dev libfuzzy-dev zlib1g-dev
+      - name: Cache libmodsecurity
+        id: modsec
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/modsecurity
+          key: modsecurity-${{ env.MODSECURITY_VERSION }}-ubuntu-24.04
+      - name: Build libmodsecurity (same version as production)
+        if: steps.modsec.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$MODSECURITY_VERSION" --recurse-submodules --shallow-submodules https://github.com/owasp-modsecurity/ModSecurity /tmp/modsec
+          cd /tmp/modsec
+          ./build.sh
+          ./configure --prefix=/usr/local/modsecurity --with-pcre2 --without-lua --disable-doxygen-doc --disable-examples
+          make -j"$(nproc)"
+          sudo make install
+          sudo chown -R "$USER" /usr/local/modsecurity
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
       - name: Build and test
