@@ -15,7 +15,7 @@ tokio = { version = "1", features = ["full"] }
 glob = "0.3"
 regex = "1"
 fancy-regex = "0.14"
-maxminddb = "0.24"
+maxminddb = "0.27"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde_json = "1"
 httpdate = "1"
@@ -61,3 +61,5 @@ pingora-proxy = { path = "vendor/pingora-proxy" }
 pingora-runtime = { path = "vendor/pingora-runtime" }
 pingora-rustls = { path = "vendor/pingora-rustls" }
 pingora-timeout = { path = "vendor/pingora-timeout" }
+# failure 0.1 (RUSTSEC-2019-0036 / RUSTSEC-2020-0036) replaced by thiserror; no other change.
+wirefilter-engine = { path = "vendor/wirefilter-engine" }
