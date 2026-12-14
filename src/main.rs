@@ -5,7 +5,6 @@ mod cache;
 mod cdn;
 mod conf;
 mod content;
-mod dashboard;
 mod engine;
 mod fastcgi;
 mod firewall;

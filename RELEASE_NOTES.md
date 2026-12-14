@@ -1,3 +1,7 @@
+# hitechcloud-edge v1.2.1
+
+- **Bỏ dashboard web** (giao diện + `/api/certs`, `/api/firewall`) và host công khai của nó; cổng quản trị chỉ còn `/metrics`, `/status`, `/xdp/top` trên 127.0.0.1.
+
 # hitechcloud-edge v1.2.0
 
 - **HTTP/3 (QUIC)** trên các socket `listen … quic` (quinn 0.11 + h3 0.0.9, rustls/aws-lc-rs dùng chung với TCP): chỉ TLS 1.3, ALPN `h3`, X25519MLKEM768 ưu tiên, chứng chỉ theo SNI như TCP, không 0-RTT. Mỗi request HTTP/3 đi qua đúng engine hiện có (phase/rewrite/WAF/firewall/proxy/FastCGI/static/log) dưới dạng phiên downstream của Pingora.

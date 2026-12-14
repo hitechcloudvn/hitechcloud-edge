@@ -13,7 +13,7 @@ Webserver/reverse proxy của HiTechCloud, viết bằng Rust trên nền [Pingo
 | Firewall tuỳ biến | Luật Cloudflare **wirefilter** trong `/etc/hitechcloud-edge/rules.d/*.rules`, nạp nóng (xem `deploy/firewall-rules.README`) |
 | XDP | Lớp eBPF **chỉ đếm** (luôn XDP_PASS, chế độ generic): gói/byte theo giao thức, top nguồn |
 | CDN | Danh sách IP CDN tin cậy `/etc/hitechcloud-edge/cdn-ips.d/*.list`, nạp nóng, biến `$edge_cdn` |
-| Quan sát | Prometheus `/metrics`, dashboard tích hợp (cloudflare.hitechcloud.vn, chỉ IP quản trị), `/xdp/top`, `/api/certs` (hạn chứng chỉ) |
+| Quan sát | Cổng quản trị nội bộ (chỉ 127.0.0.1): Prometheus `/metrics`, `/status`, `/xdp/top` |
 | Log | Che tham số nhạy cảm `$edge_request_masked`; ghi cổng nguồn; đẩy lên MinIO WORM (object lock COMPLIANCE 400 ngày, SHA-256, live 30 s) — `deploy/logs/` |
 | Vận hành | Nâng cấp nóng không rớt kết nối (`systemctl reload`), unit systemd có hardening |
 
@@ -51,7 +51,6 @@ Biến môi trường: `HITECHCLOUD_EDGE_RULES_DIR`, `HITECHCLOUD_EDGE_CDN_DIR`,
 
 - `deploy/hitechcloud-edge.service`, `deploy/hitechcloud-edge-reload`: unit systemd + script nâng cấp nóng.
 - `deploy/logs/`: đẩy log lên MinIO WORM và đọc log từ xa (`hitechcloud-log-tail hitechcloud-edge/access.log -f`).
-- `deploy/16-cloudflare.hitechcloud.vn.conf`: vhost dashboard.
 
 ## Mã nguồn bên thứ ba
 

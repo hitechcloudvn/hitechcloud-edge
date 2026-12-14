@@ -195,7 +195,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     o
 }
 
-/// Admin listener app: dashboard (/), /metrics (Prometheus), /status, /xdp/top, /api/certs, /api/firewall.
+/// Admin listener app (local only): /metrics (Prometheus), /status, /xdp/top.
 pub struct Admin(pub std::sync::Arc<crate::engine::Runtime>);
 
 #[async_trait::async_trait]
@@ -205,12 +205,6 @@ impl pingora::apps::http_app::ServeHttp for Admin {
         let (code, ct, body) = match path.as_str() {
             "/metrics" => (200, "text/plain; version=0.0.4", prometheus(&self.0)),
             "/xdp/top" => (200, "application/json", crate::xdp::top_json(50)),
-            "/robots.txt" => (200, "text/plain", "User-agent: *\nDisallow: /\n".to_string()),
-            "/" | "/index.html" => (200, "text/html; charset=utf-8", crate::dashboard::INDEX_HTML.to_string()),
-            "/app.js" => (200, "text/javascript; charset=utf-8", crate::dashboard::APP_JS.to_string()),
-            "/style.css" => (200, "text/css; charset=utf-8", crate::dashboard::STYLE_CSS.to_string()),
-            "/api/certs" => (200, "application/json", crate::dashboard::certs_json(&self.0)),
-            "/api/firewall" => (200, "application/json", crate::dashboard::firewall_json()),
             "/status" => {
                 let active = ACTIVE.load(Ordering::Relaxed);
                 (200, "text/plain", format!("Active requests: {active}\nrequests {}\np50_ms {}\np99_ms {}\n", REQUESTS.load(Ordering::Relaxed), quantile(0.5), quantile(0.99)))
