@@ -1125,6 +1125,7 @@ dependencies = [
  "fancy-regex",
  "futures-util",
  "glob",
+ "h2",
  "h3",
  "h3-quinn",
  "http",
@@ -1143,6 +1144,7 @@ dependencies = [
  "sha1",
  "socket2",
  "tokio",
+ "tokio-rustls",
  "wirefilter-engine",
  "x509-parser",
 ]

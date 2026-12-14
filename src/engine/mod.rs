@@ -54,6 +54,11 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn build(http: Http) -> Result<Runtime, String> {
+        crate::proxy::pass::validate(&http.directives)?;
+        crate::server::h2_windows(&http.directives)?;
+        for s in &http.servers {
+            crate::proxy::pass::validate(s.decl.children())?;
+        }
         let tables = Tables::build(&http)?;
         let geoip = crate::geoip::GeoIp::build(&http.directives)?;
         let scripts = phase::Scripts::build(&http.servers)?;

@@ -336,6 +336,9 @@ impl Edge {
         peer.options.idle_timeout = Some(t.upstream.keepalive_timeout);
         peer.options.verify_cert = false;
         peer.options.verify_hostname = false;
+        peer.options.response_header_timeout = t.header_timeout;
+        peer.options.sigalgs = t.sigalgs.clone().map(Into::into);
+        peer.options.server_raw_public_keys = t.raw_public_keys.clone();
         peer
     }
 
@@ -409,6 +412,11 @@ impl Edge {
                 }
                 s.finish_request_body().await?;
                 s.read_response_header().await?;
+                // 1xx interim responses (100 Continue, 103 Early Hints) are not the response:
+                // skip them (101 is final).
+                while s.response_header().is_some_and(|h| h.status.is_informational() && h.status != 101) {
+                    s.read_response_header().await?;
+                }
                 Ok::<ClientSession, Box<Error>>(s)
             };
             p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -572,6 +580,17 @@ impl ProxyHttp for Edge {
         }
         st.upstream_start = Some(Instant::now());
         let ctx = st.ctx.as_mut().expect("ctx");
+        // `early_hints`: 1xx interim responses of the upstream (103 Early Hints) are passed to the
+        // client only when every argument is non-empty and not "0". Without the directive they are
+        // passed (HTTP/1.1 and HTTP/2), as before.
+        if let Some(d) = st.scope.first(ctx, "early_hints").cloned() {
+            let pass = !d.args.is_empty()
+                && d.args.iter().all(|a| {
+                    let v = crate::engine::vars::Template::new(a).eval(ctx);
+                    !v.is_empty() && v != "0"
+                });
+            _session.set_ignore_info_resp(!pass);
+        }
         let a = peer._address.to_string();
         ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
             Some(prev) => format!("{prev}, {a}"),
@@ -685,4 +704,37 @@ impl ProxyHttp for Edge {
 
 pub fn keepalive_timeout(rt: &Runtime) -> Option<u64> {
     rt.http.directives.iter().find(|d| d.name == "keepalive_timeout").and_then(|d| d.arg(0)).and_then(parse_time).map(|d| d.as_secs())
+}
+
+/// HTTP/2 receive windows for request bodies (http level):
+/// `http2_initial_window_size` (default 1m), `http2_connection_window_size` (default 4m),
+/// `http2_adaptive_window on|off` (default on) and `http2_max_window_size` (default 16m): with the
+/// adaptive window the stream window doubles while an upload is window-bound, up to the maximum
+/// (the connection window up to 4x the maximum).
+pub fn h2_windows(directives: &[crate::conf::parse::Directive]) -> Result<pingora::apps::H2WindowOptions, String> {
+    const MAX: u64 = (1 << 31) - 1; // RFC 9113 §6.9.1
+    let size = |name: &str, def: u64| -> Result<u32, String> {
+        match directives.iter().rev().find(|d| d.name == name) {
+            None => Ok(def as u32),
+            Some(d) => {
+                let v = d.arg(0).and_then(crate::content::parse_size).ok_or_else(|| format!("invalid {name} in {}", d.at()))?;
+                if !(65_535..=MAX).contains(&v) {
+                    return Err(format!("{name} must be between 64k and 2047m in {}", d.at()));
+                }
+                Ok(v as u32)
+            }
+        }
+    };
+    let stream = size("http2_initial_window_size", 1 << 20)?;
+    let connection = size("http2_connection_window_size", 4 << 20)?.max(stream);
+    let max = size("http2_max_window_size", 16 << 20)?.max(stream);
+    let adaptive = match directives.iter().rev().find(|d| d.name == "http2_adaptive_window") {
+        None => true,
+        Some(d) => match d.arg(0) {
+            Some("on") => true,
+            Some("off") => false,
+            _ => return Err(format!("invalid value in \"http2_adaptive_window\" in {}", d.at())),
+        },
+    };
+    Ok(pingora::apps::H2WindowOptions { stream, connection, adaptive_max: adaptive.then_some(max) })
 }

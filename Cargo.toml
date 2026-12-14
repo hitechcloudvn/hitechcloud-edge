@@ -63,3 +63,8 @@ pingora-rustls = { path = "vendor/pingora-rustls" }
 pingora-timeout = { path = "vendor/pingora-timeout" }
 # failure 0.1 (RUSTSEC-2019-0036 / RUSTSEC-2020-0036) replaced by thiserror; no other change.
 wirefilter-engine = { path = "vendor/wirefilter-engine" }
+
+[dev-dependencies]
+# HTTP/2 client for the end-to-end tests (same versions as the vendored / locked ones).
+h2 = "0.4"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
