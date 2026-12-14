@@ -387,6 +387,7 @@ impl Edge {
             req.insert_header("Content-Length", body.len().to_string())?;
         }
         let mut tried = Vec::new();
+        let mut stale_retries = 0u32;
         let (mut up, peer, p) = loop {
             let Some(p) = t.upstream.select(ctx.remote.ip(), &tried) else {
                 let scope = st.scope.clone();
@@ -398,8 +399,10 @@ impl Edge {
             tried.push(p.addr);
             let peer = Self::make_peer(&t, &p);
             let started = Instant::now();
+            let reused_flag = std::sync::atomic::AtomicBool::new(false);
             let attempt = async {
-                let (mut s, _) = self.connector.get_http_session(&peer).await?;
+                let (mut s, reused) = self.connector.get_http_session(&peer).await?;
+                reused_flag.store(reused, std::sync::atomic::Ordering::Relaxed);
                 s.write_request_header(Box::new(req.clone())).await?;
                 if !body.is_empty() {
                     s.write_request_body(body.clone(), true).await?;
@@ -417,9 +420,19 @@ impl Edge {
                     break (s, peer, p);
                 }
                 Err(e) => {
+                    let timeout = matches!(e.etype(), ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout);
+                    // A pooled keepalive connection the upstream already closed (idle timeout): not a peer failure.
+                    // Retry on another connection (stale ones are dropped, so a fresh one follows) — reference
+                    // behaviour; never for non-idempotent methods once the request was written.
+                    let idempotent = !matches!(ctx.method.as_str(), "POST" | "PATCH" | "LOCK");
+                    if reused_flag.load(std::sync::atomic::Ordering::Relaxed) && !timeout && idempotent && stale_retries < 8 {
+                        stale_retries += 1;
+                        tried.pop();
+                        log::debug!("upstream {}: reused connection failed ({e}), retrying", p.addr);
+                        continue;
+                    }
                     p.report_failure();
                     log::error!("upstream {} failed: {e}", p.addr);
-                    let timeout = matches!(e.etype(), ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout);
                     if tried.len() >= t.upstream.peers.len() || timeout {
                         let code = if timeout { 504 } else { 502 };
                         ctx.resp.upstream_status = Some(code.to_string());
