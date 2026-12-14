@@ -267,3 +267,56 @@ async fn response_header_deadline_is_not_reset_by_reads() {
     p.options.read_timeout = Some(Duration::from_secs(5));
     assert!(tokio::time::timeout(Duration::from_millis(1500), fetch(&connector, &p)).await.is_err());
 }
+
+/// Keep-alive origin: answers every request on the same connection.
+async fn keepalive_origin(conns: Arc<std::sync::atomic::AtomicUsize>) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { return };
+            conns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let Ok(n) = s.read(&mut tmp).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    while let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        buf.drain(..i + 4);
+                        if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// Pooled connections are reused back to back (backport 80b68c3 / 56965c3: the pickup racing the
+/// idle watcher used to drop a healthy connection and dial a new one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keepalive_pool_reuses_connections() {
+    let conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = keepalive_origin(conns.clone()).await;
+    let connector = Connector::new(None);
+    let p = HttpPeer::new(("127.0.0.1", port), false, String::new());
+    let mut reused = 0;
+    for _ in 0..300 {
+        let (mut s, r) = connector.get_http_session(&p).await.unwrap();
+        reused += r as usize;
+        let req = pingora::http::RequestHeader::build("GET", b"/", None).unwrap();
+        s.write_request_header(Box::new(req)).await.unwrap();
+        s.finish_request_body().await.unwrap();
+        s.read_response_header().await.unwrap();
+        while s.read_response_body().await.unwrap().is_some() {}
+        connector.release_http_session(s, &p, Some(Duration::from_secs(30))).await;
+    }
+    assert_eq!(reused, 299);
+    assert_eq!(conns.load(std::sync::atomic::Ordering::Relaxed), 1);
+}

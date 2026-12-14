@@ -63,6 +63,9 @@ pingora-rustls = { path = "vendor/pingora-rustls" }
 pingora-timeout = { path = "vendor/pingora-timeout" }
 # failure 0.1 (RUSTSEC-2019-0036 / RUSTSEC-2020-0036) replaced by thiserror; no other change.
 wirefilter-engine = { path = "vendor/wirefilter-engine" }
+# TinyUFO 0.9.1 + open PRs cloudflare/pingora#823 (weight underflow race), #1089 (stale queue
+# entries after remove), #1172 (4-row frequency sketch).
+TinyUFO = { path = "vendor/tinyufo" }
 
 [dev-dependencies]
 # HTTP/2 client for the end-to-end tests (same versions as the vendored / locked ones).
