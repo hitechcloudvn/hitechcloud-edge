@@ -88,6 +88,63 @@ pub struct SocketDigest {
     pub local_addr: OnceCell<Option<SocketAddr>>,
     /// Original destination address
     pub original_dst: OnceCell<Option<SocketAddr>>,
+    /// hitechcloud-edge: per-connection user data (issue #1188). Typically filled by a
+    /// `PreTlsProcess` callback (PROXY protocol TLVs, ClientHello fingerprint, ...) and read from
+    /// the HTTP session through `Session::digest()`.
+    pub extensions: ConnectionExtensions,
+}
+
+/// Typed per-connection data attached to a [`SocketDigest`] (one value per type).
+///
+/// The digest is shared (`Arc`) by the TLS stream and every HTTP session of the connection, so
+/// values can be inserted through a shared reference, e.g. from a `PreTlsProcess` callback.
+#[derive(Default)]
+pub struct ConnectionExtensions {
+    map: std::sync::RwLock<
+        std::collections::HashMap<std::any::TypeId, std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+    >,
+}
+
+impl ConnectionExtensions {
+    /// Insert a value, replacing (and returning) any previous value of the same type.
+    pub fn insert<T: Send + Sync + 'static>(&self, value: T) -> Option<std::sync::Arc<T>> {
+        let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+        map.insert(std::any::TypeId::of::<T>(), std::sync::Arc::new(value))
+            .and_then(|old| old.downcast::<T>().ok())
+    }
+
+    /// The value of type `T`, if one was inserted.
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
+        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+        map.get(&std::any::TypeId::of::<T>())
+            .cloned()
+            .and_then(|v| v.downcast::<T>().ok())
+    }
+
+    /// Remove the value of type `T`.
+    pub fn remove<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
+        let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+        map.remove(&std::any::TypeId::of::<T>())
+            .and_then(|v| v.downcast::<T>().ok())
+    }
+
+    /// Number of stored values.
+    pub fn len(&self) -> usize {
+        self.map.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Whether nothing is stored.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl std::fmt::Debug for ConnectionExtensions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionExtensions")
+            .field("len", &self.len())
+            .finish()
+    }
 }
 
 impl SocketDigest {
@@ -98,6 +155,7 @@ impl SocketDigest {
             peer_addr: OnceCell::new(),
             local_addr: OnceCell::new(),
             original_dst: OnceCell::new(),
+            extensions: ConnectionExtensions::default(),
         }
     }
 
@@ -108,6 +166,7 @@ impl SocketDigest {
             peer_addr: OnceCell::new(),
             local_addr: OnceCell::new(),
             original_dst: OnceCell::new(),
+            extensions: ConnectionExtensions::default(),
         }
     }
 
