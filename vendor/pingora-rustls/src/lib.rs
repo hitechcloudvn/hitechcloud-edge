@@ -30,6 +30,9 @@ pub use rustls::server::{
     ClientCertVerifierBuilder, ClientHello, ResolvesServerCert, WebPkiClientVerifier,
 };
 pub use rustls::sign;
+/// hitechcloud-edge: the whole rustls crate, for connector features that need more than the
+/// re-exported names (RFC 7250 raw public keys, signature scheme lists).
+pub use rustls as rustls_crate;
 pub use rustls::{
     client::WebPkiServerVerifier, crypto::CryptoProvider, version, CertificateError, ClientConfig,
     DigitallySignedStruct, Error as RusTlsError, KeyLogFile, RootCertStore, ServerConfig,

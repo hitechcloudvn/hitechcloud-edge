@@ -1,3 +1,21 @@
+# hitechcloud-edge v1.3.0 (chưa phát hành)
+
+Nền Pingora 0.9.1 vendored + các bản vá upstream; chi tiết và bảng rà soát issue/discussion: `docs/UPSTREAM-PINGORA.md`.
+
+- **Upload HTTP/2 nhanh hơn**: cửa sổ nhận cấu hình được và tự mở rộng theo băng thông x RTT (đo bằng PING). Directive (cấp `http`): `http2_initial_window_size` (mặc định `1m`), `http2_connection_window_size` (`4m`), `http2_max_window_size` (`16m`), `http2_adaptive_window on|off` (`on`).
+- **103 Early Hints / 100 Continue qua HTTP/2**: 1xx của upstream giờ được chuyển cho client HTTP/2 (trước đây chỉ HTTP/1.1). Directive `early_hints <điều kiện>` (`0`/rỗng = không chuyển 1xx) ở http/server/location. Đường proxy có đệm (WAF) bỏ qua 1xx thay vì coi là response cuối.
+- **Deadline header upstream**: `proxy_header_timeout <thời gian>` — tổng thời gian chờ header response kể từ khi gửi xong request (không reset bởi từng gói/1xx); hết hạn trả 504. `proxy_read_timeout` giữ nguyên ý nghĩa (từng lần đọc, áp cả body/SSE).
+- **TLS upstream**: `proxy_ssl_sigalgs <danh sách>` hoặc `proxy_ssl_conf_command SignatureAlgorithms <danh sách>` (tên kiểu `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`); mặc định gồm ed25519 và ML-DSA. `proxy_ssl_trusted_public_key <file PEM PUBLIC KEY>` — upstream dùng raw public key RFC 7250 (TLS 1.3), ghim đúng khoá. Credential không phải X.509 không còn làm tiến trình panic.
+- **client_body_timeout / send_timeout** nay có hiệu lực (trước đây bị bỏ qua) cho HTTP/1.1 và HTTP/2 (mặc định 60 s): stream HTTP/2 im lặng giữa chừng upload không còn treo vĩnh viễn; hết hạn đọc body trả 408. Request websocket giữ timeout tunnel 60 s như cũ.
+- **Cookie**: client HTTP/2/HTTP/3 gửi nhiều trường `cookie` — upstream nhận một header `Cookie` gộp bằng `; `.
+- Proxy có đệm (WAF/intercept) áp `proxy_read_timeout` / `proxy_send_timeout` (trước đây không có timeout).
+- Pool keepalive upstream: không còn bỏ nhầm kết nối khoẻ khi lấy ra đúng lúc idle watcher nhả khoá (backport upstream 80b68c3, 56965c3).
+- TinyUFO (chỉ mục cache, biến thể gzip): vá đếm trọng số khi put/evict song song, mục cũ sau remove, sketch 4 hàng.
+- Không panic khi log trace header không phải UTF-8.
+- API Pingora mới cho mã nhúng: `SocketDigest::extensions` (dữ liệu per-connection từ PreTlsProcess), `PeerOptions::{sigalgs, server_raw_public_keys, response_header_timeout}`.
+- **Bảo mật dependency** (Dependabot): bỏ crate `failure` (critical, RUSTSEC-2019-0036/2020-0036) bằng bản vendored `wirefilter-engine` dùng `thiserror`; `maxminddb` 0.24 → 0.27.
+- Kiểm tra cấu hình (`-t`) từ chối giá trị sai của các directive mới.
+
 # hitechcloud-edge v1.2.1
 
 - **Bỏ dashboard web** (giao diện + `/api/certs`, `/api/firewall`) và host công khai của nó; cổng quản trị chỉ còn `/metrics`, `/status`, `/xdp/top` trên 127.0.0.1.

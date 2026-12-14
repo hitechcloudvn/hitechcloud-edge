@@ -401,7 +401,7 @@ impl Session {
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         match self {
             Self::H1(s) => s.set_read_timeout(timeout),
-            Self::H2(_) => {}
+            Self::H2(s) => s.set_read_timeout(timeout),
             Self::Subrequest(s) => s.set_read_timeout(timeout),
             Self::Custom(c) => c.set_read_timeout(timeout),
         }
@@ -411,7 +411,7 @@ impl Session {
     pub fn get_read_timeout(&self) -> Option<Duration> {
         match self {
             Self::H1(s) => s.get_read_timeout(),
-            Self::H2(_) => None,
+            Self::H2(s) => s.get_read_timeout(),
             Self::Subrequest(s) => s.get_read_timeout(),
             Self::Custom(s) => s.get_read_timeout(),
         }
@@ -488,13 +488,13 @@ impl Session {
     /// For HTTP/1.1 this is a noop if the response is Upgrade or Continue and
     /// Expect: 100-continue was set on the request.
     ///
-    /// This is a noop for h2 because informational responses are always ignored.
+    /// For HTTP/2 the same rule applies (1xx are sent with h2's `send_informational`, 101 never).
     /// Subrequests will always proxy the info response and let the true downstream
     /// decide to ignore or not.
     pub fn set_ignore_info_resp(&mut self, ignore: bool) {
         match self {
             Self::H1(s) => s.set_ignore_info_resp(ignore),
-            Self::H2(_) => {} // always ignored
+            Self::H2(s) => s.set_ignore_info_resp(ignore),
             Self::Subrequest(_) => {}
             Self::Custom(_) => {} // always ignored
         }

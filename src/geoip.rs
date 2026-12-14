@@ -57,7 +57,7 @@ impl GeoIp {
     pub fn var(&self, name: &str, ip: IpAddr) -> Option<String> {
         for db in &self.dbs {
             if let Some(def) = db.vars.iter().find(|v| v.name == name) {
-                let found: Option<serde_json::Value> = db.reader.lookup(ip).ok().flatten();
+                let found: Option<serde_json::Value> = db.reader.lookup(ip).ok().and_then(|r| r.decode().ok().flatten());
                 let mut cur = found.as_ref();
                 for k in &def.path {
                     cur = match cur {
@@ -75,5 +75,31 @@ impl GeoIp {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// maxminddb 0.27 lookup/decode path, against the database installed on the build host when
+    /// there is one (CI runners have none: the test is then a no-op).
+    #[test]
+    fn country_lookup() {
+        let Some(db) = ["/usr/share/GeoIP/dbip-country-lite-2026-10.mmdb", "/usr/share/GeoIP/GeoLite2-Country.mmdb"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+        else {
+            eprintln!("no GeoIP database on this host, skipped");
+            return;
+        };
+        let src = format!("geoip2 {db} {{ $cc default=ZZ country iso_code; $missing default=none no such path; }}");
+        let tree = crate::conf::parse::parse_text(&src, "test", std::path::Path::new("/")).unwrap();
+        let g = GeoIp::build(&tree).unwrap().unwrap();
+        let cc = g.var("cc", "8.8.8.8".parse().unwrap()).unwrap();
+        assert_eq!(cc.len(), 2, "{cc}");
+        assert_eq!(g.var("missing", "8.8.8.8".parse().unwrap()).as_deref(), Some("none"));
+        assert_eq!(g.var("cc", "10.0.0.1".parse().unwrap()).as_deref(), Some("ZZ"));
+        assert!(g.var("unknown", "8.8.8.8".parse().unwrap()).is_none());
     }
 }

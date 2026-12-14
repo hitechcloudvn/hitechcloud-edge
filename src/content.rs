@@ -112,7 +112,7 @@ pub fn real_ip(ctx: &mut Ctx) {
     }
 }
 
-fn parse_size(s: &str) -> Option<u64> {
+pub fn parse_size(s: &str) -> Option<u64> {
     let (n, mul) = match s.chars().last()? {
         'k' | 'K' => (&s[..s.len() - 1], 1024),
         'm' | 'M' => (&s[..s.len() - 1], 1024 * 1024),

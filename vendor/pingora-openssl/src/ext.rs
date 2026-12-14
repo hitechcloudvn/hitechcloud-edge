@@ -136,6 +136,25 @@ pub fn ssl_set_renegotiate_mode_freely(_ssl: &mut SslRef) {}
 /// Set the curves/groups of `ssl`
 ///
 /// See [set_groups_list](https://www.openssl.org/docs/manmaster/man3/SSL_CTX_set1_curves.html).
+/// Set the signature algorithms offered on this connection, e.g. `ed25519:ecdsa_secp256r1_sha256`
+/// (hitechcloud-edge, upstream issue #1189). `SSL_CTRL_SET_SIGALGS_LIST` = 98.
+pub fn ssl_set_sigalgs_list(ssl: &mut SslRef, sigalgs: &str) -> Result<(), ErrorStack> {
+    const SSL_CTRL_SET_SIGALGS_LIST: c_int = 98;
+    if sigalgs.contains('\0') {
+        return Err(ErrorStack::get());
+    }
+    let sigalgs = CString::new(sigalgs).map_err(|_| ErrorStack::get())?;
+    unsafe {
+        cvt(SSL_ctrl(
+            ssl.as_ptr(),
+            SSL_CTRL_SET_SIGALGS_LIST,
+            0,
+            sigalgs.as_ptr() as *mut c_void,
+        ))?;
+    }
+    Ok(())
+}
+
 pub fn ssl_set_groups_list(ssl: &mut SslRef, groups: &str) -> Result<(), ErrorStack> {
     if groups.contains('\0') {
         return Err(ErrorStack::get());

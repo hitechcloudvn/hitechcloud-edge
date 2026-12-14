@@ -547,6 +547,20 @@ pub struct PeerOptions {
     /// The list of curves the tls connection should advertise
     /// if `None`, the default curves will be used
     pub curves: Option<Cow<'static, str>>,
+    /// The signature algorithms the TLS connection advertises (colon separated, wire names such as
+    /// `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`).
+    /// If `None`, the backend default list is used (it includes ed25519).
+    /// Upstream issue #1189.
+    pub sigalgs: Option<Cow<'static, str>>,
+    /// RFC 7250: accept only these raw public keys (DER `SubjectPublicKeyInfo`) as the server
+    /// credential instead of an X.509 certificate chain. When set, the connection negotiates the
+    /// `RawPublicKey` server certificate type and fails unless the server presents one of the keys.
+    /// rustls backend only. Upstream issue #1169.
+    pub server_raw_public_keys: Option<Arc<Vec<Vec<u8>>>>,
+    /// Deadline for receiving the final (non-1xx) HTTP/1 response header, counted from the moment
+    /// the request (including its body) has been sent. Independent of `read_timeout`, which keeps
+    /// bounding each individual read (and the body). `None` disables it. Upstream issues #1155, #992.
+    pub response_header_timeout: Option<Duration>,
     /// see ssl_use_second_key_share
     pub second_keyshare: bool,
     /// whether to enable TCP fast open
@@ -567,10 +581,12 @@ pub struct PeerOptions {
     #[cfg(feature = "openssl_derived")]
     #[derivative(Debug = "ignore")]
     pub upstream_tls_handshake_complete_hook: Option<HandshakeCompleteHook>,
-    /// Additional data attached to this peer (PR #1150).
+    /// Additional data attached to this peer (PR #1150, issue #1149).
     ///
     /// **Note:** This field isn't used by Pingora and is intended to be used for
-    /// custom implementations.
+    /// custom implementations. It is not part of [`HttpPeer`]'s connection reuse hash:
+    /// peers that only differ in `ext` can share pooled connections. Anything identity
+    /// relevant belongs in `HttpPeer::group_key`.
     #[derivative(Debug = "ignore")]
     pub ext: http::Extensions,
 }
@@ -609,6 +625,9 @@ impl PeerOptions {
             http_upstream_request_policy: HttpUpstreamRequestPolicy::default(),
             extra_proxy_headers: BTreeMap::new(),
             curves: None,
+            sigalgs: None,
+            server_raw_public_keys: None,
+            response_header_timeout: None,
             second_keyshare: true, // default true and noop when not using PQ curves
             tcp_fast_open: false,
             tracer: None,
@@ -802,7 +821,11 @@ impl Hash for HttpPeer {
         // time and may be revisited alongside other h2 settings that could be dynamically
         // adjusted over the lifetime of a connection.
         self.options.curves.hash(state);
+        self.options.sigalgs.hash(state);
+        self.options.server_raw_public_keys.hash(state);
         self.options.second_keyshare.hash(state);
+        // options.ext is intentionally excluded from the reuse hash as it carries custom data,
+        // not connection identity. Use group_key to keep connections apart (PR #1150 review).
     }
 }
 

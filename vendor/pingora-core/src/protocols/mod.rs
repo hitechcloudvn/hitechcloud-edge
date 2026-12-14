@@ -23,7 +23,8 @@ pub mod tls;
 mod windows;
 
 pub use digest::{
-    Digest, GetProxyDigest, GetSocketDigest, GetTimingDigest, ProtoDigest, SocketDigest,
+    ConnectionExtensions, Digest, GetProxyDigest, GetSocketDigest, GetTimingDigest, ProtoDigest,
+    SocketDigest,
     TimingDigest,
 };
 pub use l4::ext::TcpKeepalive;

@@ -69,6 +69,13 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
     let rt = Arc::new(rt);
     let connector = Arc::new(pingora::connectors::http::Connector::new(None));
     let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let h2_windows = match server::h2_windows(&rt.http.directives) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("hitechcloud-edge: [emerg] {e}");
+            std::process::exit(1);
+        }
+    };
     let mut n = 0;
     let mut quic = Vec::new();
     for (l, servers) in rt.http.sockets() {
@@ -102,6 +109,11 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
         let mut addr = l.addr;
         addr.set_port(addr.port().checked_add(offset).expect("port overflow"));
         let mut svc = pingora::proxy::http_proxy_service_with_name(&server.configuration, edge, &format!("edge {addr}"));
+        if let Some(app) = svc.app_logic_mut() {
+            let mut o = pingora::apps::HttpServerOptions::default();
+            o.h2_windows = Some(h2_windows);
+            app.server_options = Some(o);
+        }
         let mut so = TcpSocketOptions::default();
         if addr.is_ipv6() {
             so.ipv6_only = Some(true);

@@ -29,6 +29,93 @@ pub struct Target {
     pub send_timeout: Duration,
     pub intercept_errors: bool,
     pub buffering: bool,
+    /// `proxy_header_timeout`: deadline for the upstream response header, counted from the end
+    /// of the request (HTTP/1 upstreams). None = only proxy_read_timeout applies.
+    pub header_timeout: Option<Duration>,
+    /// `proxy_ssl_sigalgs` / `proxy_ssl_conf_command SignatureAlgorithms`: signature algorithms
+    /// offered to TLS upstreams. None = TLS backend default (ed25519 and ML-DSA included).
+    pub sigalgs: Option<String>,
+    /// `proxy_ssl_trusted_public_key`: RFC 7250 raw public keys accepted from TLS upstreams.
+    pub raw_public_keys: Option<Arc<Vec<Vec<u8>>>>,
+}
+
+/// Signature algorithm list of the scope (`proxy_ssl_sigalgs` wins over
+/// `proxy_ssl_conf_command SignatureAlgorithms`).
+fn sigalgs_of(scope: &Scope, ctx: &Ctx) -> Option<String> {
+    if let Some(v) = scope.first(ctx, "proxy_ssl_sigalgs").and_then(|d| d.arg(0)) {
+        return Some(v.to_string());
+    }
+    scope
+        .get(ctx, "proxy_ssl_conf_command")
+        .into_iter()
+        .find(|d| d.arg(0).is_some_and(is_sigalgs_command))
+        .and_then(|d| d.arg(1))
+        .map(str::to_string)
+}
+
+fn is_sigalgs_command(name: &str) -> bool {
+    name.eq_ignore_ascii_case("SignatureAlgorithms") || name.eq_ignore_ascii_case("Sigalgs")
+}
+
+/// DER SubjectPublicKeyInfo from a PEM `PUBLIC KEY` file (cached per path).
+pub fn load_public_key(path: &str) -> Result<Arc<Vec<u8>>, String> {
+    use rustls_pki_types::pem::PemObject;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(k) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        return Ok(k.clone());
+    }
+    let full = crate::util::conf_path(path);
+    let spki = rustls_pki_types::SubjectPublicKeyInfoDer::from_pem_file(&full).map_err(|e| format!("cannot load public key \"{path}\": {e}"))?;
+    let k = Arc::new(spki.as_ref().to_vec());
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), k.clone());
+    Ok(k)
+}
+
+fn raw_keys_of(scope: &Scope, ctx: &Ctx) -> Option<Arc<Vec<Vec<u8>>>> {
+    let ds = scope.get(ctx, "proxy_ssl_trusted_public_key");
+    if ds.is_empty() {
+        return None;
+    }
+    let keys: Vec<Vec<u8>> = ds.iter().flat_map(|d| d.args.iter()).filter_map(|p| load_public_key(p).ok()).map(|k| k.to_vec()).collect();
+    Some(Arc::new(keys))
+}
+
+/// Startup check of the upstream TLS / timeout directives added in 1.3.0 (so `-t` reports them).
+pub fn validate(directives: &[crate::conf::parse::Directive]) -> Result<(), String> {
+    for d in directives {
+        match d.name.as_str() {
+            "proxy_ssl_sigalgs" => {
+                let v = d.arg(0).ok_or_else(|| format!("proxy_ssl_sigalgs without value in {}", d.at()))?;
+                pingora::connectors::tls_options::parse_sigalgs(v).map_err(|e| format!("{e} in {}", d.at()))?;
+            }
+            "proxy_ssl_conf_command" => {
+                let (Some(n), Some(v)) = (d.arg(0), d.arg(1)) else {
+                    return Err(format!("invalid number of arguments in \"proxy_ssl_conf_command\" in {}", d.at()));
+                };
+                if !is_sigalgs_command(n) {
+                    return Err(format!("proxy_ssl_conf_command {n} is not supported (only SignatureAlgorithms) in {}", d.at()));
+                }
+                pingora::connectors::tls_options::parse_sigalgs(v).map_err(|e| format!("{e} in {}", d.at()))?;
+            }
+            "proxy_header_timeout" => {
+                d.arg(0).and_then(parse_time).ok_or_else(|| format!("invalid proxy_header_timeout in {}", d.at()))?;
+            }
+            "proxy_ssl_trusted_public_key" => {
+                if d.args.is_empty() {
+                    return Err(format!("proxy_ssl_trusted_public_key without file in {}", d.at()));
+                }
+                for p in &d.args {
+                    load_public_key(p).map_err(|e| format!("{e} in {}", d.at()))?;
+                }
+            }
+            _ => {}
+        }
+        validate(d.children())?;
+    }
+    Ok(())
 }
 
 /// Reference URI escaping: escapes controls, space, '#', '%', '?', and bytes >= 0x7f.
@@ -107,6 +194,9 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         send_timeout: time_of(scope, ctx, "proxy_send_timeout", 60),
         intercept_errors: on("proxy_intercept_errors"),
         buffering: !off("proxy_buffering"),
+        header_timeout: scope.first(ctx, "proxy_header_timeout").and_then(|d| d.arg(0)).and_then(parse_time).filter(|d| !d.is_zero()),
+        sigalgs: sigalgs_of(scope, ctx),
+        raw_public_keys: raw_keys_of(scope, ctx),
     };
     let port = host.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| if tls { "443".into() } else { "80".into() });
     ctx.vars.insert("proxy_host".into(), host.to_string());
@@ -143,9 +233,27 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
         }
     }
     if pass_headers {
+        let mut cookie_done = false;
         for (name, value) in client.headers.iter() {
             let ln = name.as_str();
             if HOP.contains(&ln) || ln == "content-length" || sets.iter().any(|(n, _)| n.eq_ignore_ascii_case(ln)) {
+                continue;
+            }
+            if ln == "cookie" {
+                // HTTP/2 and HTTP/3 clients split cookies into several fields; an HTTP/1.1 upstream
+                // must get one `Cookie` header joined with "; " (RFC 9113 §8.2.3, RFC 9114 §4.2.1;
+                // upstream issues #892, #189).
+                if !cookie_done {
+                    cookie_done = true;
+                    let all: Vec<&[u8]> = client.headers.get_all("cookie").iter().map(|v| v.as_bytes()).collect();
+                    if all.len() == 1 {
+                        req.append_header(name.clone(), value.clone()).map_err(|e| e.to_string())?;
+                    } else {
+                        let joined = all.join(&b"; "[..]);
+                        let v = http::HeaderValue::from_bytes(&joined).map_err(|e| e.to_string())?;
+                        req.append_header("Cookie", v).map_err(|e| e.to_string())?;
+                    }
+                }
                 continue;
             }
             req.append_header(name.clone(), value.clone()).map_err(|e| e.to_string())?;

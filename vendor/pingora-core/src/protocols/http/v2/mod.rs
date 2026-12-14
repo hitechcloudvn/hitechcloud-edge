@@ -24,6 +24,7 @@ use h2::SendStream;
 
 pub mod client;
 pub mod server;
+pub mod window;
 
 async fn reserve_and_send(
     writer: &mut SendStream<Bytes>,

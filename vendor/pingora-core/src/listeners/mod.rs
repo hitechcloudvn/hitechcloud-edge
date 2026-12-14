@@ -155,6 +155,12 @@ pub trait PreTlsProcess: Send + Sync {
     /// real client address.
     ///
     /// If this method returns an error, the connection will be dropped.
+    ///
+    /// Data learned here (PROXY protocol TLVs, the original peer address, a ClientHello
+    /// fingerprint, ...) can be attached to the connection with
+    /// `stream.get_socket_digest()` → [`SocketDigest::extensions`](crate::protocols::SocketDigest::extensions);
+    /// it is readable later from every HTTP session of the connection through
+    /// `Session::digest()` → `socket_digest` → `extensions.get::<T>()` (issue #1188).
     async fn process(&self, stream: &mut L4Stream) -> Result<()>;
 }
 

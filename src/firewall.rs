@@ -323,6 +323,20 @@ mod tests {
         assert!(parse_file("t", "block=200 ssl").is_err());
     }
 
+    /// Error messages come from the vendored wirefilter (failure replaced by thiserror).
+    #[test]
+    fn parse_error_messages() {
+        let e = scheme().parse("http.nope eq \"x\"").unwrap_err().to_string();
+        assert!(e.contains("unknown field"), "{e}");
+        let e = scheme().parse("ip.src in {10.0.0.0/99}").unwrap_err().to_string();
+        assert!(!e.is_empty());
+        let e = scheme().parse("http.request.uri.path matches \"(\"").unwrap_err().to_string();
+        assert!(e.contains("regex") || e.contains("parse") || e.contains("unclosed"), "{e}");
+        let mut ex = ExecutionContext::new(scheme());
+        let err = ex.set_field_value("ssl", 1).unwrap_err().to_string();
+        assert!(err.contains("Bool") && err.contains("Int"), "{err}");
+    }
+
     #[test]
     fn executes() {
         let ast = scheme().parse("ip.src in {10.0.0.0/8} and http.request.uri.path matches \"^/wp-\"").unwrap();
