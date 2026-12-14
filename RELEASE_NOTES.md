@@ -1,3 +1,7 @@
+# hitechcloud-edge v1.3.1
+
+- **proxy_cache** (micro-cache) cho `proxy_pass`: trước đây chỉ `fastcgi_cache` hoạt động, các directive `proxy_cache*` bị bỏ qua. Nay `proxy_cache <zone>` trong location bật cache (location đó đi đường proxy có đệm) với `proxy_cache_key`, `proxy_cache_valid`, `proxy_cache_bypass`, `proxy_no_cache`, `proxy_ignore_headers`, `proxy_cache_methods`, `proxy_cache_lock` + `proxy_cache_lock_timeout`, `proxy_cache_use_stale` (updating / error / timeout / http_5xx). Response có `Set-Cookie` không bao giờ được lưu; chỉ GET (HEAD dùng chung mục của GET), request không body, không áp khi error_page đặt lại mã trạng thái; body > 8 MiB không lưu. Header `X-Cache: HIT|MISS|EXPIRED|UPDATING|STALE|BYPASS` (và `$upstream_cache_status`). `updating`: một request làm mới, các request khác nhận bản cũ (UPDATING) — không dùng tác vụ nền.
+
 # hitechcloud-edge v1.3.0 (chưa phát hành)
 
 Nền Pingora 0.9.1 vendored + các bản vá upstream; chi tiết và bảng rà soát issue/discussion: `docs/UPSTREAM-PINGORA.md`.

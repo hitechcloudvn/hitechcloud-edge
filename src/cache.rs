@@ -273,6 +273,11 @@ impl Zone {
         None
     }
 
+    /// The fill lock `n` of `h` is still held (not released nor replaced by a newer fill).
+    pub fn locked(&self, h: &[u8; 16], n: &Arc<tokio::sync::Notify>) -> bool {
+        self.locks.lock().expect("lock").get(h).is_some_and(|x| Arc::ptr_eq(x, n))
+    }
+
     pub fn unlock(&self, h: &[u8; 16]) {
         if let Some(n) = self.locks.lock().expect("lock").remove(h) {
             n.notify_waiters();
