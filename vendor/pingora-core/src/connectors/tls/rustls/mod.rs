@@ -17,8 +17,8 @@ use std::sync::Arc;
 use log::debug;
 use pingora_error::{
     Error,
-    ErrorType::{ConnectTimedout, InvalidCert},
-    OrErr, Result,
+    ErrorType::{ConnectTimedout, InternalError, InvalidCert},
+    OkOrErr, OrErr, Result,
 };
 use pingora_rustls::{
     load_ca_file_into_store, load_certs_and_key_files, load_platform_certs_incl_env_into_store,
@@ -245,7 +245,17 @@ where
         None
     };
 
-    if disable_sni || verification_mode.is_some() {
+    // hitechcloud-edge: configurable signature algorithms (issue #1189) and RFC 7250 raw public
+    // keys (issue #1169) both need the custom verifier, which decides what is advertised.
+    let options = peer.get_peer_options();
+    let sigalgs = match options.and_then(|o| o.sigalgs.as_deref()) {
+        Some(list) => Some(parse_sigalgs(list)?),
+        None => None,
+    };
+    let raw_keys = options.and_then(|o| o.server_raw_public_keys.clone());
+    let custom = verification_mode.is_some() || sigalgs.is_some() || raw_keys.is_some();
+
+    if disable_sni || custom {
         let updated_config =
             updated_config_opt.get_or_insert_with(|| RusTlsClientConfig::clone(config));
 
@@ -253,17 +263,26 @@ where
             updated_config.enable_sni = false;
         }
 
-        // Builds the custom_verifier when verification_mode is set.
-        if let Some(mode) = verification_mode {
+        // Builds the custom_verifier when verification_mode, sigalgs or raw keys are set.
+        if custom {
             let delegate = WebPkiServerVerifier::builder(Arc::clone(effective_ca_store))
                 .build()
                 .or_err(InvalidCert, "Failed to build WebPkiServerVerifier")?;
 
-            let custom_verifier = Arc::new(CustomServerCertVerifier::new(delegate, mode));
+            let mut verifier = CustomServerCertVerifier::new(
+                delegate,
+                verification_mode.unwrap_or(VerificationMode::Full),
+            );
+            if let Some(list) = sigalgs {
+                verifier = verifier.with_sigalgs(list)?;
+            }
+            if let Some(keys) = raw_keys {
+                verifier = verifier.with_raw_public_keys(keys);
+            }
 
             updated_config
                 .dangerous()
-                .set_certificate_verifier(custom_verifier);
+                .set_certificate_verifier(Arc::new(verifier));
         }
     }
 
@@ -304,6 +323,10 @@ pub enum VerificationMode {
 pub struct CustomServerCertVerifier {
     delegate: Arc<WebPkiServerVerifier>,
     verification_mode: VerificationMode,
+    /// hitechcloud-edge: advertised signature schemes, in preference order (issue #1189).
+    sigalgs: Option<Vec<SignatureScheme>>,
+    /// hitechcloud-edge: RFC 7250 pinned server keys, DER SubjectPublicKeyInfo (issue #1169).
+    raw_public_keys: Option<Arc<Vec<Vec<u8>>>>,
 }
 
 impl CustomServerCertVerifier {
@@ -311,8 +334,97 @@ impl CustomServerCertVerifier {
         Self {
             delegate,
             verification_mode,
+            sigalgs: None,
+            raw_public_keys: None,
         }
     }
+
+    /// Restrict (and order) the advertised signature schemes. Schemes the crypto provider cannot
+    /// verify are dropped; an error is returned when none is left.
+    pub fn with_sigalgs(mut self, wanted: Vec<SignatureScheme>) -> Result<Self> {
+        let supported = self.delegate.supported_verify_schemes();
+        let list: Vec<SignatureScheme> = wanted
+            .into_iter()
+            .filter(|s| supported.contains(s))
+            .collect();
+        if list.is_empty() {
+            return Error::e_explain(
+                InternalError,
+                "none of the configured signature algorithms is supported by the TLS backend",
+            );
+        }
+        self.sigalgs = Some(list);
+        Ok(self)
+    }
+
+    /// Only accept these raw public keys (RFC 7250) as the server credential.
+    pub fn with_raw_public_keys(mut self, keys: Arc<Vec<Vec<u8>>>) -> Self {
+        self.raw_public_keys = Some(keys);
+        self
+    }
+
+    fn check_scheme(&self, scheme: SignatureScheme) -> Result<(), RusTlsError> {
+        match &self.sigalgs {
+            Some(list) if !list.contains(&scheme) => Err(RusTlsError::PeerMisbehaved(
+                pingora_rustls::rustls_crate::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Parse a colon (or comma) separated signature algorithm list. Accepts the TLS wire names
+/// (`ecdsa_secp256r1_sha256`, `rsa_pss_rsae_sha256`, `ed25519`, `mldsa65`, ...), the rustls names
+/// (`ECDSA_NISTP256_SHA256`, `ML_DSA_65`, ...) and hex code points (`0x0807`), case-insensitively.
+pub fn parse_sigalgs(list: &str) -> Result<Vec<SignatureScheme>> {
+    let mut out = Vec::new();
+    for name in list.split([':', ',']).map(str::trim).filter(|n| !n.is_empty()) {
+        let scheme = sigalg_by_name(name).or_err_with(InternalError, || {
+            format!("unknown signature algorithm {name:?}")
+        })?;
+        if !out.contains(&scheme) {
+            out.push(scheme);
+        }
+    }
+    if out.is_empty() {
+        return Error::e_explain(InternalError, "empty signature algorithm list");
+    }
+    Ok(out)
+}
+
+fn sigalg_by_name(name: &str) -> Option<SignatureScheme> {
+    let n = name.to_ascii_lowercase().replace('-', "_");
+    if let Some(hex) = n.strip_prefix("0x") {
+        return u16::from_str_radix(hex, 16).ok().map(SignatureScheme::from);
+    }
+    Some(match n.as_str() {
+        "rsa_pkcs1_sha1" => SignatureScheme::RSA_PKCS1_SHA1,
+        "ecdsa_sha1" => SignatureScheme::ECDSA_SHA1_Legacy,
+        "rsa_pkcs1_sha256" => SignatureScheme::RSA_PKCS1_SHA256,
+        "rsa_pkcs1_sha384" => SignatureScheme::RSA_PKCS1_SHA384,
+        "rsa_pkcs1_sha512" => SignatureScheme::RSA_PKCS1_SHA512,
+        "ecdsa_secp256r1_sha256" | "ecdsa_nistp256_sha256" => SignatureScheme::ECDSA_NISTP256_SHA256,
+        "ecdsa_secp384r1_sha384" | "ecdsa_nistp384_sha384" => SignatureScheme::ECDSA_NISTP384_SHA384,
+        "ecdsa_secp521r1_sha512" | "ecdsa_nistp521_sha512" => SignatureScheme::ECDSA_NISTP521_SHA512,
+        "rsa_pss_rsae_sha256" | "rsa_pss_sha256" => SignatureScheme::RSA_PSS_SHA256,
+        "rsa_pss_rsae_sha384" | "rsa_pss_sha384" => SignatureScheme::RSA_PSS_SHA384,
+        "rsa_pss_rsae_sha512" | "rsa_pss_sha512" => SignatureScheme::RSA_PSS_SHA512,
+        "ed25519" => SignatureScheme::ED25519,
+        "ed448" => SignatureScheme::ED448,
+        "mldsa44" | "ml_dsa_44" => SignatureScheme::ML_DSA_44,
+        "mldsa65" | "ml_dsa_65" => SignatureScheme::ML_DSA_65,
+        "mldsa87" | "ml_dsa_87" => SignatureScheme::ML_DSA_87,
+        _ => return None,
+    })
+}
+
+/// The signature schemes advertised to upstream servers when no list is configured
+/// (the crypto provider's full verification list; ed25519 and ML-DSA included with aws-lc-rs).
+pub fn default_sigalgs() -> Vec<SignatureScheme> {
+    pingora_rustls::install_default_crypto_provider();
+    pingora_rustls::CryptoProvider::get_default()
+        .map(|p| p.signature_verification_algorithms.supported_schemes())
+        .unwrap_or_default()
 }
 
 // CustomServerCertVerifier delegates TLS signature verification and allows 3 VerificationMode:
@@ -328,6 +440,16 @@ impl RusTlsServerCertVerifier for CustomServerCertVerifier {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, RusTlsError> {
+        if let Some(keys) = &self.raw_public_keys {
+            // RFC 7250: the "certificate" is a DER SubjectPublicKeyInfo; pinning is the verification.
+            return if keys.iter().any(|k| k.as_slice() == _end_entity.as_ref()) {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(RusTlsError::InvalidCertificate(
+                    CertificateError::ApplicationVerificationFailure,
+                ))
+            };
+        }
         match self.verification_mode {
             VerificationMode::Full => self.delegate.verify_server_cert(
                 _end_entity,
@@ -365,6 +487,7 @@ impl RusTlsServerCertVerifier for CustomServerCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RusTlsError> {
+        self.check_scheme(dss.scheme)?;
         self.delegate.verify_tls12_signature(message, cert, dss)
     }
 
@@ -374,11 +497,31 @@ impl RusTlsServerCertVerifier for CustomServerCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RusTlsError> {
+        self.check_scheme(dss.scheme)?;
+        if self.raw_public_keys.is_some() {
+            use pingora_rustls::rustls_crate::crypto::verify_tls13_signature_with_raw_key;
+            use pingora_rustls::rustls_crate::pki_types::SubjectPublicKeyInfoDer;
+            let provider = pingora_rustls::CryptoProvider::get_default()
+                .ok_or(RusTlsError::General("no crypto provider".into()))?;
+            return verify_tls13_signature_with_raw_key(
+                message,
+                &SubjectPublicKeyInfoDer::from(cert.as_ref()),
+                dss,
+                &provider.signature_verification_algorithms,
+            );
+        }
         self.delegate.verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.delegate.supported_verify_schemes()
+        match &self.sigalgs {
+            Some(list) => list.clone(),
+            None => self.delegate.supported_verify_schemes(),
+        }
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        self.raw_public_keys.is_some()
     }
 }
 

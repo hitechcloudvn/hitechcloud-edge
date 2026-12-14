@@ -19,6 +19,12 @@ pub mod l4;
 #[cfg(feature = "any_tls")]
 mod tls;
 
+/// hitechcloud-edge: upstream TLS helpers of the rustls backend (signature algorithm lists).
+#[cfg(feature = "rustls")]
+pub mod tls_options {
+    pub use super::tls::{default_sigalgs, parse_sigalgs};
+}
+
 #[cfg(not(feature = "any_tls"))]
 use crate::tls::connectors as tls;
 

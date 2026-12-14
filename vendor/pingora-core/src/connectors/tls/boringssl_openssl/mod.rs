@@ -54,7 +54,9 @@ const CIPHER_LIST: &str = "AES-128-GCM-SHA256\
  * N.B. BoringSSL 5.x uses case-sensitive parsing for signature algorithm names,
  * so these must be in lowercase wire format.
  */
+/// hitechcloud-edge (issue #1189): ed25519 added; per-peer lists via `PeerOptions::sigalgs`.
 const SIGALG_LIST: &str = "ecdsa_secp256r1_sha256\
+    :ed25519\
     :rsa_pss_rsae_sha256\
     :rsa_pkcs1_sha256\
     :ecdsa_secp384r1_sha384\
@@ -190,6 +192,15 @@ where
 
     if let Some(curve) = peer.get_peer_options().and_then(|o| o.curves.as_deref()) {
         ssl_set_groups_list(&mut ssl_conf, curve).or_err(InternalError, "invalid curves")?;
+    }
+
+    // hitechcloud-edge (issue #1189): per-peer signature algorithms.
+    if let Some(sigalgs) = peer.get_peer_options().and_then(|o| o.sigalgs.as_deref()) {
+        #[cfg(feature = "openssl")]
+        crate::tls::ext::ssl_set_sigalgs_list(&mut ssl_conf, sigalgs)
+            .or_err(InternalError, "invalid sigalgs")?;
+        #[cfg(not(feature = "openssl"))]
+        log::warn!("per-peer sigalgs ({sigalgs}) are not supported with this TLS backend");
     }
 
     // second_keyshare is default true
