@@ -364,6 +364,8 @@ pub struct HttpSession {
     conn_shutdown: Option<Arc<Notify>>,
     // hitechcloud-edge: drop 1xx informational responses instead of sending them (issue #1170)
     ignore_info_resp: bool,
+    // hitechcloud-edge: deadline between two request body reads (issue #1029)
+    read_timeout: Option<Duration>,
     // hitechcloud-edge: per-connection adaptive receive window (issue #1174)
     window: Option<Arc<super::window::AdaptiveWindow>>,
 }
@@ -585,6 +587,7 @@ impl HttpSession {
             total_drain_timeout: None,
             conn_shutdown: None,
             ignore_info_resp: false,
+            read_timeout: None,
             window: None,
         })))
     }
@@ -607,8 +610,21 @@ impl HttpSession {
 
     /// Read request body bytes. `None` when there is no more body to read.
     pub async fn read_body_bytes(&mut self) -> Result<Option<Bytes>> {
-        // TODO: timeout
-        let data = self.request_body_reader.data().await.transpose().or_err(
+        // hitechcloud-edge (issue #1029): a stream that announced a body and went silent no
+        // longer parks the task (and keeps the connection "active") forever.
+        let data = match self.read_timeout {
+            Some(t) => match timeout(t, self.request_body_reader.data()).await {
+                Ok(d) => d,
+                Err(_) => {
+                    return Error::e_explain(
+                        ErrorType::ReadTimedout,
+                        format!("reading downstream request body, timeout: {t:?}"),
+                    )
+                }
+            },
+            None => self.request_body_reader.data().await,
+        };
+        let data = data.transpose().or_err(
             ErrorType::ReadError,
             "while reading downstream request body",
         )?;
@@ -684,6 +700,16 @@ impl HttpSession {
     /// `100 Continue` answering `Expect: 100-continue`). Default: sent.
     pub fn set_ignore_info_resp(&mut self, ignore: bool) {
         self.ignore_info_resp = ignore;
+    }
+
+    /// Sets the timeout between two request body reads (`None`: no deadline).
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
+        self.read_timeout = timeout;
+    }
+
+    /// Get the request body read timeout.
+    pub fn get_read_timeout(&self) -> Option<Duration> {
+        self.read_timeout
     }
 
     /// Sets the downstream write timeout. This will trigger if we're unable

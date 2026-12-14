@@ -195,6 +195,7 @@ events {{ }}
 http {{
     access_log off;
     client_max_body_size 64m;
+    client_body_timeout 2s;
     http2_initial_window_size 2m;
     http2_connection_window_size 8m;
     server {{
@@ -390,6 +391,24 @@ fn edge_upstream_features() {
         }
         let (s, b) = h2_body(resp).await;
         assert_eq!((s, b), (200, format!("cookie= len={size}")));
+
+        // client_body_timeout over HTTP/2: a stream that announces a body and goes silent ends
+        let req = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://edge.test:{}/stalled", e.port))
+            .header("content-length", "100")
+            .body(())
+            .unwrap();
+        let mut send = send.ready().await.unwrap();
+        let (resp, mut stream) = send.send_request(req, false).unwrap();
+        stream.send_data(Bytes::from_static(b"0123456789"), false).unwrap();
+        let t0 = Instant::now();
+        let r = tokio::time::timeout(Duration::from_secs(8), resp).await.expect("stalled stream is not parked forever");
+        if let Ok(r) = r {
+            assert_eq!(r.status().as_u16(), 408);
+        }
+        assert!(t0.elapsed() >= Duration::from_millis(1500), "{:?}", t0.elapsed());
+        drop(stream);
     });
 
     // --- HTTP/1.1 upload, same echo

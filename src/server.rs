@@ -535,6 +535,18 @@ impl ProxyHttp for Edge {
                 info.headers.retain(|(n, _)| !n.contains('_'));
             }
         }
+        // classic client_body_timeout / send_timeout (server, then http level; default 60s): the
+        // deadline between two reads of the request body and between two writes of the response,
+        // HTTP/1.1 and HTTP/2 (upstream issues #1029, #1031: a silent HTTP/2 stream no longer
+        // parks its task and keeps the connection active forever).
+        let timeout_of = |name: &str| {
+            server.directives.iter().chain(self.rt.http.directives.iter()).find(|d| d.name == name).and_then(|d| d.arg(0)).and_then(parse_time).unwrap_or(std::time::Duration::from_secs(60))
+        };
+        // Upgrade (websocket) requests keep the previous 60 s downstream read timeout of the tunnel.
+        if session.req_header().headers.get("upgrade").is_none() {
+            session.set_read_timeout(Some(timeout_of("client_body_timeout")));
+        }
+        session.set_write_timeout(Some(timeout_of("send_timeout")));
         let mut ctx = Ctx::new(self.rt.clone(), info, server, remote);
         crate::content::real_ip(&mut ctx);
         // client_max_body_size (server/http level; location level checked again in content).
@@ -642,6 +654,8 @@ impl ProxyHttp for Edge {
                 ErrorSource::Upstream => 502,
                 ErrorSource::Downstream => match e.etype() {
                     ErrorType::WriteError | ErrorType::ReadError | ErrorType::ConnectionClosed => 0,
+                    // client_body_timeout (classic: 408)
+                    ErrorType::ReadTimedout => 408,
                     _ => 400,
                 },
                 _ => 500,
