@@ -187,6 +187,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_firewall_rule_hits_total{{rule=\"{}\",action=\"{action}\"}} {}", r.id.replace('"', ""), l(&r.hits));
     }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_gzip_variant_total counter\nhitechcloud_edge_gzip_variant_total{{result=\"hit\"}} {}\nhitechcloud_edge_gzip_variant_total{{result=\"miss\"}} {}", l(&crate::gzip::VARIANT_HITS), l(&crate::gzip::VARIANT_MISSES));
+    crate::h3::prometheus(&mut o);
     let (cpu, rss, fds) = proc_self();
     let _ = writeln!(o, "# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total {cpu}");
     let _ = writeln!(o, "# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {rss}");

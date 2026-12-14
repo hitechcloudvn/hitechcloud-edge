@@ -1,3 +1,15 @@
+# hitechcloud-edge v1.2.0
+
+- **HTTP/3 (QUIC)** trên các socket `listen … quic` (quinn 0.11 + h3 0.0.9, rustls/aws-lc-rs dùng chung với TCP): chỉ TLS 1.3, ALPN `h3`, X25519MLKEM768 ưu tiên, chứng chỉ theo SNI như TCP, không 0-RTT. Mỗi request HTTP/3 đi qua đúng engine hiện có (phase/rewrite/WAF/firewall/proxy/FastCGI/static/log) dưới dạng phiên downstream của Pingora.
+- Biến: `$server_protocol` = `HTTP/3.0`, `$http3` = `h3`, `$ssl_protocol`/`$ssl_cipher`/`$ssl_server_name`/`$ssl_curve` có giá trị như trên TCP.
+- Alt-Svc **không** tự thêm: quảng bá h3 chỉ theo `add_header Alt-Svc …` trong cấu hình.
+- Host yêu cầu chứng chỉ client (`ssl_verify_client`) không được phục vụ qua QUIC (client tự dùng TCP).
+- Nâng cấp nóng: socket UDP được chuyển cho tiến trình mới qua bảng fd của Pingora (khoá `quic/<addr>`), cổng không bao giờ bị nhả. Kết nối QUIC đang mở bị đóng khi reload (client kết nối lại); TCP không ảnh hưởng.
+- Metrics: `hitechcloud_edge_http3_{listeners,connections_total,connections_active,handshake_failures_total,retries_total,requests_total,stream_errors_total}`.
+- Bảo vệ: Retry (xác thực địa chỉ) khi > 512 handshake đang dở; timeout handshake 10 s; idle = `keepalive_timeout`; header = `client_header_timeout`.
+- Upstream: kết nối keepalive cũ bị upstream đóng được thử lại trên kết nối mới (method idempotent), không tính là peer lỗi.
+- Công cụ: `examples/h3get.rs` (client HTTP/3 để kiểm tra), test tích hợp `tests/http3.rs`.
+
 # hitechcloud-edge v1.1.0
 
 - Thương hiệu riêng hoàn toàn: header `Server: hitechcloud-edge`, trang lỗi mang tên hitechcloud-edge, `SERVER_SOFTWARE` cho FastCGI qua biến `$edge_version`.

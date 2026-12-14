@@ -8,6 +8,7 @@ Webserver/reverse proxy của HiTechCloud, viết bằng Rust trên nền [Pingo
 |---|---|
 | Cấu hình | server/location, rewrite, if, return, error_page, map, geo, geoip2, proxy_pass, FastCGI, file tĩnh, upstream (có health check chủ động), auth_basic, limit_req/limit_conn, gzip, sub_filter, realip, charset, underscores_in_headers, log_format/access_log, fastcgi_cache/proxy_cache (TinyUFO) |
 | TLS | rustls + aws-lc-rs; trao đổi khoá **hậu lượng tử X25519MLKEM768** ưu tiên; chỉ AEAD; TLS 1.2/1.3; chọn chứng chỉ theo SNI; mTLS; HTTP/2 |
+| HTTP/3 | QUIC (quinn + h3) trên `listen … quic`, TLS 1.3, cùng engine xử lý request; Alt-Svc chỉ theo `add_header` |
 | WAF | ModSecurity v3 (OWASP CRS) qua FFI |
 | Firewall tuỳ biến | Luật Cloudflare **wirefilter** trong `/etc/hitechcloud-edge/rules.d/*.rules`, nạp nóng (xem `deploy/firewall-rules.README`) |
 | XDP | Lớp eBPF **chỉ đếm** (luôn XDP_PASS, chế độ generic): gói/byte theo giao thức, top nguồn |
@@ -35,6 +36,16 @@ hitechcloud-edge serve -c /etc/hitechcloud-edge/hitechcloud-edge.conf -d --threa
 Tuỳ chọn của `serve`: `-d` (daemon), `-u` (nhận socket từ tiến trình cũ khi nâng cấp nóng), `--threads N`, `--xdp IFACE`, `--metrics ADDR`, `--pid FILE`, `--upgrade-sock FILE`, `--error-log FILE`, `--grace S`, `--shutdown-timeout S`, `--port-offset N` (chạy song song để so sánh).
 
 Biến môi trường: `HITECHCLOUD_EDGE_RULES_DIR`, `HITECHCLOUD_EDGE_CDN_DIR`, `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG`, `RUST_LOG`.
+
+## HTTP/3
+
+- Bật bằng `listen 443 quic;` (cạnh `listen 443 ssl;`) trong server có `ssl_certificate`. Edge lắng nghe UDP, chọn chứng chỉ theo SNI.
+- Trình duyệt chỉ dùng HTTP/3 khi được quảng bá. Edge **không** tự thêm Alt-Svc; muốn bật cho một host, đổi trong vhost:
+  `add_header Alt-Svc 'h3=":443"; ma=86400' always;` (thay cho `"clear"`), rồi `hitechcloud-edge -t` + `systemctl reload hitechcloud-edge`.
+- Firewall phải cho UDP/443 vào và ra (`nft` set `in_udp`, `udp sport 443` ở chain output).
+- Reload: socket UDP được chuyển giao, nhưng kết nối QUIC đang mở bị đóng (client kết nối lại, có thể qua TCP).
+- Kiểm tra: `cargo run --release --example h3get -- -I https://host/` (hoặc `--connect 127.0.0.1:10443 -k` cho instance song song).
+- Metrics: `hitechcloud_edge_http3_*`.
 
 ## Triển khai
 

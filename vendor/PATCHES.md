@@ -20,3 +20,5 @@ OpenSSL/BoringSSL-only: #1118 #1027.
 - pingora-http: request-targets with bytes nginx accepts but http::Uri refuses (`<>"\^`{}|`, controls) get a
   percent-encoded Uri while raw_path() keeps the original bytes (RawTarget::Lossy).
 - h2 0.4.21 (vendored): same for `:path` — percent-encode instead of PROTOCOL_ERROR stream reset.
+- pingora-core (protocols/tls/digest.rs): `SslDigestExtension::set` is public, so the HTTP/3 session (QUIC, outside
+  pingora-core) can attach the negotiated key exchange group like the TCP rustls stream does.

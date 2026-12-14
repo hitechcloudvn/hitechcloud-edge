@@ -37,10 +37,15 @@ pub fn provider() -> Arc<CryptoProvider> {
 #[derive(Debug)]
 struct MultiCert(Vec<Arc<CertifiedKey>>);
 
+impl MultiCert {
+    fn pick(&self, schemes: &[rustls::SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        self.0.iter().find(|k| k.key.choose_scheme(schemes).is_some()).or_else(|| self.0.first()).cloned()
+    }
+}
+
 impl ResolvesServerCert for MultiCert {
     fn resolve(&self, ch: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let schemes = ch.signature_schemes();
-        self.0.iter().find(|k| k.key.choose_scheme(schemes).is_some()).or_else(|| self.0.first()).cloned()
+        self.pick(ch.signature_schemes())
     }
 }
 
@@ -71,8 +76,8 @@ fn load_key(provider: &CryptoProvider, cert: &str, key: &str) -> Result<Arc<Cert
     Ok(Arc::new(CertifiedKey::new(chain, signing)))
 }
 
-/// ServerConfig for one virtual host. Ok(None) when the server has no certificate.
-pub fn server_config(server: &Server, http: &[Directive], provider: &Arc<CryptoProvider>, h2: bool) -> Result<Option<Arc<ServerConfig>>, String> {
+/// Certificates (`ssl_certificate` / `ssl_certificate_key` pairs) of one virtual host. Ok(None) without any.
+fn server_certs(server: &Server, http: &[Directive], provider: &CryptoProvider) -> Result<Option<MultiCert>, String> {
     let certs = dirs(server, http, "ssl_certificate");
     let keys = dirs(server, http, "ssl_certificate_key");
     if certs.is_empty() {
@@ -83,6 +88,12 @@ pub fn server_config(server: &Server, http: &[Directive], provider: &Arc<CryptoP
         let k = keys.get(i).or(keys.last()).ok_or_else(|| format!("no \"ssl_certificate_key\" for \"ssl_certificate\" in {}", c.at()))?;
         ck.push(load_key(provider, &abs(c.arg(0).unwrap_or("")), &abs(k.arg(0).unwrap_or("")))?);
     }
+    Ok(Some(MultiCert(ck)))
+}
+
+/// ServerConfig for one virtual host. Ok(None) when the server has no certificate.
+pub fn server_config(server: &Server, http: &[Directive], provider: &Arc<CryptoProvider>, h2: bool) -> Result<Option<Arc<ServerConfig>>, String> {
+    let Some(ck) = server_certs(server, http, provider)? else { return Ok(None) };
     let protocols: Vec<String> = dirs(server, http, "ssl_protocols").first().map(|d| d.args.clone()).unwrap_or_else(|| vec!["TLSv1.2".into(), "TLSv1.3".into()]);
     let mut versions: Vec<&'static rustls::SupportedProtocolVersion> = Vec::new();
     if protocols.iter().any(|p| p == "TLSv1.3") {
@@ -108,7 +119,7 @@ pub fn server_config(server: &Server, http: &[Directive], provider: &Arc<CryptoP
         let vb = if verify == "on" { vb } else { vb.allow_unauthenticated() };
         builder.with_client_cert_verifier(vb.build().map_err(|e| format!("{ca}: {e}"))?)
     };
-    let mut cfg = builder.with_cert_resolver(Arc::new(MultiCert(ck)));
+    let mut cfg = builder.with_cert_resolver(Arc::new(ck));
     cfg.alpn_protocols = if h2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
     cfg.session_storage = rustls::server::ServerSessionMemoryCache::new(20480);
     cfg.max_early_data_size = 0;
@@ -139,6 +150,106 @@ pub fn acceptor(vh: Arc<VirtualHosts>, http: &[Directive], listen_h2: bool) -> R
         configs.get(&(Arc::as_ptr(s) as usize)).cloned()
     });
     Ok(pingora::listeners::tls::Acceptor::from_selector(fallback, selector))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// QUIC (HTTP/3): one rustls config per UDP socket — TLS 1.3 only (RFC 9001), ALPN "h3", no 0-RTT, the same
+// provider (post-quantum X25519MLKEM768 first) and the same certificate per SNI as the TCP listener.
+
+/// Certificates of the servers on one QUIC socket, picked by SNI with the HTTP server-name rules.
+#[derive(Debug)]
+struct QuicCerts {
+    vh: Arc<VirtualHosts>,
+    certs: HashMap<usize, MultiCert>,
+}
+
+impl QuicCerts {
+    fn pick(&self, ch: &ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let name = ch.server_name().unwrap_or("").to_ascii_lowercase();
+        let s = self.vh.find(&name);
+        self.certs.get(&(Arc::as_ptr(s) as usize))?.pick(ch.signature_schemes())
+    }
+}
+
+/// What the TLS layer learnt about one QUIC handshake: the rustls cipher suite name ($ssl_cipher, mapped by
+/// [`cipher_name`] like on TCP), filled from the ClientHello.
+#[derive(Debug, Default)]
+pub struct QuicHello {
+    pub cipher: std::sync::OnceLock<String>,
+}
+
+/// Resolver of one QUIC connection: the socket's certificates + a slot for the handshake facts.
+#[derive(Debug)]
+struct QuicResolver {
+    certs: Arc<QuicCerts>,
+    provider: Arc<CryptoProvider>,
+    hello: Arc<QuicHello>,
+}
+
+impl ResolvesServerCert for QuicResolver {
+    fn resolve(&self, ch: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        // rustls honours the client's order (ignore_client_order = false): the first TLS 1.3 suite offered that
+        // the provider has is the negotiated one (all TLS 1.3 AEAD suites are usable for QUIC).
+        let suite = ch.cipher_suites().iter().find(|cs| {
+            self.provider.cipher_suites.iter().any(|s| s.suite() == **cs && matches!(s, rustls::SupportedCipherSuite::Tls13(_)))
+        });
+        if let Some(cs) = suite {
+            let _ = self.hello.cipher.set(format!("{cs:?}"));
+        }
+        self.certs.pick(&ch)
+    }
+}
+
+/// rustls configuration shared by all connections of one QUIC socket.
+#[derive(Debug)]
+pub struct QuicTls {
+    base: ServerConfig,
+    certs: Arc<QuicCerts>,
+    provider: Arc<CryptoProvider>,
+    /// Hosts left out because they require a client certificate (`ssl_verify_client`).
+    pub skipped: Vec<String>,
+}
+
+impl QuicTls {
+    pub fn build(vh: Arc<VirtualHosts>, http: &[Directive]) -> Result<QuicTls, String> {
+        let provider = provider();
+        let mut certs = HashMap::new();
+        let mut skipped = Vec::new();
+        for s in &vh.servers {
+            // Client certificates are negotiated per host on TCP; one QUIC config cannot do that, so such hosts
+            // are not offered over QUIC (the handshake fails and clients stay on TCP).
+            if dirs(s, http, "ssl_verify_client").first().and_then(|d| d.arg(0)).unwrap_or("off") != "off" {
+                skipped.push(s.primary_name.clone());
+                continue;
+            }
+            if let Some(c) = server_certs(s, http, &provider)? {
+                certs.insert(Arc::as_ptr(s) as usize, c);
+            }
+        }
+        if certs.is_empty() {
+            return Err("no \"ssl_certificate\" is defined for any server of this quic listener".into());
+        }
+        let certs = Arc::new(QuicCerts { vh, certs });
+        let mut base = ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| e.to_string())?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(QuicResolver { certs: certs.clone(), provider: provider.clone(), hello: Arc::default() }));
+        base.alpn_protocols = vec![b"h3".to_vec()];
+        base.session_storage = rustls::server::ServerSessionMemoryCache::new(20480);
+        // No 0-RTT: replayable requests would reach the request engine before the handshake is confirmed.
+        base.max_early_data_size = 0;
+        base.ignore_client_order = false;
+        Ok(QuicTls { base, certs, provider, skipped })
+    }
+
+    /// Config for one incoming connection (a cheap clone with its own [`QuicHello`] slot).
+    pub fn for_connection(&self) -> (Arc<ServerConfig>, Arc<QuicHello>) {
+        let hello = Arc::new(QuicHello::default());
+        let mut cfg = self.base.clone();
+        cfg.cert_resolver = Arc::new(QuicResolver { certs: self.certs.clone(), provider: self.provider.clone(), hello: hello.clone() });
+        (Arc::new(cfg), hello)
+    }
 }
 
 /// classic-style names: $ssl_protocol "TLSv1.3", $ssl_cipher OpenSSL names.

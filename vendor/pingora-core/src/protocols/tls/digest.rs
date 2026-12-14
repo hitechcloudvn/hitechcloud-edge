@@ -79,8 +79,9 @@ impl SslDigestExtension {
         self.value.as_ref().and_then(|v| v.downcast_ref::<T>())
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn set(&mut self, value: Arc<dyn Any + Send + Sync>) {
+    /// hitechcloud-edge: public so that sessions built outside pingora-core (HTTP/3 over QUIC) can attach
+    /// the negotiated key exchange group.
+    pub fn set(&mut self, value: Arc<dyn Any + Send + Sync>) {
         self.value = Some(value);
     }
 }

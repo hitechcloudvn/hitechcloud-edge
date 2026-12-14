@@ -1,6 +1,6 @@
 [package]
 name = "hitechcloud-edge"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "HiTechCloud edge web server on Pingora"
 
@@ -33,6 +33,16 @@ env_logger = "0.11"
 wirefilter-engine = "0.6.1"
 aya = { version = "0.13", default-features = false }
 x509-parser = "0.16"
+# HTTP/3 (QUIC): quinn + h3 on the same tokio/rustls (aws-lc-rs) stack as TCP TLS.
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "log"] }
+# The feature only adds `negotiated_key_exchange_group` to the rustls HandshakeData ($ssl_curve over QUIC);
+# pinned because double-underscore features are not covered by semver.
+quinn-proto = { version = "=0.11.19", default-features = false, features = ["__rustls-post-quantum-test"] }
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+socket2 = { version = "0.6", features = ["all"] }
+futures-util = "0.3"
+libc = "0.2"
 
 [patch.crates-io]
 h2 = { path = "vendor/h2" }

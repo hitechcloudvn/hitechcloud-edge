@@ -11,6 +11,7 @@ mod fastcgi;
 mod firewall;
 mod geoip;
 mod gzip;
+mod h3;
 mod limit;
 mod log;
 mod metrics;
@@ -70,8 +71,30 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
     let connector = Arc::new(pingora::connectors::http::Connector::new(None));
     let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
     let mut n = 0;
+    let mut quic = Vec::new();
     for (l, servers) in rt.http.sockets() {
         if l.quic {
+            // HTTP/3: same engine (HttpProxy<Edge>) behind a QUIC socket; not in --plain-tls test mode.
+            if plain_tls {
+                continue;
+            }
+            let Some(vh) = conf::model::VirtualHosts::new(l.addr, true, servers) else { continue };
+            let vh = Arc::new(vh);
+            let tls = match tls::QuicTls::build(vh.clone(), &rt.http.directives) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("hitechcloud-edge: [emerg] {e} (listen {} quic)", l.addr);
+                    std::process::exit(1);
+                }
+            };
+            if !tls.skipped.is_empty() {
+                eprintln!("hitechcloud-edge: [warn] not offered over QUIC (ssl_verify_client): {}", tls.skipped.join(" "));
+            }
+            let edge = server::Edge { rt: rt.clone(), vhosts: vh, https: true, connector: connector.clone(), conn_seq: seq.clone() };
+            let mut addr = l.addr;
+            addr.set_port(addr.port().checked_add(offset).expect("port overflow"));
+            let app = Arc::new(pingora::proxy::http_proxy(&server.configuration, edge));
+            quic.push(h3::Listener { addr, app, tls: Arc::new(tls) });
             continue;
         }
         let Some(vh) = conf::model::VirtualHosts::new(l.addr, false, servers) else { continue };
@@ -99,6 +122,19 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
         server.add_service(svc);
         n += 1;
     }
+    let n_quic = quic.len();
+    if !quic.is_empty() {
+        let idle = server::keepalive_timeout(&rt).map(std::time::Duration::from_secs).unwrap_or(std::time::Duration::from_secs(75));
+        let header_timeout = rt
+            .http
+            .directives
+            .iter()
+            .find(|d| d.name == "client_header_timeout")
+            .and_then(|d| d.arg(0))
+            .and_then(proxy::upstream::parse_time)
+            .unwrap_or(std::time::Duration::from_secs(60));
+        server.add_service(h3::H3Service::new(quic, server.watch_execution_phase(), idle, header_timeout));
+    }
     if let Some(m) = opt(args, "--metrics") {
         let mut svc = pingora::services::listening::Service::new("hitechcloud-edge admin".into(), metrics::Admin(rt.clone()));
         svc.add_tcp(m);
@@ -109,7 +145,7 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
         "hitechcloud-edge startup",
         Startup { rt: rt.clone(), xdp: opt(args, "--xdp").map(str::to_string) },
     ));
-    eprintln!("hitechcloud-edge: {n} listeners, offset {offset}, threads {threads}");
+    eprintln!("hitechcloud-edge: {n} listeners + {n_quic} quic, offset {offset}, threads {threads}");
     server.run_forever()
 }
 
