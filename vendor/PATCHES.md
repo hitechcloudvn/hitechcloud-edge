@@ -22,3 +22,13 @@ OpenSSL/BoringSSL-only: #1118 #1027.
 - h2 0.4.21 (vendored): same for `:path` — percent-encode instead of PROTOCOL_ERROR stream reset.
 - pingora-core (protocols/tls/digest.rs): `SslDigestExtension::set` is public, so the HTTP/3 session (QUIC, outside
   pingora-core) can attach the negotiated key exchange group like the TCP rustls stream does.
+
+## v1.3.0 (see docs/UPSTREAM-PINGORA.md)
+- Backports from main: 80b68c3 + 56965c3 (pool hand-off race, PR #1005 / issue #998), a554e71 (#1023),
+  47613cc, 2578e3a + 9c7b63c (`WrappedX509::parse`, no panic on non-X.509 credentials).
+- PR #1150 doc sync (ext not part of the reuse hash).
+- Own changes: upstream sigalgs (#1189), RFC 7250 raw public keys upstream (#1169), HTTP/1 response header
+  deadline (#1155/#992), HTTP/2 1xx (#1170), configurable + adaptive HTTP/2 receive windows (#1174),
+  SocketDigest extensions for PreTlsProcess (#1188), HTTP/2 request body read timeout (#1029).
+- TinyUFO 0.9.1 vendored (`vendor/tinyufo`) + open PRs #823 (#768), #1089, #1172 (#1171).
+- wirefilter-engine 0.6.1 vendored (`vendor/wirefilter-engine`): `failure` replaced by `thiserror` (RUSTSEC-2019-0036).
