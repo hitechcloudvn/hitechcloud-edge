@@ -140,14 +140,34 @@ pub async fn handshake(io: Stream, options: Option<H2Options>) -> Result<H2Conne
 // TODO: add a per-connection drain timeout to bound how long a single
 // misbehaving client can keep this task alive after GOAWAY.
 pub(crate) async fn accept_downstream_sessions<F>(
+    conn: H2Connection<Stream>,
+    digest: Arc<Digest>,
+    shutdown: ShutdownWatch,
+    idle_timeout: Option<Duration>,
+    on_session: F,
+) where
+    F: FnMut(HttpSession, StreamGuard),
+{
+    accept_downstream_sessions_with_window(conn, digest, shutdown, idle_timeout, None, on_session)
+        .await
+}
+
+/// [`accept_downstream_sessions`] with an optional adaptive receive window (issue #1174):
+/// request body data on any stream triggers a PING; when the bytes received within the round
+/// trip show the window was the limit, the stream and connection windows grow.
+pub(crate) async fn accept_downstream_sessions_with_window<F>(
     mut conn: H2Connection<Stream>,
     digest: Arc<Digest>,
     mut shutdown: ShutdownWatch,
     idle_timeout: Option<Duration>,
+    window: Option<Arc<super::window::AdaptiveWindow>>,
     mut on_session: F,
 ) where
     F: FnMut(HttpSession, StreamGuard),
 {
+    let mut ping_pong = window.as_ref().and_then(|_| conn.ping_pong());
+    let window = window.filter(|_| ping_pong.is_some());
+    let mut ping_sent: Option<std::time::Instant> = None;
     let mut shutdown_initiated = false;
     // Lets the sessions of this connection request a graceful shutdown of the
     // connection, see `HttpSession::graceful_shutdown_connection`.
@@ -187,6 +207,34 @@ pub(crate) async fn accept_downstream_sessions<F>(
                     digest.clone(),
                     &mut malformed_streams,
                 ) => h2_stream,
+                // Adaptive window: body data started flowing, sample the round trip.
+                _ = async { window.as_ref().expect("guarded").wake.notified().await }, if window.is_some() && ping_sent.is_none() => {
+                    match ping_pong.as_mut().map(|p| p.send_ping(h2::Ping::opaque())) {
+                        Some(Ok(())) => ping_sent = Some(std::time::Instant::now()),
+                        _ => {
+                            if let Some(w) = window.as_ref() {
+                                w.reset_sample();
+                            }
+                        }
+                    }
+                    continue;
+                }
+                pong = futures::future::poll_fn(|cx| ping_pong.as_mut().expect("guarded").poll_pong(cx)), if ping_sent.is_some() => {
+                    let w = window.as_ref().expect("guarded");
+                    let rtt = ping_sent.take().map(|t| t.elapsed()).unwrap_or_default();
+                    if pong.is_err() {
+                        w.reset_sample();
+                        continue;
+                    }
+                    if let Some((stream_w, conn_w)) = w.on_pong(rtt) {
+                        debug!("h2 adaptive window: stream {stream_w} conn {conn_w} (rtt {rtt:?})");
+                        conn.set_target_window_size(conn_w);
+                        if let Err(e) = conn.set_initial_window_size(stream_w) {
+                            debug!("h2 adaptive window: cannot update SETTINGS: {e}");
+                        }
+                    }
+                    continue;
+                }
                 // Any accepted stream cancels this future. The next iteration
                 // waits for all active streams to finish before starting a fresh
                 // idle period.
@@ -212,6 +260,7 @@ pub(crate) async fn accept_downstream_sessions<F>(
             Ok(Some(H2Accept::Rejected)) => continue,
             Ok(Some(H2Accept::Session(mut session))) => {
                 session.conn_shutdown = Some(conn_shutdown.clone());
+                session.window = window.clone();
                 on_session(session, active.start_session());
             }
         }
@@ -313,6 +362,10 @@ pub struct HttpSession {
     total_drain_timeout: Option<Duration>,
     // Set by `accept_downstream_sessions`, see `graceful_shutdown_connection()`
     conn_shutdown: Option<Arc<Notify>>,
+    // hitechcloud-edge: drop 1xx informational responses instead of sending them (issue #1170)
+    ignore_info_resp: bool,
+    // hitechcloud-edge: per-connection adaptive receive window (issue #1174)
+    window: Option<Arc<super::window::AdaptiveWindow>>,
 }
 
 /// The outcome of accepting the next event on an HTTP/2 downstream connection.
@@ -531,6 +584,8 @@ impl HttpSession {
             write_timeout: None,
             total_drain_timeout: None,
             conn_shutdown: None,
+            ignore_info_resp: false,
+            window: None,
         })))
     }
 
@@ -559,6 +614,9 @@ impl HttpSession {
         )?;
         if let Some(data) = data.as_ref() {
             self.body_read += data.len();
+            if let Some(w) = self.window.as_ref() {
+                w.record(data.len());
+            }
             if let Some(buffer) = self.retry_buffer.as_mut() {
                 buffer.write_to_buffer(data);
             }
@@ -582,6 +640,9 @@ impl HttpSession {
 
         if let Some(data) = data {
             self.body_read += data.len();
+            if let Some(w) = self.window.as_ref() {
+                w.record(data.len());
+            }
             self.request_body_reader
                 .flow_control()
                 .release_capacity(data.len())?;
@@ -617,6 +678,12 @@ impl HttpSession {
             },
             None => self.do_drain_request_body().await,
         }
+    }
+
+    /// Sets whether 1xx informational responses are dropped instead of sent (except
+    /// `100 Continue` answering `Expect: 100-continue`). Default: sent.
+    pub fn set_ignore_info_resp(&mut self, ignore: bool) {
+        self.ignore_info_resp = ignore;
     }
 
     /// Sets the downstream write timeout. This will trigger if we're unable
@@ -659,10 +726,30 @@ impl HttpSession {
         }
 
         if header.status.is_informational() {
-            // ignore informational response 1xx header because send_response() can only be called once
-            // https://github.com/hyperium/h2/issues/167
-            debug!("ignoring informational headers");
-            return Ok(());
+            // hitechcloud-edge (issue #1170): h2 0.4 can send 1xx responses with
+            // send_informational(). 101 has no meaning in HTTP/2 (RFC 9113 §8.6) and is dropped;
+            // others are dropped when ignore_info_resp is set, except 100 for Expect: 100-continue.
+            let status = header.status.as_u16();
+            let expect_continue = status == 100
+                && crate::protocols::http::v1::common::is_expect_continue_req(&self.request_header);
+            if status == 101
+                || self.response_written.is_some()
+                || (self.ignore_info_resp && !expect_continue)
+            {
+                debug!("ignoring informational headers");
+                return Ok(());
+            }
+            header.remove_header(&header::TRANSFER_ENCODING);
+            header.remove_header(&header::CONNECTION);
+            header.remove_header(&header::UPGRADE);
+            header.remove_header(&header::CONTENT_LENGTH);
+            header.remove_header(&HeaderName::from_static("keep-alive"));
+            header.remove_header(&HeaderName::from_static("proxy-connection"));
+            let resp = Response::from_parts(header.as_owned_parts(), ());
+            return self.send_response.send_informational(resp).or_err(
+                ErrorType::WriteError,
+                "while writing h2 informational response to downstream",
+            );
         }
 
         if self.response_written.as_ref().is_some() {

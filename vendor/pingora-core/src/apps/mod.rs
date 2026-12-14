@@ -92,6 +92,24 @@ pub struct HttpServerOptions {
     ///
     /// Default: `None`
     pub h2_idle_timeout: Option<Duration>,
+
+    /// hitechcloud-edge: HTTP/2 receive windows for request bodies (issue #1174). When set, these
+    /// override the windows of the `h2_options` (or of the bounded defaults).
+    ///
+    /// Default: `None` (1 MiB per stream, 4 MiB per connection, fixed).
+    pub h2_windows: Option<H2WindowOptions>,
+}
+
+/// HTTP/2 receive windows advertised to clients (issue #1174).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct H2WindowOptions {
+    /// Initial per-stream window (SETTINGS_INITIAL_WINDOW_SIZE), bytes.
+    pub stream: u32,
+    /// Initial connection window, bytes.
+    pub connection: u32,
+    /// Grow the windows while uploads are window-bound (bandwidth-delay product estimate with
+    /// PING), up to this per-stream window (the connection window up to 4x). `None` = fixed.
+    pub adaptive_max: Option<u32>,
 }
 
 /// Settings persisted across HTTP/1.x keepalive requests on the same downstream connection.
@@ -313,7 +331,22 @@ where
                 socket_digest: stream.get_socket_digest(),
             });
 
-            let h2_options = self.h2_options();
+            let mut h2_options = self.h2_options();
+            let h2_windows = self.server_options().and_then(|o| o.h2_windows);
+            let mut adaptive = None;
+            if let Some(w) = h2_windows {
+                let mut o = h2_options.unwrap_or_else(server::default_h2_options);
+                o.initial_window_size(w.stream);
+                o.initial_connection_window_size(w.connection);
+                h2_options = Some(o);
+                adaptive = w.adaptive_max.map(|max| {
+                    Arc::new(crate::protocols::http::v2::window::AdaptiveWindow::new(
+                        w.stream,
+                        w.connection,
+                        max,
+                    ))
+                });
+            }
             let h2_conn =
                 match timeout(H2_SETUP_TIMEOUT, server::handshake(stream, h2_options)).await {
                     Err(_) => {
@@ -333,11 +366,12 @@ where
             let app = self.clone();
             let shutdown_for_session = shutdown.clone();
             let h2_idle_timeout = self.server_options().and_then(|o| o.h2_idle_timeout);
-            server::accept_downstream_sessions(
+            server::accept_downstream_sessions_with_window(
                 h2_conn,
                 digest,
                 shutdown.clone(),
                 h2_idle_timeout,
+                adaptive,
                 |h2_stream, guard| {
                     let app = app.clone();
                     let shutdown = shutdown_for_session.clone();
