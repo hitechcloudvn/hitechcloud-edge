@@ -50,6 +50,11 @@ pub struct HttpSession {
     /// The timeout is reset on every write. This is not a timeout on the overall duration of the
     /// request.
     pub write_timeout: Option<Duration>,
+    /// Deadline for the final (non-1xx) response header, counted from the moment the whole
+    /// request has been sent. Unlike `read_timeout` it is not reset by successful reads or by
+    /// informational responses. `None` disables it (issues #1155, #992).
+    pub response_header_timeout: Option<Duration>,
+    response_header_deadline: Option<std::time::Instant>,
     keepalive_timeout: KeepaliveStatus,
     pub(crate) digest: Box<Digest>,
     response_header: Option<Box<ResponseHeader>>,
@@ -93,6 +98,8 @@ impl HttpSession {
             request_written: None,
             read_timeout: None,
             write_timeout: None,
+            response_header_timeout: None,
+            response_header_deadline: None,
             digest,
             bytes_sent: 0,
             body_recv: 0,
@@ -110,8 +117,35 @@ impl HttpSession {
             session.set_allow_h1_response_invalid_content_length(
                 options.allow_h1_response_invalid_content_length,
             );
+            // hitechcloud-edge: sessions used directly through the connector (not via the proxy,
+            // which sets these itself) get the peer's timeouts too.
+            session.read_timeout = options.read_timeout;
+            session.write_timeout = options.write_timeout;
+            session.response_header_timeout = options.response_header_timeout;
         }
         session
+    }
+
+    /// Start the response header deadline once the whole request has been sent.
+    fn arm_response_header_deadline(&mut self) {
+        let final_read = self
+            .response_header
+            .as_ref()
+            .is_some_and(|h| !h.status.is_informational() || h.status == 101);
+        if self.response_header_deadline.is_none()
+            && !final_read
+            && self.request_written.is_some()
+            && self.body_writer.finished()
+        {
+            if let Some(t) = self.response_header_timeout {
+                self.response_header_deadline = Some(std::time::Instant::now() + t);
+            }
+        }
+    }
+
+    /// The deadline currently running for the response header, if any.
+    pub fn response_header_deadline(&self) -> Option<std::time::Instant> {
+        self.response_header_deadline
     }
 
     /// Write the request header to the server
@@ -152,6 +186,7 @@ impl HttpSession {
 
         // write was successful
         self.request_written = Some(req);
+        self.arm_response_header_deadline();
         Ok(to_wire.len())
     }
 
@@ -164,6 +199,7 @@ impl HttpSession {
         if let Ok(Some(num_bytes)) = written {
             self.bytes_sent += num_bytes;
         }
+        self.arm_response_header_deadline();
 
         written
     }
@@ -198,6 +234,7 @@ impl HttpSession {
             .or_err(WriteError, "flushing body")?;
 
         self.maybe_force_close_body_reader();
+        self.arm_response_header_deadline();
         Ok(res)
     }
 
@@ -254,6 +291,7 @@ impl HttpSession {
     /// headers.
     pub async fn read_response(&mut self) -> Result<usize> {
         let mut parse_existing_buffer = true;
+        self.arm_response_header_deadline();
 
         if self.response_header_read_buf.is_empty() {
             // preread_body is set after a completed valid response header is read.
@@ -344,6 +382,12 @@ impl HttpSession {
                         self.raw_header = Some(BufRef(0, s));
                         self.preread_body = Some(BufRef(s, total_read));
                         self.buf = buf;
+                        if !response_header.status.is_informational()
+                            || response_header.status == 101
+                        {
+                            // final header (or upgrade): the header deadline is over.
+                            self.response_header_deadline = None;
+                        }
                         self.response_header = Some(response_header);
                         if let Err(e) = self.validate_response() {
                             return self.fail_response_header_read(e);
@@ -396,13 +440,26 @@ impl HttpSession {
             let read_fut = self
                 .underlying_stream
                 .read_buf(&mut self.response_header_read_buf);
-            let read_result = match self.read_timeout {
+            // hitechcloud-edge: the per-read timeout, capped by the response header deadline.
+            let deadline_left = self
+                .response_header_deadline
+                .map(|d| d.saturating_duration_since(std::time::Instant::now()));
+            let (wait, by_deadline) = match (self.read_timeout, deadline_left) {
+                (Some(r), Some(d)) if d < r => (Some(d), true),
+                (None, Some(d)) => (Some(d), true),
+                (r, _) => (r, false),
+            };
+            let read_result = match wait {
                 Some(t) => match timeout(t, read_fut).await {
                     Ok(res) => res,
                     Err(_) => {
                         return self.fail_response_header_read(Error::explain(
                             ReadTimedout,
-                            "while reading response headers",
+                            if by_deadline {
+                                "while reading response headers (response header timeout)"
+                            } else {
+                                "while reading response headers"
+                            },
                         ));
                     }
                 },
