@@ -306,7 +306,14 @@ See [Logging](logging.md).
 | `ssl_protocols <TLSv1.2 \| TLSv1.3>…;` | http, server | `TLSv1.2 TLSv1.3` | Allowed versions. |
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Client certificate verification (any value other than `off` and `on` behaves like `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | CA certificates for client verification (required with `ssl_verify_client`). |
-| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_*`, `ssl_stapling*`, `ssl_dhparam` | — | — | Accepted, no effect (fixed modern policy, see [Configuration](configuration.md#tls)). |
+| `ssl_session_tickets on \| off;` | http, server | `off` | Stateless session tickets (keys shared by the processes of the host, rotated every 12 h). Since 1.6.0 (before: accepted, no effect). See [Configuration](configuration.md#session-tickets). |
+| `ssl_session_ticket_key <file>;` | http, server | automatic keys | 48- or 80-byte key file; the first encrypts, every file decrypts. Since 1.6.0. |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Lifetime hint of a ticket. Since 1.6.0. |
+| `ssl_stapling on \| off;` | http, server | `off` | OCSP stapling, fetched in the background. Since 1.6.0. See [Configuration](configuration.md#ocsp-stapling). |
+| `ssl_stapling_verify on \| off;`, `ssl_trusted_certificate <file>;`, `ssl_stapling_responder <url>;`, `ssl_stapling_file <file>;` | http, server | `off`, —, from the certificate, — | Response signature check, issuer certificates, responder override, response from a file. Since 1.6.0. |
+| `acme_on_demand on \| off;` | server | `off` | Certificate ordered during the handshake for a name that has none; needs `acme_on_demand_allow` and/or `acme_on_demand_ask`. Since 1.6.0. See [ACME](acme.md#on-demand-certificates). |
+| `acme_on_demand_allow`, `acme_on_demand_ask`, `acme_on_demand_rate`, `acme_on_demand_timeout` | http, server | —, —, `10/m burst=10 max=1000`, `30s` | Who may get a certificate, rate and cap, handshake wait. Since 1.6.0. |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_cache`, `ssl_dhparam` | — | — | Accepted, no effect (fixed modern policy, see [Configuration](configuration.md#tls)). |
 | `acme on \| off \| <name>…;` | server | — | Automatic certificate for the server's names (instead of `ssl_certificate`). Since 1.5.0. See [ACME](acme.md). |
 | `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | ACME CA (repeatable, tried in order). |
 | `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | see [ACME](acme.md) | Account contact, storage directory, renewal margin without ARI, key type, event program. |

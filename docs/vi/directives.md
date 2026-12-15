@@ -307,7 +307,14 @@ Xem [Log](logging.md).
 | `ssl_protocols <TLSv1.2 \| TLSv1.3>…;` | http, server | `TLSv1.2 TLSv1.3` | Các phiên bản được phép. |
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Kiểm tra chứng chỉ client (mọi giá trị khác `off` và `on` đều hoạt động như `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | Chứng chỉ CA để kiểm tra client (bắt buộc khi dùng `ssl_verify_client`). |
-| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_*`, `ssl_stapling*`, `ssl_dhparam` | — | — | Chấp nhận, không có tác dụng (chính sách hiện đại cố định, xem [Cấu hình](configuration.md#tls)). |
+| `ssl_session_tickets on \| off;` | http, server | `off` | Session ticket không trạng thái (khoá dùng chung giữa các tiến trình trên máy, xoay mỗi 12 giờ). Từ 1.6.0 (trước: chấp nhận, không tác dụng). Xem [Cấu hình](configuration.md). |
+| `ssl_session_ticket_key <file>;` | http, server | khoá tự động | File khoá 48 hoặc 80 byte; file đầu mã hoá, mọi file đều giải mã. Từ 1.6.0. |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Thời hạn gợi ý của ticket. Từ 1.6.0. |
+| `ssl_stapling on \| off;` | http, server | `off` | OCSP stapling, lấy nền. Từ 1.6.0. Xem [Cấu hình](configuration.md). |
+| `ssl_stapling_verify on \| off;`, `ssl_trusted_certificate <file>;`, `ssl_stapling_responder <url>;`, `ssl_stapling_file <file>;` | http, server | `off`, —, theo chứng chỉ, — | Kiểm chữ ký response, chứng chỉ issuer, đổi responder, response từ file. Từ 1.6.0. |
+| `acme_on_demand on \| off;` | server | `off` | Đặt chứng chỉ ngay trong lúc bắt tay cho tên chưa có; cần `acme_on_demand_allow` và/hoặc `acme_on_demand_ask`. Từ 1.6.0. Xem [ACME](acme.md). |
+| `acme_on_demand_allow`, `acme_on_demand_ask`, `acme_on_demand_rate`, `acme_on_demand_timeout` | http, server | —, —, `10/m burst=10 max=1000`, `30s` | Ai được cấp chứng chỉ, tốc độ và trần, thời gian bắt tay chờ. Từ 1.6.0. |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_cache`, `ssl_dhparam` | — | — | Chấp nhận, không có tác dụng (chính sách hiện đại cố định, xem [Cấu hình](configuration.md#tls)). |
 | `acme on \| off \| <tên>…;` | server | — | Chứng chỉ tự động cho các tên của server (thay `ssl_certificate`). Từ 1.5.0. Xem [ACME](acme.md). |
 | `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | CA ACME (lặp lại được, thử theo thứ tự). |
 | `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | xem [ACME](acme.md) | Liên hệ tài khoản, thư mục lưu trữ, khoảng gia hạn khi không có ARI, loại khoá, chương trình sự kiện. |

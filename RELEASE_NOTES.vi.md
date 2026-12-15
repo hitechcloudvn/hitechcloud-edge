@@ -2,7 +2,7 @@
 
 # hitechcloud-edge v1.6.0
 
-Cân tải, gRPC và cache. Cấu hình hiện có giữ nguyên hành vi, trừ ba điểm ở mục **Thay đổi hành vi**.
+Cân tải, gRPC, cache và TLS. Cấu hình hiện có giữ nguyên hành vi, trừ ba điểm ở mục **Thay đổi hành vi**.
 
 - **Phát hiện peer bất thường** (`outlier_detection` trong `upstream`, nhóm HTTP và stream): loại tạm peer sau chuỗi
   lỗi hoặc lỗi gateway, theo tỉ lệ lỗi hoặc thời gian tới header chậm; thời gian loại tăng theo số lần lặp, tối đa
@@ -28,6 +28,12 @@ Cân tải, gRPC và cache. Cấu hình hiện có giữ nguyên hành vi, trừ
   `X-Accel-Buffering: no` và response `text/event-stream` được chuyển ngay, nén từng đoạn. **`proxy_read_ahead_limit`**
   (mặc định `256m`) đặt trần đọc trước cho cả tiến trình: response vượt trần giữ độ sâu mặc định
   (`hitechcloud_edge_proxy_read_ahead_bytes`, `hitechcloud_edge_proxy_read_ahead_limited_total`).
+- **TLS**: chứng chỉ theo yêu cầu (`acme_on_demand` với `acme_on_demand_allow` / `acme_on_demand_ask`, giới hạn tốc độ và
+  trần; bắt tay chờ đơn tối đa `acme_on_demand_timeout`; `hitechcloud_edge_acme_on_demand_total`), OCSP stapling
+  (`ssl_stapling`, `ssl_stapling_verify`, `ssl_trusted_certificate`, `ssl_stapling_responder`, `ssl_stapling_file`;
+  `hitechcloud_edge_ocsp_response_expiry_timestamp_seconds`) và session ticket (`ssl_session_tickets`, mặc định **tắt**,
+  khoá dùng chung giữa các tiến trình trên máy, xoay mỗi 12 giờ, `ssl_session_ticket_key`, `ssl_session_timeout`). Các
+  directive này trước đây được chấp nhận nhưng không tác dụng; tất cả đều tắt nếu không cấu hình.
 - **Cấu hình YAML**: file `.yaml` / `.yml` được đọc ở mọi chỗ đọc file (`-c`, `include`); `adapt` chuyển đổi giữa
   `conf`, `json` và `yaml`.
 - **Khám phá DNS SRV**: `server <tên> service=<svc> resolve` dựng peer từ bản ghi SRV (trọng số, ưu tiên thấp hơn làm

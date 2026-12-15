@@ -2,7 +2,7 @@
 
 # hitechcloud-edge v1.6.0
 
-Load balancing, gRPC and caching. An existing configuration keeps its behaviour, except for the three points listed
+Load balancing, gRPC, caching and TLS. An existing configuration keeps its behaviour, except for the three points listed
 under **Behaviour changes**.
 
 - **Outlier detection** (`outlier_detection` in `upstream`, HTTP and stream groups): ejects peers after consecutive
@@ -30,6 +30,13 @@ under **Behaviour changes**.
   `X-Accel-Buffering: no` and `text/event-stream` responses are passed on unheld, compressed chunk by chunk.
   **`proxy_read_ahead_limit`** (default `256m`) caps the read-ahead of the whole process: responses beyond it keep the
   default depth (`hitechcloud_edge_proxy_read_ahead_bytes`, `hitechcloud_edge_proxy_read_ahead_limited_total`).
+- **TLS**: on-demand certificates (`acme_on_demand` with `acme_on_demand_allow` / `acme_on_demand_ask`, a rate limit
+  and a cap; the handshake waits for the order up to `acme_on_demand_timeout`; `hitechcloud_edge_acme_on_demand_total`),
+  OCSP stapling (`ssl_stapling`, `ssl_stapling_verify`, `ssl_trusted_certificate`, `ssl_stapling_responder`,
+  `ssl_stapling_file`; `hitechcloud_edge_ocsp_response_expiry_timestamp_seconds`) and session tickets
+  (`ssl_session_tickets`, default **off**, keys shared by the processes of the host and rotated every 12 hours,
+  `ssl_session_ticket_key`, `ssl_session_timeout`). These directives were accepted without effect before; all of
+  them are off unless configured.
 - **YAML configuration**: `.yaml` / `.yml` files are read wherever a file is read (`-c`, `include`); `adapt` converts
   between `conf`, `json` and `yaml`.
 - **DNS SRV discovery**: `server <name> service=<svc> resolve` builds the peers from SRV records (weights, lower
