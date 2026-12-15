@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -274,7 +274,9 @@ pub fn apply_expires(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
         }
         s => {
             let (neg, s) = s.strip_prefix('-').map(|x| (true, x)).unwrap_or((false, s));
-            let Some(dur) = s.strip_prefix("modified ").map(str::trim).unwrap_or(s).split_whitespace().map(parse_time).sum::<Option<Duration>>() else { return };
+            let Some(dur) = s.strip_prefix("modified ").map(str::trim).unwrap_or(s).split_whitespace().map(parse_time).sum::<Option<Duration>>() else {
+                return;
+            };
             if neg {
                 let _ = resp.insert_header("Expires", httpdate::fmt_http_date(now - dur));
                 let _ = resp.insert_header("Cache-Control", "no-cache");
@@ -325,7 +327,9 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
     let lm = httpdate::fmt_http_date(mtime);
     let not_modified = match (ctx.req.header("if-none-match"), ctx.req.header("if-modified-since")) {
         (Some(inm), _) => inm.split(',').any(|t| t.trim() == etag || t.trim() == "*"),
-        (None, Some(ims)) => httpdate::parse_http_date(ims).map(|t| t >= mtime - Duration::from_nanos(mtime.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0))).unwrap_or(false),
+        (None, Some(ims)) => httpdate::parse_http_date(ims)
+            .map(|t| t >= mtime - Duration::from_nanos(mtime.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0)))
+            .unwrap_or(false),
         _ => false,
     };
     // Single byte range.
@@ -348,7 +352,13 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
         session.write_response_header(Box::new(resp), true).await?;
         return Ok(Outcome::Done);
     }
-    let status = if not_modified { 304 } else if range.is_some() { 206 } else { 200 };
+    let status = if not_modified {
+        304
+    } else if range.is_some() {
+        206
+    } else {
+        200
+    };
     let mut resp = ResponseHeader::build(status, None)?;
     resp.insert_header("Content-Type", mime(ctx, scope, &path))?;
     resp.insert_header("Last-Modified", lm)?;

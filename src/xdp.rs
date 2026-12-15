@@ -35,11 +35,7 @@ unsafe impl Pod for Source {}
 
 fn attach(iface: &str) -> Result<Ebpf, String> {
     let mut ebpf = Ebpf::load(OBJ).map_err(|e| format!("load: {e:?}"))?;
-    let prog: &mut Xdp = ebpf
-        .program_mut("hitechcloud_xdp")
-        .ok_or("program missing")?
-        .try_into()
-        .map_err(|e| format!("{e}"))?;
+    let prog: &mut Xdp = ebpf.program_mut("hitechcloud_xdp").ok_or("program missing")?.try_into().map_err(|e| format!("{e}"))?;
     prog.load().map_err(|e| format!("verifier: {e}"))?;
     prog.attach(iface, XdpFlags::SKB_MODE).map_err(|e| format!("attach {iface}: {e}"))?;
     Ok(ebpf)
@@ -101,10 +97,7 @@ pub fn top_json(n: usize) -> String {
         }));
     }
     rows.sort_by(|a, b| b.1.packets.cmp(&a.1.packets));
-    let items: Vec<String> = rows
-        .iter()
-        .take(n)
-        .map(|(ip, s)| format!("{{\"source\":\"{ip}\",\"packets\":{},\"bytes\":{},\"syn\":{}}}", s.packets, s.bytes, s.syn))
-        .collect();
+    let items: Vec<String> =
+        rows.iter().take(n).map(|(ip, s)| format!("{{\"source\":\"{ip}\",\"packets\":{},\"bytes\":{},\"syn\":{}}}", s.packets, s.bytes, s.syn)).collect();
     format!("{{\"attached\":true,\"interface\":\"{iface}\",\"mode\":\"count-only\",\"sources\":[{}]}}", items.join(","))
 }

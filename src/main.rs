@@ -39,10 +39,10 @@ fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 
 /// `hitechcloud-edge serve [-c conf] [--port-offset N] [--plain-tls] [--threads N]`
 fn serve(args: &[String], rt: engine::Runtime) -> ! {
-    use std::sync::Arc;
     use pingora::listeners::TcpSocketOptions;
     use pingora::server::configuration::ServerConf;
     use pingora::server::Server;
+    use std::sync::Arc;
 
     let offset: u16 = opt(args, "--port-offset").and_then(|v| v.parse().ok()).unwrap_or(0);
     let plain_tls = args.iter().any(|a| a == "--plain-tls");
@@ -163,7 +163,8 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().collect();
-    let conf_path = args.windows(2).find(|w| w[0] == "-c").map(|w| PathBuf::from(&w[1])).unwrap_or_else(|| "/etc/hitechcloud-edge/hitechcloud-edge.conf".into());
+    let conf_path =
+        args.windows(2).find(|w| w[0] == "-c").map(|w| PathBuf::from(&w[1])).unwrap_or_else(|| "/etc/hitechcloud-edge/hitechcloud-edge.conf".into());
     let prefix = conf_path.parent().map(PathBuf::from).unwrap_or_else(|| "/etc/hitechcloud-edge".into());
     util::set_conf_dir(&prefix.to_string_lossy());
     match conf::parse::parse_file(&conf_path, &prefix) {
@@ -192,7 +193,14 @@ fn main() {
             }
             if let Some(sockets) = sockets {
                 for (l, servers) in sockets {
-                    println!("{}{}{}{} servers={}", l.addr, if l.ssl { " ssl" } else { "" }, if l.quic { " quic" } else { "" }, if l.http2 { " h2" } else { "" }, servers.len());
+                    println!(
+                        "{}{}{}{} servers={}",
+                        l.addr,
+                        if l.ssl { " ssl" } else { "" },
+                        if l.quic { " quic" } else { "" },
+                        if l.http2 { " h2" } else { "" },
+                        servers.len()
+                    );
                 }
             }
             if args.iter().any(|a| a == "--stats") {

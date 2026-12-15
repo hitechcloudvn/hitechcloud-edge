@@ -355,14 +355,16 @@ impl Policy {
             return None;
         }
         let zone = ctx.rt.cache_zones.0.get(&zname).cloned()?;
-        let methods: Vec<String> = scope
-            .first(ctx, &format!("{prefix}_cache_methods"))
-            .map(|d| d.args.clone())
-            .unwrap_or_else(|| vec!["GET".into(), "HEAD".into()]);
+        let methods: Vec<String> =
+            scope.first(ctx, &format!("{prefix}_cache_methods")).map(|d| d.args.clone()).unwrap_or_else(|| vec!["GET".into(), "HEAD".into()]);
         if !methods.iter().any(|m| m == &ctx.method || (m == "GET" && ctx.method == "HEAD")) {
             return None;
         }
-        let key_t = scope.first(ctx, &format!("{prefix}_cache_key")).and_then(|d| d.arg(0)).map(str::to_string).unwrap_or_else(|| "$scheme$proxy_host$request_uri".into());
+        let key_t = scope
+            .first(ctx, &format!("{prefix}_cache_key"))
+            .and_then(|d| d.arg(0))
+            .map(str::to_string)
+            .unwrap_or_else(|| "$scheme$proxy_host$request_uri".into());
         let key = Template::new(&key_t).eval(ctx);
         let eval_any = |ctx: &mut Ctx, name: &str| -> bool {
             let ds: Vec<Directive> = scope.get(ctx, name).into_iter().cloned().collect();
@@ -398,7 +400,11 @@ impl Policy {
             use_stale,
             background_update: on(ctx, &format!("{prefix}_cache_background_update")),
             lock: on(ctx, &format!("{prefix}_cache_lock")),
-            lock_timeout: scope.first(ctx, &format!("{prefix}_cache_lock_timeout")).and_then(|d| d.arg(0)).and_then(parse_time).unwrap_or(Duration::from_secs(5)),
+            lock_timeout: scope
+                .first(ctx, &format!("{prefix}_cache_lock_timeout"))
+                .and_then(|d| d.arg(0))
+                .and_then(parse_time)
+                .unwrap_or(Duration::from_secs(5)),
             revalidate: on(ctx, &format!("{prefix}_cache_revalidate")),
             ignore: list(ctx, &format!("{prefix}_ignore_headers")),
         })

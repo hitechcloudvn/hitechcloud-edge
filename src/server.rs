@@ -93,11 +93,7 @@ impl Edge {
             _ => "HTTP/1.1",
         };
         let request_uri = h.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
-        let headers = h
-            .headers
-            .iter()
-            .map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-            .collect::<Vec<_>>();
+        let headers = h.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect::<Vec<_>>();
         let mut headers = headers;
         // HTTP/2 carries the host in :authority.
         if !headers.iter().any(|(n, _)| n == "host") {
@@ -105,9 +101,8 @@ impl Edge {
                 headers.push(("host".into(), a.as_str().to_string()));
             }
         }
-        let inet = |a: Option<&pingora::protocols::l4::socket::SocketAddr>| {
-            a.and_then(|a| a.as_inet().copied()).unwrap_or_else(|| "0.0.0.0:0".parse().expect("addr"))
-        };
+        let inet =
+            |a: Option<&pingora::protocols::l4::socket::SocketAddr>| a.and_then(|a| a.as_inet().copied()).unwrap_or_else(|| "0.0.0.0:0".parse().expect("addr"));
         let tls = session.digest().and_then(|d| d.ssl_digest.as_ref()).map(|s| TlsInfo {
             protocol: crate::tls::protocol_name(&s.version),
             cipher: crate::tls::cipher_name(&s.cipher),
@@ -528,7 +523,8 @@ impl Edge {
         }
         let head = ctx.method == "HEAD";
         // proxy_cache store: GET only (HEAD has no body), not bypassed, cacheable per proxy_cache_valid / headers.
-        let raw: Vec<(String, String)> = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+        let raw: Vec<(String, String)> =
+            resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
         let valid = pol.as_ref().filter(|p| !p.bypass && ctx.method == "GET").and_then(|p| p.validity(status, &raw));
         if pol.is_some() {
             ctx.extra_headers.push(("X-Cache".into(), label.into()));
@@ -604,7 +600,8 @@ impl Edge {
 /// Largest response body proxy_cache keeps (bigger ones are streamed, not stored).
 const CACHE_MAX_BODY: usize = 8 << 20;
 /// Upstream headers never stored with a cached response (framing, hop-by-hop, per-response).
-const CACHE_SKIP_HEADERS: &[&str] = &["connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection", "te", "trailer", "upgrade", "date", "set-cookie"];
+const CACHE_SKIP_HEADERS: &[&str] =
+    &["connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection", "te", "trailer", "upgrade", "date", "set-cookie"];
 
 /// Releases a proxy_cache fill (cache lock or stale-update mark) when the filling request ends, however it ends.
 struct Fill {
@@ -632,7 +629,15 @@ fn stale_for(pol: &crate::cache::Policy, code: u16) -> bool {
 }
 
 /// Sends a proxy_cache entry (headers through the location's usual header processing). false = body unreadable (entry dropped).
-async fn send_cached(ctx: &mut Ctx, scope: &Scope, t: &Target, session: &mut Session, zone: &crate::cache::Zone, e: &crate::cache::Entry, label: &str) -> Result<bool> {
+async fn send_cached(
+    ctx: &mut Ctx,
+    scope: &Scope,
+    t: &Target,
+    session: &mut Session,
+    zone: &crate::cache::Zone,
+    e: &crate::cache::Entry,
+    label: &str,
+) -> Result<bool> {
     let Ok(body) = zone.read_body(e).await else {
         zone.remove(&e.hash);
         return Ok(false);
@@ -706,7 +711,14 @@ impl ProxyHttp for Edge {
         // HTTP/1.1 and HTTP/2 (upstream issues #1029, #1031: a silent HTTP/2 stream no longer
         // parks its task and keeps the connection active forever).
         let timeout_of = |name: &str| {
-            server.directives.iter().chain(self.rt.http.directives.iter()).find(|d| d.name == name).and_then(|d| d.arg(0)).and_then(parse_time).unwrap_or(std::time::Duration::from_secs(60))
+            server
+                .directives
+                .iter()
+                .chain(self.rt.http.directives.iter())
+                .find(|d| d.name == name)
+                .and_then(|d| d.arg(0))
+                .and_then(parse_time)
+                .unwrap_or(std::time::Duration::from_secs(60))
         };
         // Upgrade (websocket) requests keep the previous 60 s downstream read timeout of the tunnel.
         if session.req_header().headers.get("upgrade").is_none() {

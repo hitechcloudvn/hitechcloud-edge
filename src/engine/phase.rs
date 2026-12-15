@@ -479,13 +479,19 @@ mod tests {
             location /x { error_page 418 = @p; return 418; }
         } }");
         let mut c = ctx(&r, "a.vn", "/");
-        let s = match process(&mut c) { Decision::Respond { .. } => c.scope_hint.clone().unwrap(), o => panic!("{o:?}") };
+        let s = match process(&mut c) {
+            Decision::Respond { .. } => c.scope_hint.clone().unwrap(),
+            o => panic!("{o:?}"),
+        };
         assert!(error_page(&mut c, &s, 418).is_some());
         // after a recursive-on hop, a further error_page applies
         assert!(error_page(&mut c, &s, 418).is_some());
         // without recursive_error_pages, the second one is refused
         let mut c = ctx(&r, "a.vn", "/x");
-        let s = match process(&mut c) { Decision::Respond { .. } => c.scope_hint.clone().unwrap(), o => panic!("{o:?}") };
+        let s = match process(&mut c) {
+            Decision::Respond { .. } => c.scope_hint.clone().unwrap(),
+            o => panic!("{o:?}"),
+        };
         assert!(error_page(&mut c, &s, 418).is_some());
         assert!(error_page(&mut c, &s, 418).is_none());
     }

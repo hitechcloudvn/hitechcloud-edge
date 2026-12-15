@@ -367,11 +367,8 @@ pub struct VirtualHosts {
 
 impl VirtualHosts {
     pub fn new(addr: SocketAddr, quic: bool, servers: Vec<Arc<Server>>) -> Option<VirtualHosts> {
-        let default = servers
-            .iter()
-            .find(|s| s.listens.iter().any(|l| l.socket_key() == (addr, quic) && l.default_server))
-            .or_else(|| servers.first())?
-            .clone();
+        let default =
+            servers.iter().find(|s| s.listens.iter().any(|l| l.socket_key() == (addr, quic) && l.default_server)).or_else(|| servers.first())?.clone();
         Some(VirtualHosts { servers, default })
     }
 

@@ -28,8 +28,7 @@ pub struct Format {
     pub tpl: Template,
 }
 
-pub const COMBINED: &str =
-    "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"";
+pub const COMBINED: &str = "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"";
 
 /// All log_format definitions (http level).
 pub fn formats(http: &[Directive]) -> HashMap<String, Format> {

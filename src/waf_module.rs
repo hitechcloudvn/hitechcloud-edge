@@ -20,7 +20,8 @@ static SEQ: AtomicU64 = AtomicU64::new(1);
 /// Runs response-header phase with the final headers; leaves the transaction for the body phase.
 pub fn mark(ctx: &mut Ctx, resp: &mut ResponseHeader) {
     let Some(tx) = ctx.waf.clone() else { return };
-    let headers: Vec<(String, String)> = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+    let headers: Vec<(String, String)> =
+        resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
     let it = tx.lock().unwrap().response_headers(resp.status.as_u16(), &headers, &format!("HTTP/{}", ctx.req.protocol.trim_start_matches("HTTP/")));
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     {

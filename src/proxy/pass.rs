@@ -45,12 +45,7 @@ fn sigalgs_of(scope: &Scope, ctx: &Ctx) -> Option<String> {
     if let Some(v) = scope.first(ctx, "proxy_ssl_sigalgs").and_then(|d| d.arg(0)) {
         return Some(v.to_string());
     }
-    scope
-        .get(ctx, "proxy_ssl_conf_command")
-        .into_iter()
-        .find(|d| d.arg(0).is_some_and(is_sigalgs_command))
-        .and_then(|d| d.arg(1))
-        .map(str::to_string)
+    scope.get(ctx, "proxy_ssl_conf_command").into_iter().find(|d| d.arg(0).is_some_and(is_sigalgs_command)).and_then(|d| d.arg(1)).map(str::to_string)
 }
 
 fn is_sigalgs_command(name: &str) -> bool {
@@ -137,7 +132,11 @@ fn time_of(scope: &Scope, ctx: &Ctx, name: &str, default: u64) -> Duration {
 
 /// Resolves the `proxy_pass` of the scope. Err = 500 with the reason (logged).
 pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
-    let Some(d) = scope.chain.last().and_then(|l| l.directives.iter().find(|d| d.name == "proxy_pass")).cloned()
+    let Some(d) = scope
+        .chain
+        .last()
+        .and_then(|l| l.directives.iter().find(|d| d.name == "proxy_pass"))
+        .cloned()
         .or_else(|| scope.if_block.as_ref().and_then(|i| i.children().iter().find(|d| d.name == "proxy_pass").cloned()))
     else {
         return Ok(None);
@@ -172,11 +171,8 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         }
     } else {
         // Replace the matched location prefix with the URI part.
-        let prefix = loc
-            .as_ref()
-            .filter(|l| matches!(l.kind, LocKind::Prefix | LocKind::PrefixNoRegex | LocKind::Exact))
-            .map(|l| l.pattern.as_str())
-            .unwrap_or("");
+        let prefix =
+            loc.as_ref().filter(|l| matches!(l.kind, LocKind::Prefix | LocKind::PrefixNoRegex | LocKind::Exact)).map(|l| l.pattern.as_str()).unwrap_or("");
         let tail = ctx.uri.strip_prefix(prefix).unwrap_or(&ctx.uri);
         format!("{uri_part}{}{args_q}", escape_uri(tail))
     };
@@ -267,8 +263,7 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
     Ok(req)
 }
 
-const DEFAULT_HIDE: &[&str] =
-    &["date", "server", "x-pad", "x-accel-expires", "x-accel-redirect", "x-accel-limit-rate", "x-accel-buffering", "x-accel-charset"];
+const DEFAULT_HIDE: &[&str] = &["date", "server", "x-pad", "x-accel-expires", "x-accel-redirect", "x-accel-limit-rate", "x-accel-buffering", "x-accel-charset"];
 
 /// Statuses for which add_header applies without "always".
 fn add_header_status(s: u16) -> bool {
@@ -363,7 +358,10 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
         if let Some(ct) = resp.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string) {
             let base = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
             let types: Vec<String> = scope.first(ctx, "charset_types").map(|d| d.args.clone()).unwrap_or_else(|| {
-                ["text/html", "text/xml", "text/plain", "text/vnd.wap.wml", "application/javascript", "application/rss+xml"].iter().map(|s| s.to_string()).collect()
+                ["text/html", "text/xml", "text/plain", "text/vnd.wap.wml", "application/javascript", "application/rss+xml"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
             });
             if !ct.to_ascii_lowercase().contains("charset=") && types.iter().any(|t| t == "*" || *t == base) {
                 let _ = resp.insert_header("Content-Type", format!("{ct}; charset={cs}"));

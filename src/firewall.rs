@@ -165,12 +165,7 @@ pub fn refresh() {
                 let old: Vec<Arc<Rule>> = s.by_file.iter().find(|(f, _)| f == p).map(|(_, r)| r.clone()).unwrap_or_default();
                 let rules = rules
                     .into_iter()
-                    .map(|r| {
-                        old.iter()
-                            .find(|o| o.id == r.id && o.expr == r.expr && o.action == r.action)
-                            .cloned()
-                            .unwrap_or_else(|| Arc::new(r))
-                    })
+                    .map(|r| old.iter().find(|o| o.id == r.id && o.expr == r.expr && o.action == r.action).cloned().unwrap_or_else(|| Arc::new(r)))
                     .collect();
                 by_file.push((p.clone(), rules));
             }
@@ -224,22 +219,14 @@ pub fn check(ctx: &mut Ctx) -> Verdict {
     COMPILED.with(|c| {
         let mut c = c.borrow_mut();
         if c.0 != gen {
-            let compiled = rules()
-                .into_iter()
-                .filter_map(|r| scheme().parse(&r.expr).ok().map(|ast| (r.clone(), ast.compile())))
-                .collect();
+            let compiled = rules().into_iter().filter_map(|r| scheme().parse(&r.expr).ok().map(|ast| (r.clone(), ast.compile()))).collect();
             *c = (gen, compiled);
         }
         if c.1.is_empty() {
             return Verdict::Pass;
         }
         EVALUATED.fetch_add(1, Ordering::Relaxed);
-        let country = ctx
-            .rt
-            .geoip
-            .as_ref()
-            .and_then(|g| g.var("geoip2_data_country_code", ctx.remote.ip()))
-            .unwrap_or_default();
+        let country = ctx.rt.geoip.as_ref().and_then(|g| g.var("geoip2_data_country_code", ctx.remote.ip())).unwrap_or_default();
         let cdn = ctx.vars.get("\0edge_cdn").cloned().unwrap_or_default();
         let (path, query) = match ctx.req.request_uri.split_once('?') {
             Some((p, q)) => (p, q),
@@ -314,7 +301,11 @@ mod tests {
 
     #[test]
     fn parses_actions_and_rejects_bad_rules() {
-        let r = parse_file("t.rules", "# c\nblock ip.src in {10.0.0.0/8}\nblock=444  http.request.uri.path matches \"^/wp-\"\nlog ip.src.country in {\"CN\"}\nallow ssl\n").unwrap();
+        let r = parse_file(
+            "t.rules",
+            "# c\nblock ip.src in {10.0.0.0/8}\nblock=444  http.request.uri.path matches \"^/wp-\"\nlog ip.src.country in {\"CN\"}\nallow ssl\n",
+        )
+        .unwrap();
         assert_eq!(r.len(), 4);
         assert_eq!(r[1].action, Action::Block(444));
         assert_eq!(r[1].id, "t.rules:3");

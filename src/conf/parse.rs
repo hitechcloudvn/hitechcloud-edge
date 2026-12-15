@@ -196,8 +196,7 @@ fn parse_file_inner(path: &Path, prefix: &Path, stack: &mut Vec<PathBuf>) -> Res
     if stack.contains(&canon) {
         return Err(ParseError { file: path.display().to_string(), line: 0, msg: "include loop".into() });
     }
-    let src = std::fs::read_to_string(path)
-        .map_err(|e| ParseError { file: path.display().to_string(), line: 0, msg: format!("cannot read: {e}") })?;
+    let src = std::fs::read_to_string(path).map_err(|e| ParseError { file: path.display().to_string(), line: 0, msg: format!("cannot read: {e}") })?;
     stack.push(canon);
     let res = parse_str(&src, &path.display().to_string(), prefix, stack);
     stack.pop();
@@ -284,8 +283,7 @@ fn expand_include(arg: &str, prefix: &Path) -> Result<Vec<PathBuf>, String> {
         }
         return Ok(vec![full]);
     }
-    let mut out: Vec<PathBuf> =
-        glob::glob(&pat).map_err(|e| e.to_string())?.filter_map(Result::ok).filter(|p| p.is_file()).collect();
+    let mut out: Vec<PathBuf> = glob::glob(&pat).map_err(|e| e.to_string())?.filter_map(Result::ok).filter(|p| p.is_file()).collect();
     out.sort();
     Ok(out)
 }

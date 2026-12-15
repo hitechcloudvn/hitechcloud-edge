@@ -241,7 +241,14 @@ fn server_config(tls: Arc<rustls::ServerConfig>, transport: &Arc<quinn::Transpor
     Ok(Arc::new(c))
 }
 
-async fn accept_loop(ep: quinn::Endpoint, l: Arc<Listener>, transport: Arc<quinn::TransportConfig>, header_timeout: Duration, shutdown: ShutdownWatch, drain: watch::Receiver<bool>) {
+async fn accept_loop(
+    ep: quinn::Endpoint,
+    l: Arc<Listener>,
+    transport: Arc<quinn::TransportConfig>,
+    header_timeout: Duration,
+    shutdown: ShutdownWatch,
+    drain: watch::Receiver<bool>,
+) {
     while let Some(incoming) = ep.accept().await {
         if !incoming.remote_address_validated() && HANDSHAKING.load(Relaxed) > RETRY_ABOVE && incoming.may_retry() {
             RETRIES.fetch_add(1, Relaxed);
@@ -289,7 +296,14 @@ fn tls_digest(conn: &quinn::Connection, hello: &crate::tls::QuicHello) -> Digest
     Digest { ssl_digest: Some(Arc::new(d)), ..Default::default() }
 }
 
-async fn connection(connecting: quinn::Connecting, hello: Arc<crate::tls::QuicHello>, l: Arc<Listener>, header_timeout: Duration, shutdown: ShutdownWatch, mut drain: watch::Receiver<bool>) {
+async fn connection(
+    connecting: quinn::Connecting,
+    hello: Arc<crate::tls::QuicHello>,
+    l: Arc<Listener>,
+    header_timeout: Duration,
+    shutdown: ShutdownWatch,
+    mut drain: watch::Receiver<bool>,
+) {
     HANDSHAKING.fetch_add(1, Relaxed);
     let conn = tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting).await;
     HANDSHAKING.fetch_sub(1, Relaxed);

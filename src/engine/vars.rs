@@ -279,9 +279,7 @@ impl GeoVar {
             match (e.name.as_str(), e.args.as_slice()) {
                 ("default", [v]) => g.default = Template::new(v),
                 // proxy/proxy_recursive/ranges/delete: not used by this configuration; refuse rather than guess.
-                ("proxy" | "proxy_recursive" | "ranges" | "delete", _) => {
-                    return Err(format!("geo \"{}\" is not supported in {}", e.name, e.at()))
-                }
+                ("proxy" | "proxy_recursive" | "ranges" | "delete", _) => return Err(format!("geo \"{}\" is not supported in {}", e.name, e.at())),
                 (k, [v]) => {
                     let c = Cidr::parse(k).ok_or_else(|| format!("invalid network \"{k}\" in {}", e.at()))?;
                     g.nets.push((c, Template::new(v)));
