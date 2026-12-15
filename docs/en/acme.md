@@ -47,6 +47,52 @@ Any `key=value` parameter of `acme_ca` and `acme_dns` may read its value from th
 stay out of the configuration: `token=env:CPANEL_TOKEN`, `api_token=file:/etc/hitechcloud-edge/secrets/cf.token`
 (relative paths are relative to the configuration directory).
 
+## On-demand certificates
+
+Since 1.6.0 a server can obtain certificates for names that are not known in advance — customer domains pointed at
+the edge, for instance. The first TLS handshake for a new name starts the order and waits for it; later handshakes
+get the certificate at once.
+
+```
+http {
+    acme_email ops@example.com;
+
+    server {
+        listen 80 default_server;                    # HTTP-01 validations
+        return 301 https://$host$request_uri;
+    }
+    server {
+        listen 443 ssl default_server;
+        server_name _;
+        acme_on_demand on;
+        acme_on_demand_ask http://127.0.0.1:9000/allowed?domain=;   # your application decides
+        acme_on_demand_allow *.customers.example.net .example.org;   # and/or a fixed list
+        acme_on_demand_rate 10/m burst=20 max=500;
+        location / { proxy_pass http://app; }
+    }
+}
+```
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `acme_on_demand on \| off;` | server | `off` | Obtain a certificate when a client asks for a name (SNI) that has none. Cannot be combined with `acme` or `ssl_certificate` in the same server. Requires `acme_on_demand_allow` or `acme_on_demand_ask`. |
+| `acme_on_demand_allow <pattern>…;` | http, server | — | Names that may get a certificate: `a.example.com` (exact), `*.example.com` (any name below), `.example.com` (the name and any name below), `~regex` (case-insensitive). |
+| `acme_on_demand_ask <url>;` | http, server | — | Asked with `GET` before each new name; HTTP 200 allows it, anything else (or no answer within 5 s) refuses. The name is appended when the URL ends with `=`, otherwise `?domain=<name>` is added. |
+| `acme_on_demand_rate <N/s\|N/m\|N/h> [burst=<n>] [max=<n>];` | http, server | `10/m burst=10 max=1000` | Orders per process (token bucket) and the largest number of on-demand certificates. |
+| `acme_on_demand_timeout <time>;` | http, server | `30s` | How long a handshake waits for an order; after that it gets the placeholder certificate (the order goes on). |
+
+- A new name is checked in this order: valid DNS name (no wildcard, no IP address) → allow-list → ask endpoint → rate
+  limit and cap. Names outside the allow-list never reach the ask endpoint. Refusals are remembered for a minute,
+  failed orders for five minutes, so a client retrying in a loop does not reach the CA again.
+- Concurrent handshakes for one name share one order; processes sharing `acme_storage` share it too (lock file per
+  name in `on-demand/`), and a certificate stored by another process is used at once.
+- Certificates use `http-01` or `tls-alpn-01` (`acme_challenge`; `dns-01` is not available on demand) and are
+  stored in `certificates/<name>/` like the others; they are renewed by the process holding the storage lock.
+- Without a server name (SNI) the placeholder certificate is served. HTTP/3 serves the certificates already obtained
+  but does not start orders.
+- Never enable on-demand certificates without an allow-list or an ask endpoint that only accepts your own domains:
+  every accepted name costs an order at the CA and counts against its rate limits.
+
 ## Challenges
 
 | Challenge | Needs | Notes |
@@ -132,6 +178,7 @@ Use it to copy certificates to other services or to send an alert.
 | `hitechcloud_edge_acme_certificate_expiry_timestamp_seconds{certificate}` | expiry (Unix time) of the served certificate; 0 while the placeholder is served |
 | `hitechcloud_edge_acme_orders_total{certificate,result="success\|failure"}` | orders of this process |
 | `hitechcloud_edge_acme_issuer` | 1 when this process holds the storage lock |
+| `hitechcloud_edge_acme_on_demand_total{result="issued\|denied\|rate_limited\|failed"}` | on-demand decisions of this process (only with `acme_on_demand on`) |
 
 Alert when `hitechcloud_edge_acme_certificate_expiry_timestamp_seconds - time() < 14 * 86400`.
 

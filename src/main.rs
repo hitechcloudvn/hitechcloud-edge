@@ -22,6 +22,7 @@ mod limit;
 mod log;
 mod metrics;
 mod mods;
+mod ocsp;
 mod otel;
 mod proxy;
 mod proxyproto;
@@ -29,6 +30,7 @@ mod server;
 mod stream;
 mod subfilter;
 mod supervise;
+mod tickets;
 mod tls;
 mod tlsclient;
 mod util;
@@ -198,7 +200,7 @@ fn serve(args: &[String], rt: engine::Runtime, tree: Vec<conf::parse::Directive>
                 match (&srv.tls, l.ssl && !plain_tls) {
                     (Some(cfg), true) => {
                         let c = cfg.clone();
-                        let selector: pingora::listeners::tls::ConfigSelector = Arc::new(move |_| Some(c.clone()));
+                        let selector: pingora::listeners::tls::ConfigSelector = Arc::new(move |_| Some(c.clone()).into());
                         let acc = pingora::listeners::tls::Acceptor::from_selector(cfg.clone(), selector);
                         svc.add_tls_with_settings(&addr.to_string(), Some(so), pingora::listeners::tls::TlsSettings::from_acceptor(acc));
                     }
@@ -465,6 +467,9 @@ impl pingora::services::background::BackgroundService for Startup {
         metrics::READY.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(a) = &self.rt.acme {
             tokio::spawn(acme::run(a.clone(), shutdown.clone()));
+        }
+        if ocsp::active() {
+            tokio::spawn(ocsp::run(shutdown.clone()));
         }
         tokio::spawn(events::run(self.rt.sinks.clone(), self.rt.clone(), shutdown.clone()));
         if self.upgrade {

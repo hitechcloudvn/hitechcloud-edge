@@ -592,13 +592,80 @@ server {
 - Key exchange groups, in order of preference: **X25519MLKEM768** (hybrid post-quantum), X25519, P-256, P-384.
 - Cipher suites are AEAD only: TLS 1.3 AES-GCM and ChaCha20-Poly1305; TLS 1.2 ECDHE with AES-GCM or
   ChaCha20-Poly1305. `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers` are accepted and ignored.
-- `ssl_protocols` narrows the versions (`TLSv1.2`, `TLSv1.3`; default both). Session tickets are not issued.
+- `ssl_protocols` narrows the versions (`TLSv1.2`, `TLSv1.3`; default both). Session tickets are only issued with
+  `ssl_session_tickets on` (see [Session tickets](#session-tickets)).
 - Certificates are chosen per server after the ClientHello (SNI), with the same name rules as `server_name`; several
   `ssl_certificate`/`ssl_certificate_key` pairs per server are allowed (e.g. ECDSA + RSA). PEM files with the full
   chain are expected.
 - **Mutual TLS**: `ssl_verify_client on | optional` with `ssl_client_certificate <CA file>`; the result is in
   `$ssl_client_verify` and `$ssl_client_s_dn`. Only hosts that ask for client certificates send the request.
 - ALPN offers `h2` only when the server has `http2 on;` or a `listen … http2`.
+- Certificates can also be obtained automatically, including on demand for names not known in advance: see
+  [ACME](acme.md).
+
+### Session tickets
+
+Stateless session tickets (RFC 5077, RFC 8446 §4.6.1) let returning clients skip the full handshake even when they
+reach another worker or process. They are **off by default** (unlike the classic server, where they are on):
+resumption then uses the in-memory session cache of the process.
+
+```
+server {
+    listen 443 ssl;
+    ssl_session_tickets on;
+    ssl_session_timeout 1h;                          # lifetime hint of a ticket (default 5m)
+    # ssl_session_ticket_key keys/current.key;       # optional: 48- or 80-byte key files
+    # ssl_session_ticket_key keys/previous.key;      # further files only decrypt (rotation by hand)
+}
+```
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `ssl_session_tickets on \| off;` | http, server | `off` | Issue and accept session tickets. |
+| `ssl_session_ticket_key <file>;` | http, server | — | Key file (48 or 80 random bytes, the classic formats). The first file encrypts, every file decrypts. Without it keys are automatic. Has no effect without `ssl_session_tickets on` (a warning says so). |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Lifetime announced with each ticket (at most the 12-hour rotation of automatic keys). |
+
+Automatic keys are created on the first ticket and kept in one file shared by every process of the host,
+`/run/hitechcloud-edge/ticket-keys` (mode 0600; the `HITECHCLOUD_EDGE_TICKET_KEYS` environment variable sets
+another path). A new key is created every 12 hours under an exclusive lock and the previous one is kept for
+decryption, so tickets survive a zero-downtime upgrade and work across processes. When the directory cannot be
+written the keys stay in the memory of each process and a warning is logged. Tickets are sealed with AES-256-GCM;
+ticket keys are as sensitive as certificate keys — keep key files readable by the server only. Tickets apply to
+TCP listeners; HTTP/3 keeps per-process resumption.
+
+### OCSP stapling
+
+With `ssl_stapling on` the edge asks the OCSP responder of each certificate in the background and sends ("staples")
+the current answer in the handshake, so clients do not have to ask the CA themselves.
+
+```
+server {
+    listen 443 ssl;
+    ssl_certificate     ssl/example.com.crt;         # chain: leaf + intermediate
+    ssl_certificate_key ssl/example.com.key;
+    ssl_stapling on;
+    ssl_stapling_verify on;
+    # ssl_trusted_certificate ssl/issuer.pem;        # issuer when the chain does not contain it
+}
+```
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `ssl_stapling on \| off;` | http, server | `off` | Staple OCSP responses for the certificates of the server (also `acme on` certificates). |
+| `ssl_stapling_verify on \| off;` | http, server | `off` | Check the response signature: by the issuer or by a delegated OCSP responder certificate signed by it. |
+| `ssl_trusted_certificate <file>;` | http, server | — | PEM certificates used to find the issuer when it is not in the served chain. |
+| `ssl_stapling_responder <url>;` | http, server | from the certificate | Responder URL (`http://` or `https://`) instead of the one in the certificate (Authority Information Access). |
+| `ssl_stapling_file <file>;` | http, server | — | Staple the DER response in this file instead of asking a responder (re-read when it changes). |
+
+- A response is only stapled when it is successful, about this certificate, `good` and current (`thisUpdate` not in
+  the future, `nextUpdate` not passed). It is refreshed half-way to `nextUpdate`; a failed refresh is retried
+  every 5 minutes while the previous answer stays stapled until it expires.
+- A certificate used by several servers has one OCSP source: the `ssl_stapling_file` of one of them if any,
+  otherwise its responder.
+- Certificates without an OCSP responder are skipped quietly (Let's Encrypt and other CAs stopped OCSP in 2025).
+  Certificates with the "must-staple" extension (RFC 7633) and no responder get a warning.
+- Metric: `hitechcloud_edge_ocsp_response_expiry_timestamp_seconds{certificate}` (`nextUpdate` of the stapled
+  response, 0 without one).
 
 ## HTTP/2
 

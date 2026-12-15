@@ -47,6 +47,50 @@ Mọi tham số `key=value` của `acme_ca` và `acme_dns` có thể đọc giá
 nằm trong cấu hình: `token=env:CPANEL_TOKEN`, `api_token=file:/etc/hitechcloud-edge/secrets/cf.token` (đường dẫn
 tương đối tính từ thư mục cấu hình).
 
+## Chứng chỉ theo yêu cầu (on-demand)
+
+Từ 1.6.0 một server có thể xin chứng chỉ cho những tên không biết trước — ví dụ tên miền của khách hàng trỏ về edge.
+Handshake TLS đầu tiên cho một tên mới sẽ khởi động đơn cấp và chờ nó; các handshake sau nhận chứng chỉ ngay.
+
+```
+http {
+    acme_email ops@example.com;
+
+    server {
+        listen 80 default_server;                    # xác thực HTTP-01
+        return 301 https://$host$request_uri;
+    }
+    server {
+        listen 443 ssl default_server;
+        server_name _;
+        acme_on_demand on;
+        acme_on_demand_ask http://127.0.0.1:9000/allowed?domain=;   # ứng dụng của bạn quyết định
+        acme_on_demand_allow *.customers.example.net .example.org;   # và/hoặc danh sách cố định
+        acme_on_demand_rate 10/m burst=20 max=500;
+        location / { proxy_pass http://app; }
+    }
+}
+```
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `acme_on_demand on \| off;` | server | `off` | Xin chứng chỉ khi client hỏi một tên (SNI) chưa có chứng chỉ. Không dùng chung với `acme` hoặc `ssl_certificate` trong cùng server. Bắt buộc có `acme_on_demand_allow` hoặc `acme_on_demand_ask`. |
+| `acme_on_demand_allow <mẫu>…;` | http, server | — | Tên được cấp chứng chỉ: `a.example.com` (chính xác), `*.example.com` (mọi tên bên dưới), `.example.com` (chính tên đó và mọi tên bên dưới), `~regex` (không phân biệt hoa thường). |
+| `acme_on_demand_ask <url>;` | http, server | — | Gọi `GET` trước mỗi tên mới; HTTP 200 là cho phép, mọi kết quả khác (hoặc không trả lời trong 5 s) là từ chối. Tên được nối vào cuối khi URL kết thúc bằng `=`, nếu không thì thêm `?domain=<tên>`. |
+| `acme_on_demand_rate <N/s\|N/m\|N/h> [burst=<n>] [max=<n>];` | http, server | `10/m burst=10 max=1000` | Số đơn cấp mỗi process (token bucket) và số chứng chỉ on-demand tối đa. |
+| `acme_on_demand_timeout <time>;` | http, server | `30s` | Thời gian một handshake chờ đơn cấp; quá thời gian thì nhận chứng chỉ tạm (đơn cấp vẫn tiếp tục). |
+
+- Tên mới được kiểm tra theo thứ tự: tên DNS hợp lệ (không wildcard, không địa chỉ IP) → allow-list → endpoint hỏi
+  phép → giới hạn tốc độ và trần. Tên ngoài allow-list không bao giờ tới endpoint hỏi phép. Lần từ chối được nhớ một
+  phút, đơn cấp lỗi được nhớ năm phút, nên client thử lại liên tục không chạm tới CA nữa.
+- Các handshake đồng thời cho cùng một tên dùng chung một đơn cấp; các process dùng chung `acme_storage` cũng vậy
+  (file khoá theo tên trong `on-demand/`), và chứng chỉ do process khác lưu được dùng ngay.
+- Chứng chỉ dùng `http-01` hoặc `tls-alpn-01` (`acme_challenge`; on-demand không có `dns-01`) và được lưu trong
+  `certificates/<tên>/` như các chứng chỉ khác; process giữ khoá thư mục lưu trữ sẽ gia hạn chúng.
+- Không có tên server (SNI) thì phục vụ chứng chỉ tạm. HTTP/3 phục vụ các chứng chỉ đã có nhưng không khởi động đơn cấp.
+- Đừng bật chứng chỉ on-demand khi không có allow-list hoặc endpoint hỏi phép chỉ chấp nhận tên miền của bạn: mỗi tên
+  được chấp nhận tốn một đơn cấp ở CA và tính vào giới hạn của CA.
+
 ## Challenge
 
 | Challenge | Cần | Ghi chú |
@@ -129,6 +173,7 @@ Dùng để chép chứng chỉ sang dịch vụ khác hoặc gửi cảnh báo.
 | `hitechcloud_edge_acme_certificate_expiry_timestamp_seconds{certificate}` | thời điểm hết hạn (Unix) của chứng chỉ đang phục vụ; 0 khi còn chứng chỉ tạm |
 | `hitechcloud_edge_acme_orders_total{certificate,result="success\|failure"}` | số đơn của process này |
 | `hitechcloud_edge_acme_issuer` | 1 khi process này giữ khoá thư mục lưu trữ |
+| `hitechcloud_edge_acme_on_demand_total{result="issued\|denied\|rate_limited\|failed"}` | quyết định on-demand của process này (chỉ khi có `acme_on_demand on`) |
 
 Cảnh báo khi `hitechcloud_edge_acme_certificate_expiry_timestamp_seconds - time() < 14 * 86400`.
 

@@ -594,13 +594,78 @@ server {
 - Các nhóm trao đổi khoá, theo thứ tự ưu tiên: **X25519MLKEM768** (hậu lượng tử lai), X25519, P-256, P-384.
 - Bộ mã chỉ gồm AEAD: TLS 1.3 AES-GCM và ChaCha20-Poly1305; TLS 1.2 ECDHE với AES-GCM hoặc ChaCha20-Poly1305.
   `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers` được chấp nhận và bỏ qua.
-- `ssl_protocols` thu hẹp các phiên bản (`TLSv1.2`, `TLSv1.3`; mặc định cả hai). Không cấp session ticket.
+- `ssl_protocols` thu hẹp các phiên bản (`TLSv1.2`, `TLSv1.3`; mặc định cả hai). Chỉ cấp session ticket khi có
+  `ssl_session_tickets on` (xem [Session ticket](#session-ticket)).
 - Chứng chỉ được chọn theo server sau ClientHello (SNI), với cùng quy tắc tên như `server_name`; mỗi server được phép
   có nhiều cặp `ssl_certificate`/`ssl_certificate_key` (ví dụ ECDSA + RSA). File PEM phải chứa đầy đủ chuỗi chứng
   chỉ.
 - **TLS hai chiều (mTLS)**: `ssl_verify_client on | optional` cùng `ssl_client_certificate <CA file>`; kết quả nằm
   trong `$ssl_client_verify` và `$ssl_client_s_dn`. Chỉ các host yêu cầu chứng chỉ client mới gửi yêu cầu này.
 - ALPN chỉ cung cấp `h2` khi server có `http2 on;` hoặc `listen … http2`.
+- Chứng chỉ cũng có thể được cấp tự động, kể cả cấp theo yêu cầu cho tên chưa biết trước: xem [ACME](acme.md).
+
+### Session ticket
+
+Session ticket không trạng thái (RFC 5077, RFC 8446 §4.6.1) giúp client quay lại bỏ qua handshake đầy đủ, kể cả khi
+rơi vào worker hoặc process khác. Tính năng **tắt theo mặc định** (khác server cổ điển, nơi mặc định bật): khi tắt,
+việc nối lại phiên dùng bộ nhớ đệm phiên trong bộ nhớ của từng process.
+
+```
+server {
+    listen 443 ssl;
+    ssl_session_tickets on;
+    ssl_session_timeout 1h;                          # thời hạn gợi ý của ticket (mặc định 5m)
+    # ssl_session_ticket_key keys/current.key;       # tuỳ chọn: file khoá 48 hoặc 80 byte
+    # ssl_session_ticket_key keys/previous.key;      # các file sau chỉ dùng để giải mã (xoay khoá thủ công)
+}
+```
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `ssl_session_tickets on \| off;` | http, server | `off` | Cấp và nhận session ticket. |
+| `ssl_session_ticket_key <file>;` | http, server | — | File khoá (48 hoặc 80 byte ngẫu nhiên, định dạng cổ điển). File đầu tiên dùng để mã hoá, mọi file đều dùng để giải mã. Không có thì khoá được tạo tự động. Không có tác dụng nếu thiếu `ssl_session_tickets on` (có cảnh báo). |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Thời hạn gửi kèm mỗi ticket (tối đa bằng chu kỳ xoay 12 giờ của khoá tự động). |
+
+Khoá tự động được tạo khi cấp ticket đầu tiên và lưu trong một file dùng chung cho mọi process trên máy,
+`/run/hitechcloud-edge/ticket-keys` (quyền 0600; biến môi trường `HITECHCLOUD_EDGE_TICKET_KEYS` đặt đường dẫn
+khác). Cứ 12 giờ một khoá mới được tạo dưới khoá độc quyền (flock) và khoá trước được giữ lại để giải mã, nên
+ticket vẫn dùng được sau khi nâng cấp không gián đoạn và giữa các process. Nếu không ghi được thư mục, khoá nằm trong
+bộ nhớ từng process và có cảnh báo trong log. Ticket được niêm phong bằng AES-256-GCM; khoá ticket nhạy cảm như khoá
+chứng chỉ — chỉ cho server đọc file khoá. Ticket áp dụng cho listener TCP; HTTP/3 vẫn nối lại phiên theo process.
+
+### OCSP stapling
+
+Với `ssl_stapling on`, edge hỏi OCSP responder của từng chứng chỉ ở nền và gửi kèm ("staple") câu trả lời hiện
+hành trong handshake, để client không phải tự hỏi CA.
+
+```
+server {
+    listen 443 ssl;
+    ssl_certificate     ssl/example.com.crt;         # chuỗi: leaf + intermediate
+    ssl_certificate_key ssl/example.com.key;
+    ssl_stapling on;
+    ssl_stapling_verify on;
+    # ssl_trusted_certificate ssl/issuer.pem;        # issuer khi chuỗi không chứa nó
+}
+```
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `ssl_stapling on \| off;` | http, server | `off` | Staple phản hồi OCSP cho các chứng chỉ của server (cả chứng chỉ `acme on`). |
+| `ssl_stapling_verify on \| off;` | http, server | `off` | Kiểm tra chữ ký phản hồi: do issuer ký, hoặc do chứng chỉ OCSP responder được uỷ quyền (do issuer ký). |
+| `ssl_trusted_certificate <file>;` | http, server | — | Các chứng chỉ PEM dùng để tìm issuer khi chuỗi phục vụ không chứa nó. |
+| `ssl_stapling_responder <url>;` | http, server | lấy từ chứng chỉ | URL responder (`http://` hoặc `https://`) thay cho URL trong chứng chỉ (Authority Information Access). |
+| `ssl_stapling_file <file>;` | http, server | — | Staple phản hồi DER trong file này thay vì hỏi responder (đọc lại khi file thay đổi). |
+
+- Chỉ staple phản hồi thành công, đúng chứng chỉ này, trạng thái `good` và còn hiệu lực (`thisUpdate` không ở tương
+  lai, chưa qua `nextUpdate`). Phản hồi được làm mới ở nửa đường tới `nextUpdate`; làm mới lỗi thì thử lại mỗi 5 phút
+  và phản hồi cũ vẫn được staple tới khi hết hạn.
+- Một chứng chỉ dùng ở nhiều server chỉ có một nguồn OCSP: `ssl_stapling_file` của một server nếu có, nếu không
+  thì responder của chứng chỉ.
+- Chứng chỉ không có OCSP responder được bỏ qua im lặng (Let's Encrypt và nhiều CA đã ngừng OCSP năm 2025). Chứng chỉ
+  có phần mở rộng "must-staple" (RFC 7633) mà không có responder sẽ có cảnh báo.
+- Metric: `hitechcloud_edge_ocsp_response_expiry_timestamp_seconds{certificate}` (`nextUpdate` của phản hồi đang
+  staple, 0 nếu không có).
 
 ## HTTP/2
 
