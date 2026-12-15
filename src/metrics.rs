@@ -241,6 +241,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_cache_requests_total{{zone=\"{}\",result=\"miss\"}} {}", z.name, l(&z.misses));
         let _ = writeln!(o, "hitechcloud_edge_cache_stores_total{{zone=\"{}\"}} {}", z.name, l(&z.stores));
         let _ = writeln!(o, "hitechcloud_edge_cache_bytes{{zone=\"{}\"}} {}", z.name, l(&z.bytes));
+        let _ = writeln!(o, "hitechcloud_edge_cache_purged_total{{zone=\"{}\"}} {}", z.name, l(&z.purged));
     }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_limit_req_total counter");
     let mut lz: Vec<_> = rt.limits.req.values().collect();
@@ -288,6 +289,23 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_compressed_responses_total{{coding=\"{}\"}} {}", c.token(), l(&crate::compress::COMPRESSED[c as usize]));
     }
     crate::h3::prometheus(&mut o);
+    if let Some(st) = &rt.stream {
+        crate::stream::metrics(st, &mut o);
+        let mut groups: Vec<_> = st.upstreams.named.values().collect();
+        groups.sort_by(|a, b| a.name.cmp(&b.name));
+        for u in groups {
+            for p in u.peers().iter() {
+                let lbl = format!("upstream=\"{}\",peer=\"{}\"", u.name, p.label());
+                let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_sessions_total{{{lbl}}} {}", l(&p.requests));
+                let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_errors_total{{{lbl}}} {}", l(&p.errors));
+                let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_active{{{lbl}}} {}", l(&p.active));
+                let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_up{{{lbl}}} {}", p.usable() as u8);
+            }
+        }
+    }
+    crate::events::metrics(&mut o);
+    #[cfg(feature = "wasm")]
+    crate::mods::wasm::metrics(&mut o);
     let (cpu, rss, fds) = proc_self();
     let _ = writeln!(o, "# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total {cpu}");
     let _ = writeln!(o, "# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {rss}");

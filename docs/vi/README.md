@@ -26,6 +26,10 @@ mô tả phiên bản **1.4.0**.
 | nén response (gzip, brotli, zstd), phục vụ file nén sẵn, liệt kê thư mục | [Nén và liệt kê thư mục](compression.md) |
 | bảo vệ location bằng sub-request, dịch vụ xác thực ngoài hoặc JWT | [Xác thực](auth.md) |
 | truy vết request bằng OpenTelemetry (W3C Trace Context, xuất OTLP) | [OpenTelemetry](opentelemetry.md) |
+| proxy dịch vụ TCP/UDP (cơ sở dữ liệu, DNS, TLS passthrough theo tên máy chủ, PROXY protocol) | [Proxy TCP và UDP](stream.md) |
+| drain peer, xoá cache, kiểm tra hoặc reload qua API cục bộ; viết cấu hình bằng JSON | [Admin API và cấu hình JSON](admin-api.md) |
+| chạy chương trình hoặc gọi webhook khi chứng chỉ được gia hạn, peer hỏng, reload lỗi | [Event bus](events.md) |
+| chạy bộ lọc proxy-wasm (WebAssembly) | [Bộ lọc WebAssembly](wasm.md) |
 | tự build binary hoặc các gói | [Build từ mã nguồn](building.md) |
 | hiểu các bước kiểm tra CI và cách một bản phát hành được công bố | [CI/CD và phát hành](ci-release.md) |
 | sửa một thông báo lỗi hoặc một hành vi không mong đợi | [Xử lý sự cố / FAQ](troubleshooting.md) |

@@ -1,0 +1,23 @@
+[package]
+name = "edge-wasm-add-header"
+version = "0.1.0"
+edition = "2021"
+description = "Example proxy-wasm filter for hitechcloud-edge: adds a request header, a response header, blocks on a header"
+license = "Apache-2.0"
+publish = false
+
+# Not a member of the edge workspace: it is built for wasm32-wasip1 on its own.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+proxy-wasm = "0.2.7"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

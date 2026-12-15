@@ -149,6 +149,8 @@ impl Supervisor {
     fn serve(&self, upgrade: bool) -> std::io::Result<Child> {
         let mut c = Command::new(&self.exe);
         c.arg("serve").args(&self.opts.serve_args);
+        // the admin API's POST /reload signals this supervisor (SIGHUP) instead of upgrading by itself
+        c.env("HITECHCLOUD_EDGE_SUPERVISOR", std::process::id().to_string());
         if upgrade {
             c.arg("-u");
         }

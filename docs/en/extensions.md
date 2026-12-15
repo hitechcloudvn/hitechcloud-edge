@@ -91,6 +91,12 @@ listed by `list-modules` as `http.middleware.headers`; so are `forward_auth` (`h
 (`Exchange::set_var`, used by `auth_jwt_claim_set`); the default implementation does nothing, so modules built
 against 0.1.0 keep working.
 
+`edge-api` 0.1.2 (1.5.0) adds, all with default implementations: `Instance::on_event` (the [event bus](events.md)),
+`Exchange::slot` (per-request state a module keeps from `on_access` to `on_response_headers`),
+`ResponseHeaders::all`, and the contexts `STREAM`, `STREAM_SERVER`, `STREAM_UPSTREAM` for directives in
+[`stream`](stream.md) blocks. The proxy-wasm host (`http.middleware.wasm`, feature `wasm`, see
+[WebAssembly filters](wasm.md)) is a module written with this API.
+
 **Failures are contained.** A panic in a hook is caught: the request gets 500 (`on_access`) or keeps the headers
 set so far (`on_response_headers`), the error log names the module, and `hitechcloud_edge_module_panics_total`
 counts it. The process and the other requests are not affected. Hooks must not block; blocking work belongs in
@@ -182,4 +188,4 @@ Inside this repository, `cargo build --features example-module` compiles the exa
   implementations).
 - Module directives inside `if` blocks are not supported (the check reports them as being at the wrong level).
 - A body returned by `on_access` is sent as text (invalid UTF-8 is replaced).
-- The configuration is the classic syntax; a JSON form and the admin API come with a later milestone.
+- Stream (TCP/UDP) sessions have no module hooks yet; modules can declare `stream` directives and receive events.

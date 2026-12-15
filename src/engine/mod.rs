@@ -56,6 +56,12 @@ pub struct Runtime {
     pub acme: Option<std::sync::Arc<crate::acme::Acme>>,
     /// OpenTelemetry span exporter (`otel_exporter`; not started by `-t`).
     pub otel: Option<std::sync::Arc<crate::otel::Exporter>>,
+    /// `stream { }` (TCP/UDP proxy).
+    pub stream: Option<std::sync::Arc<crate::stream::Stream>>,
+    /// `event_sink` lines.
+    pub sinks: Vec<crate::events::Sink>,
+    /// `admin_api` (None = off).
+    pub admin: Option<crate::admin::Conf>,
 }
 
 impl Runtime {
@@ -95,6 +101,22 @@ impl Runtime {
         let acme = crate::acme::Acme::build(&http, &|name, params| reg.dns_provider(name, params))?.map(std::sync::Arc::new);
         let ext = crate::ext::Extensions::build(reg, &http, &crate::util::conf_dir(), check_only)?;
         let otel = crate::otel::ExporterConf::parse(&http.directives)?.filter(|_| !check_only).map(crate::otel::Exporter::start);
-        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext, acme, otel })
+        let stream = crate::stream::Stream::build(&http.main, &hostname)?.map(std::sync::Arc::new);
+        let sinks = crate::events::sinks(&http.main)?;
+        let admin = crate::admin::Conf::build(&http.main)?;
+        #[cfg(not(feature = "wasm"))]
+        if let Some(d) = find_wasm(&http) {
+            return Err(format!("\"{}\" needs a binary built with the \"wasm\" feature in {}", d.name, d.at()));
+        }
+        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext, acme, otel, stream, sinks, admin })
     }
+}
+
+/// First `wasm_plugin` / `wasm_filter` of the http block (refused without the `wasm` feature).
+#[cfg(not(feature = "wasm"))]
+fn find_wasm(http: &Http) -> Option<crate::conf::parse::Directive> {
+    fn walk(ds: &[crate::conf::parse::Directive]) -> Option<crate::conf::parse::Directive> {
+        ds.iter().find_map(|d| if d.name == "wasm_plugin" || d.name == "wasm_filter" { Some(d.clone()) } else { walk(d.children()) })
+    }
+    walk(&http.directives).or_else(|| http.servers.iter().find_map(|s| walk(s.decl.children())))
 }

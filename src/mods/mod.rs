@@ -2,3 +2,5 @@
 pub mod forward_auth;
 pub mod headers;
 pub mod jwt;
+#[cfg(feature = "wasm")]
+pub mod wasm;

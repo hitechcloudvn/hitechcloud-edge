@@ -1,14 +1,17 @@
 //! hitechcloud-edge — HiTechCloud edge proxy on Pingora, running the classic-syntax configuration.
 
 mod acme;
+mod admin;
 mod auth;
 mod autoindex;
 mod cache;
 mod cdn;
+mod check;
 mod compress;
 mod conf;
 mod content;
 mod engine;
+mod events;
 mod ext;
 mod fastcgi;
 mod firewall;
@@ -23,6 +26,7 @@ mod otel;
 mod proxy;
 mod proxyproto;
 mod server;
+mod stream;
 mod subfilter;
 mod supervise;
 mod tls;
@@ -46,7 +50,7 @@ fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// `hitechcloud-edge serve [-c conf] [--port-offset N] [--plain-tls] [--threads N]`
-fn serve(args: &[String], rt: engine::Runtime) -> ! {
+fn serve(args: &[String], rt: engine::Runtime, tree: Vec<conf::parse::Directive>, conf_path: &std::path::Path) -> ! {
     use pingora::listeners::TcpSocketOptions;
     use pingora::server::configuration::ServerConf;
     use pingora::server::Server;
@@ -166,6 +170,60 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
             .unwrap_or(std::time::Duration::from_secs(60));
         server.add_service(h3::H3Service::new(quic, server.watch_execution_phase(), idle, header_timeout));
     }
+    let mut n_stream = 0;
+    if let Some(st) = rt.stream.clone() {
+        for srv in &st.servers {
+            for l in &srv.listens {
+                let mut addr = l.addr;
+                addr.set_port(addr.port().checked_add(offset).expect("port overflow"));
+                if l.udp {
+                    let svc = stream::udp::Service { stream: st.clone(), server: srv.clone(), listen: l.clone(), addr };
+                    server.add_service(pingora::services::background::background_service(&format!("stream {addr}/udp"), svc));
+                    n_stream += 1;
+                    continue;
+                }
+                let app = stream::tcp::App { stream: st.clone(), server: srv.clone() };
+                let mut svc = pingora::services::listening::Service::new(format!("stream {addr}"), app);
+                if l.proxy_protocol {
+                    svc.endpoints().set_pre_tls_callback(Arc::new(proxyproto::ProxyProtocol));
+                }
+                let mut so = TcpSocketOptions::default();
+                if addr.is_ipv6() {
+                    so.ipv6_only = Some(true);
+                }
+                if l.reuseport {
+                    so.so_reuseport = Some(true);
+                }
+                match (&srv.tls, l.ssl && !plain_tls) {
+                    (Some(cfg), true) => {
+                        let c = cfg.clone();
+                        let selector: pingora::listeners::tls::ConfigSelector = Arc::new(move |_| Some(c.clone()));
+                        let acc = pingora::listeners::tls::Acceptor::from_selector(cfg.clone(), selector);
+                        svc.add_tls_with_settings(&addr.to_string(), Some(so), pingora::listeners::tls::TlsSettings::from_acceptor(acc));
+                    }
+                    _ => svc.add_tcp_with_settings(&addr.to_string(), so),
+                }
+                server.add_service(svc);
+                n_stream += 1;
+            }
+        }
+    }
+    if let Some(a) = &rt.admin {
+        let api = admin::Api { rt: rt.clone(), conf: a.clone(), conf_path: conf_path.to_path_buf(), args: args.to_vec(), tree: Arc::new(tree) };
+        let mut svc = pingora::services::listening::Service::new("hitechcloud-edge admin API".into(), api);
+        match &a.listen {
+            admin::Listen::Unix(p) => {
+                // a stale socket file of a crashed process would make bind fail; the hand-over passes the live one
+                if !upgrade {
+                    let _ = std::fs::remove_file(p);
+                }
+                use std::os::unix::fs::PermissionsExt;
+                svc.add_uds(p, Some(std::fs::Permissions::from_mode(0o600)));
+            }
+            admin::Listen::Tcp(addr) => svc.add_tcp(&addr.to_string()),
+        }
+        server.add_service(svc);
+    }
     if let Some(m) = opt(args, "--metrics") {
         let mut svc = pingora::services::listening::Service::new("hitechcloud-edge admin".into(), metrics::Admin(rt.clone()));
         svc.add_tcp(m);
@@ -174,9 +232,9 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
     // Threads must be started after daemonize (fork keeps only the calling thread): a background service does that.
     server.add_service(pingora::services::background::background_service(
         "hitechcloud-edge startup",
-        Startup { rt: rt.clone(), xdp: opt(args, "--xdp").map(str::to_string), phase: std::sync::Mutex::new(Some(server.watch_execution_phase())) },
+        Startup { rt: rt.clone(), xdp: opt(args, "--xdp").map(str::to_string), phase: std::sync::Mutex::new(Some(server.watch_execution_phase())), upgrade },
     ));
-    eprintln!("hitechcloud-edge: {n} listeners + {n_quic} quic, offset {offset}, threads {threads}");
+    eprintln!("hitechcloud-edge: {n} listeners + {n_quic} quic + {n_stream} stream, offset {offset}, threads {threads}");
     server.run_forever()
 }
 
@@ -186,6 +244,8 @@ usage: hitechcloud-edge -t [-c FILE]                    check the configuration 
        hitechcloud-edge run [-c FILE] [OPTIONS]          run the server under a supervisor that reloads it without
                                                          downtime when the configuration changes (containers)
        hitechcloud-edge list-modules                     list the modules compiled into this binary
+       hitechcloud-edge adapt --from conf|json --to json|conf [-c FILE | -i FILE] [-o FILE]
+                                                         convert a configuration (includes expanded)
        hitechcloud-edge -v | --version
 
 serve options: -d (daemon), -u (take over the sockets of the running process), --threads N, --metrics ADDR,
@@ -194,7 +254,7 @@ serve options: -d (daemon), -u (take over the sockets of the running process), -
 check and serve options: --unknown-directives warn|error|ignore (default warn, or the main-level
   `unknown_directives` directive), --stats (with -t: directive counts and directives without effect)
 run options: --watch-interval S (default 2), --watch PATH (more files or directories to watch; repeatable)
-default FILE: /etc/hitechcloud-edge/hitechcloud-edge.conf
+default FILE: /etc/hitechcloud-edge/hitechcloud-edge.conf (a FILE ending in .json is read as the JSON form)
 ";
 
 fn main() {
@@ -212,6 +272,7 @@ fn main() {
             print!("{}", ext::list_modules());
             return;
         }
+        Some("adapt") => std::process::exit(adapt(&args)),
         _ => {}
     }
     init_logger(&args);
@@ -222,7 +283,7 @@ fn main() {
         args.windows(2).find(|w| w[0] == "-c").map(|w| PathBuf::from(&w[1])).unwrap_or_else(|| "/etc/hitechcloud-edge/hitechcloud-edge.conf".into());
     let prefix = conf_path.parent().map(PathBuf::from).unwrap_or_else(|| "/etc/hitechcloud-edge".into());
     util::set_conf_dir(&prefix.to_string_lossy());
-    match conf::parse::parse_file(&conf_path, &prefix) {
+    match conf::json::load_any(&conf_path, &prefix) {
         Ok(tree) => {
             let registry = match check_directives(&args, &tree) {
                 Ok(r) => r,
@@ -231,6 +292,8 @@ fn main() {
                     std::process::exit(1);
                 }
             };
+            let serving = args.get(1).map(String::as_str) == Some("serve");
+            let kept = if serving { tree.clone() } else { Vec::new() };
             let http = match conf::model::Http::build(&tree) {
                 Ok(h) => h,
                 Err(e) => {
@@ -243,11 +306,10 @@ fn main() {
                 std::process::exit(1);
             }
             let sockets = if args.iter().any(|a| a == "--sockets") { Some(http.sockets()) } else { None };
-            let serving = args.get(1).map(String::as_str) == Some("serve");
             match engine::Runtime::build_with(http, registry, !serving) {
                 Ok(rt) => {
-                    if args.get(1).map(String::as_str) == Some("serve") {
-                        serve(&args, rt);
+                    if serving {
+                        serve(&args, rt, kept, &conf_path);
                     }
                     if args.iter().any(|a| a == "--stats") {
                         eprintln!("maps={} geos={} geoip={}", rt.tables.maps.len(), rt.tables.geos.len(), rt.geoip.is_some());
@@ -373,6 +435,8 @@ struct Startup {
     rt: std::sync::Arc<engine::Runtime>,
     xdp: Option<String>,
     phase: std::sync::Mutex<Option<tokio::sync::broadcast::Receiver<pingora::server::ExecutionPhase>>>,
+    /// Started with -u (reload / upgrade): `config.reloaded` is emitted once running.
+    upgrade: bool,
 }
 
 #[async_trait::async_trait]
@@ -401,12 +465,68 @@ impl pingora::services::background::BackgroundService for Startup {
         if let Some(a) = &self.rt.acme {
             tokio::spawn(acme::run(a.clone(), shutdown.clone()));
         }
+        tokio::spawn(events::run(self.rt.sinks.clone(), self.rt.clone(), shutdown.clone()));
+        if self.upgrade {
+            events::emit(
+                events::Kind::ConfigReloaded,
+                serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "servers": self.rt.http.servers.len(), "upstreams": self.rt.upstreams.named.len()}),
+            );
+        }
         let ups = self.rt.upstreams.clone();
+        let stream_ups = self.rt.stream.as_ref().map(|s| s.upstreams.clone()).unwrap_or_default();
         tokio::select! {
             _ = ups.clone().health_loop() => {}
             _ = ups.resolve_loop() => {}
+            _ = stream::health_loop(stream_ups.clone()) => {}
+            _ = stream_ups.resolve_loop() => {}
             _ = shutdown.changed() => {}
         }
         metrics::READY.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// `hitechcloud-edge adapt --from conf|json --to json|conf [-c FILE | -i FILE] [-o FILE]`: converts a configuration
+/// (classic syntax ⇄ JSON). Includes are expanded. Returns the exit status.
+fn adapt(args: &[String]) -> i32 {
+    let from = opt(args, "--from").unwrap_or("conf");
+    let to = opt(args, "--to").unwrap_or("json");
+    let input = opt(args, "-i").or_else(|| opt(args, "-c")).unwrap_or("/etc/hitechcloud-edge/hitechcloud-edge.conf");
+    let path = PathBuf::from(input);
+    let prefix = path.parent().map(PathBuf::from).unwrap_or_else(|| ".".into());
+    util::set_conf_dir(&prefix.to_string_lossy());
+    let tree = match from {
+        "conf" => conf::parse::parse_file(&path, &prefix),
+        "json" => std::fs::read_to_string(&path)
+            .map_err(|e| conf::parse::ParseError { file: input.to_string(), line: 0, msg: format!("cannot read: {e}") })
+            .and_then(|src| conf::json::parse_json_str(&src, input, &prefix)),
+        f => {
+            eprintln!("hitechcloud-edge: [emerg] unknown --from \"{f}\" (conf or json)");
+            return 1;
+        }
+    };
+    let tree = match tree {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("hitechcloud-edge: [emerg] {e}");
+            return 1;
+        }
+    };
+    let out = match to {
+        "json" => serde_json::to_string_pretty(&conf::json::to_json(&tree)).unwrap_or_default() + "\n",
+        "conf" => conf::json::to_conf(&tree),
+        t => {
+            eprintln!("hitechcloud-edge: [emerg] unknown --to \"{t}\" (json or conf)");
+            return 1;
+        }
+    };
+    match opt(args, "-o") {
+        Some(o) => {
+            if let Err(e) = std::fs::write(o, out) {
+                eprintln!("hitechcloud-edge: [emerg] cannot write {o}: {e}");
+                return 1;
+            }
+        }
+        None => print!("{out}"),
+    }
+    0
 }

@@ -120,6 +120,8 @@ pub struct Ctx {
     pub static_key: Option<String>,
     /// OpenTelemetry trace of this request (`otel_trace`).
     pub otel: Option<Box<crate::otel::Trace>>,
+    /// Per-request storage of modules (edge-api `Exchange::slot`), keyed by module id.
+    pub module_slots: Vec<(&'static str, Option<Box<dyn std::any::Any + Send + Sync>>)>,
     orig_uri: String,
     orig_args: String,
 }
@@ -164,6 +166,7 @@ impl Ctx {
             prebody: None,
             static_key: None,
             otel: None,
+            module_slots: Vec::new(),
             orig_uri: String::new(),
             orig_args: String::new(),
         };

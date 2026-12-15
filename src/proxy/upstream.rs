@@ -27,7 +27,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -71,6 +71,8 @@ impl Method {
 #[derive(Debug)]
 pub struct Peer {
     pub addr: SocketAddr,
+    /// Name of the upstream group (events).
+    pub group: Arc<str>,
     pub weight: i64,
     pub max_fails: u32,
     pub fail_timeout: Duration,
@@ -79,6 +81,11 @@ pub struct Peer {
     pub slow_start: Duration,
     pub backup: bool,
     pub down: bool,
+    /// Run-time state set through the admin API (`PATCH /upstreams/{name}/peers`): one of the `ADMIN_*` values.
+    /// Lost when the configuration is reloaded or the peer is re-resolved.
+    pub admin_state: AtomicU8,
+    /// Run-time weight set through the admin API (0 = the configured `weight`).
+    pub weight_override: AtomicI64,
     /// Sticky route id (hash of the address; stable across reloads and processes).
     pub route: String,
     current_weight: AtomicI64,
@@ -105,20 +112,65 @@ pub struct Peer {
     pub ewma_last_us: AtomicU64,
 }
 
+/// [`Peer::admin_state`]: as configured.
+pub const ADMIN_NONE: u8 = 0;
+/// No new requests except the ones bound to the peer by a sticky route; in-flight requests finish.
+pub const ADMIN_DRAIN: u8 = 1;
+/// Out of service (like the `down` parameter).
+pub const ADMIN_DOWN: u8 = 2;
+/// In service even if the configuration says `down`.
+pub const ADMIN_UP: u8 = 3;
+
 impl Peer {
+    /// Out of service: the `down` parameter, or the admin API state.
+    pub fn is_down(&self) -> bool {
+        match self.admin_state.load(Ordering::Relaxed) {
+            ADMIN_DOWN => true,
+            ADMIN_UP => false,
+            _ => self.down,
+        }
+    }
+
+    /// Draining through the admin API: only sticky requests are still sent to it.
+    pub fn draining(&self) -> bool {
+        self.admin_state.load(Ordering::Relaxed) == ADMIN_DRAIN
+    }
+
+    /// Configured weight, or the one set through the admin API.
+    pub fn weight_now(&self) -> i64 {
+        match self.weight_override.load(Ordering::Relaxed) {
+            0 => self.weight,
+            w => w,
+        }
+    }
+
+    /// Name of the state for the admin API and the events (`up`, `down`, `drain`, `unhealthy`).
+    pub fn state_name(&self) -> &'static str {
+        if self.is_down() {
+            "down"
+        } else if self.draining() {
+            "drain"
+        } else if !self.available() {
+            "unhealthy"
+        } else {
+            "up"
+        }
+    }
+
     /// `ip:port` or `unix:/path`.
     pub fn label(&self) -> String {
         label(&self.addr)
     }
 
-    /// Selectable: not `down`, passing health checks, not within a passive fail_timeout, below max_conns.
+    /// Selectable: not `down` or draining, passing health checks, not within a passive fail_timeout, below
+    /// max_conns.
     pub fn usable(&self) -> bool {
-        self.available() && self.has_capacity()
+        !self.draining() && self.available() && self.has_capacity()
     }
 
     /// Health state only (down / health checks / passive failures), without max_conns.
     pub fn available(&self) -> bool {
-        if self.down || !self.healthy.load(Ordering::Relaxed) {
+        if self.is_down() || !self.healthy.load(Ordering::Relaxed) {
             return false;
         }
         let mut du = self.down_until.lock().unwrap_or_else(|e| e.into_inner());
@@ -128,6 +180,8 @@ impl Peer {
             }
             *du = None;
             *self.recovered.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+            drop(du);
+            crate::events::emit(crate::events::Kind::PeerUp, serde_json::json!({"upstream": &*self.group, "peer": self.label(), "reason": "fail_timeout"}));
         }
         true
     }
@@ -138,19 +192,20 @@ impl Peer {
 
     /// Weight in effect: during `slow_start` after the peer came back it grows linearly from 1 to `weight`.
     pub fn effective_weight(&self) -> i64 {
+        let weight = self.weight_now();
         if self.slow_start.is_zero() {
-            return self.weight;
+            return weight;
         }
         match *self.recovered.lock().unwrap_or_else(|e| e.into_inner()) {
             Some(t) => {
                 let e = t.elapsed();
                 if e >= self.slow_start {
-                    self.weight
+                    weight
                 } else {
-                    ((self.weight as u128 * e.as_millis() / self.slow_start.as_millis().max(1)) as i64).max(1)
+                    ((weight as u128 * e.as_millis() / self.slow_start.as_millis().max(1)) as i64).max(1)
                 }
             }
-            None => self.weight,
+            None => weight,
         }
     }
 
@@ -174,6 +229,10 @@ impl Peer {
             *self.down_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(now + self.fail_timeout);
             self.fails.store(0, Ordering::Relaxed);
             log::warn!("upstream peer {} failed {} times: out for {:?}", self.addr, self.max_fails, self.fail_timeout);
+            crate::events::emit(
+                crate::events::Kind::PeerDown,
+                serde_json::json!({"upstream": &*self.group, "peer": self.label(), "reason": "max_fails", "fail_timeout_s": self.fail_timeout.as_secs()}),
+            );
         }
     }
 
@@ -225,9 +284,10 @@ impl Default for PeerParams {
 }
 
 impl PeerParams {
-    fn peer(&self, addr: SocketAddr) -> Arc<Peer> {
+    fn peer(&self, addr: SocketAddr, group: &str) -> Arc<Peer> {
         Arc::new(Peer {
             addr,
+            group: group.into(),
             weight: self.weight,
             max_fails: self.max_fails,
             fail_timeout: self.fail_timeout,
@@ -235,6 +295,8 @@ impl PeerParams {
             slow_start: self.slow_start,
             backup: self.backup,
             down: self.down,
+            admin_state: AtomicU8::new(ADMIN_NONE),
+            weight_override: AtomicI64::new(0),
             route: format!("{:016x}", fnv64(addr.to_string().as_bytes())),
             current_weight: AtomicI64::new(0),
             active: AtomicU64::new(0),
@@ -404,8 +466,12 @@ pub struct Upstream {
     pub method: Method,
     /// `hash` key (a template).
     pub hash_key: Option<Template>,
+    /// `hash` key as written (the stream proxy evaluates it with its own variables).
+    pub hash_key_src: Option<String>,
     pub sticky: Option<Sticky>,
     pub health: Arc<HealthCheck>,
+    /// A `health_check` line is present (stream groups are only checked then).
+    pub health_configured: bool,
     peers: RwLock<Arc<Vec<Arc<Peer>>>>,
     /// Ketama ring (`hash ... consistent`): sorted points.
     ring: RwLock<Arc<Ring>>,
@@ -611,6 +677,7 @@ impl Upstream {
             Ok(())
         };
         let mut hash_key = None;
+        let mut hash_key_src = None;
         let mut sticky = None;
         let mut health = None;
         let (mut keepalive_timeout, mut resolve_interval) = (Duration::from_secs(60), default_interval);
@@ -646,7 +713,7 @@ impl Upstream {
                         dynamic.push(Dynamic { name: with_port(a), params: p, current: Mutex::new(addrs) });
                     } else {
                         for addr in resolve(a).map_err(|e| format!("{e} in {at}"))? {
-                            fixed.push(p.peer(addr));
+                            fixed.push(p.peer(addr, &name));
                         }
                     }
                 }
@@ -660,6 +727,7 @@ impl Upstream {
                         _ => return Err(format!("invalid parameter in \"hash\" in {at}")),
                     };
                     hash_key = Some(Template::new(key));
+                    hash_key_src = Some(key.to_string());
                     set_method(Method::Hash { consistent }, c)?;
                 }
                 "random" => {
@@ -708,7 +776,9 @@ impl Upstream {
             name,
             method: method.unwrap_or(Method::RoundRobin),
             hash_key,
+            hash_key_src,
             sticky,
+            health_configured: health.is_some(),
             health: Arc::new(health.unwrap_or_default()),
             peers: Default::default(),
             ring: Default::default(),
@@ -742,7 +812,7 @@ impl Upstream {
         for d in &self.dynamic {
             for addr in d.current.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                 let reused = previous.iter().find(|p| p.addr == *addr && d.params.same(p)).cloned();
-                v.push(reused.unwrap_or_else(|| d.params.peer(*addr)));
+                v.push(reused.unwrap_or_else(|| d.params.peer(*addr, &self.name)));
             }
         }
         if matches!(self.method, Method::Hash { consistent: true }) {
@@ -805,11 +875,13 @@ impl Upstream {
             name: name.to_string(),
             method: Method::RoundRobin,
             hash_key: None,
+            hash_key_src: None,
             sticky: None,
             health: Arc::new(HealthCheck::default()),
+            health_configured: false,
             peers: Default::default(),
             ring: Default::default(),
-            fixed: addrs.into_iter().map(|a| p.peer(a)).collect(),
+            fixed: addrs.into_iter().map(|a| p.peer(a, name)).collect(),
             dynamic: Vec::new(),
             resolve_interval: Duration::from_secs(5),
             keepalive_timeout: Duration::from_secs(60),
@@ -827,7 +899,8 @@ impl Upstream {
         let peers = self.peers();
         let ok = |p: &Arc<Peer>| p.usable() && !exclude.contains(&p.addr);
         if let (Some(_), Some(route)) = (&self.sticky, k.route) {
-            if let Some(p) = peers.iter().find(|p| p.route == route && ok(p)) {
+            // a draining peer keeps its sticky sessions
+            if let Some(p) = peers.iter().find(|p| p.route == route && p.available() && p.has_capacity() && !exclude.contains(&p.addr)) {
                 return Some(p.clone());
             }
         }
@@ -862,7 +935,7 @@ impl Upstream {
                         (0..ring.len()).map(|i| &ring[(start + i) % ring.len()].1).find(|p| ok(p)).cloned().or_else(|| Some(swrr(&cands)))
                     } else {
                         // weight-expanded modulo; rehash on unusable peers like ip_hash
-                        let expanded: Vec<&Arc<Peer>> = primary.iter().flat_map(|p| std::iter::repeat_n(*p, p.weight as usize)).collect();
+                        let expanded: Vec<&Arc<Peer>> = primary.iter().flat_map(|p| std::iter::repeat_n(*p, p.weight_now() as usize)).collect();
                         rehash(&expanded, &cands, h).or_else(|| Some(swrr(&cands)))
                     }
                 }
@@ -895,7 +968,11 @@ impl Upstream {
             // Every peer is marked failed (health check or fail_timeout): try one anyway instead of an instant 502,
             // so a backend that just restarted is served again without waiting for the next check. Never above
             // max_conns.
-            peers.iter().filter(|p| !p.down && p.has_capacity() && !exclude.contains(&p.addr)).min_by_key(|p| p.active.load(Ordering::Relaxed)).cloned()
+            peers
+                .iter()
+                .filter(|p| !p.is_down() && !p.draining() && p.has_capacity() && !exclude.contains(&p.addr))
+                .min_by_key(|p| p.active.load(Ordering::Relaxed))
+                .cloned()
         })
     }
 

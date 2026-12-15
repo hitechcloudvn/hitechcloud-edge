@@ -16,6 +16,9 @@ const I: Contexts = Contexts::IF;
 const U: Contexts = Contexts::UPSTREAM;
 const E: Contexts = Contexts::EVENTS;
 const X: Contexts = Contexts::LIMIT_EXCEPT;
+const ST: Contexts = Contexts::STREAM;
+const SS: Contexts = Contexts::STREAM_SERVER;
+const SU: Contexts = Contexts::STREAM_UPSTREAM;
 
 const fn c(a: Contexts, b: Contexts) -> Contexts {
     a.union(b)
@@ -29,6 +32,8 @@ const HSLI: Contexts = c(HSL, I);
 const SLI: Contexts = c(c(S, L), I);
 /// http, server.
 const HS: Contexts = c(H, S);
+/// stream and stream server (inherited stream directives).
+const STS: Contexts = c(ST, SS);
 /// Anywhere (no-effect directives whose classic contexts vary).
 const ANY: Contexts = Contexts::ANY;
 
@@ -71,6 +76,73 @@ macro_rules! cache_family {
         ]
     };
 }
+
+/// `stream { }`: TCP/UDP proxy (src/stream).
+const STREAM: &[DirectiveSpec] = &[
+    blk("stream", M),
+    blk("server", ST),
+    blk("upstream", ST),
+    d("listen", SS),
+    d("proxy_pass", SS),
+    d("return", SS),
+    d("ssl_preread", STS),
+    d("preread_timeout", STS),
+    noop("preread_buffer_size", STS),
+    d("proxy_timeout", STS),
+    d("proxy_connect_timeout", STS),
+    d("proxy_protocol", STS),
+    d("proxy_protocol_version", STS),
+    d("proxy_next_upstream", STS),
+    d("proxy_next_upstream_tries", STS),
+    d("proxy_next_upstream_timeout", STS),
+    d("proxy_responses", STS),
+    d("limit_conn_zone", ST),
+    d("limit_conn", STS),
+    d("allow", STS),
+    d("deny", STS),
+    d("log_format", ST),
+    d("access_log", STS),
+    data("map", ST),
+    d("ssl_certificate", STS),
+    d("ssl_certificate_key", STS),
+    d("ssl_protocols", STS),
+    noop("ssl_ciphers", STS),
+    noop("ssl_prefer_server_ciphers", STS),
+    noop("ssl_session_cache", STS),
+    noop("ssl_session_timeout", STS),
+    noop("ssl_handshake_timeout", STS),
+    noop("tcp_nodelay", STS),
+    noop("proxy_buffer_size", STS),
+    noop("proxy_socket_keepalive", STS),
+    noop("resolver", STS),
+    noop("resolver_timeout", STS),
+    noop("variables_hash_max_size", ST),
+    noop("variables_hash_bucket_size", ST),
+    noop("map_hash_max_size", ST),
+    noop("map_hash_bucket_size", ST),
+    todo("proxy_download_rate", STS),
+    todo("proxy_upload_rate", STS),
+    todo("proxy_ssl", STS),
+    todo("proxy_bind", STS),
+    todo("geo", ST).with_block(Block::Data),
+    d("server", SU),
+    d("hash", SU),
+    d("least_conn", SU),
+    d("random", SU),
+    d("least_time", SU),
+    d("health_check", SU),
+    d("resolver_interval", SU),
+    noop("zone", SU),
+];
+
+/// Main-level directives of the event bus and the admin API (src/events.rs, src/admin.rs).
+const CONTROL: &[DirectiveSpec] = &[d("event_sink", M), d("admin_api", M), d("admin_audit_log", M), d("admin_reload_command", M)];
+
+/// Without the `wasm` feature the proxy-wasm directives are known but refused when used (src/engine).
+#[cfg(not(feature = "wasm"))]
+const WASM_STUB: &[DirectiveSpec] = &[d("wasm_plugin", H), d("wasm_filter", c(HSL, I))];
+#[cfg(feature = "wasm")]
+const WASM_STUB: &[DirectiveSpec] = &[];
 
 const PROXY_CACHE: [DirectiveSpec; 16] = cache_family!("proxy");
 const FASTCGI_CACHE: [DirectiveSpec; 16] = cache_family!("fastcgi");
@@ -398,5 +470,5 @@ const CORE: &[DirectiveSpec] = &[
 
 /// Every core directive.
 pub fn all() -> impl Iterator<Item = &'static DirectiveSpec> {
-    CORE.iter().chain(PROXY_CACHE.iter()).chain(FASTCGI_CACHE.iter())
+    CORE.iter().chain(PROXY_CACHE.iter()).chain(FASTCGI_CACHE.iter()).chain(STREAM.iter()).chain(CONTROL.iter()).chain(WASM_STUB.iter())
 }

@@ -127,6 +127,12 @@ impl Contexts {
     pub const EVENTS: Contexts = Contexts(1 << 6);
     /// `limit_except { }`.
     pub const LIMIT_EXCEPT: Contexts = Contexts(1 << 7);
+    /// `stream { }` (TCP/UDP proxy). Added in edge-api 0.1.2.
+    pub const STREAM: Contexts = Contexts(1 << 8);
+    /// `server { }` inside `stream`. Added in edge-api 0.1.2.
+    pub const STREAM_SERVER: Contexts = Contexts(1 << 9);
+    /// `upstream { }` inside `stream`. Added in edge-api 0.1.2.
+    pub const STREAM_UPSTREAM: Contexts = Contexts(1 << 10);
     /// http, server and location: the usual inherited directive.
     pub const HTTP_SERVER_LOCATION: Contexts = Contexts(Self::HTTP.0 | Self::SERVER.0 | Self::LOCATION.0);
     /// Any level.
@@ -153,6 +159,9 @@ impl Contexts {
             Contexts::UPSTREAM => "upstream",
             Contexts::EVENTS => "events",
             Contexts::LIMIT_EXCEPT => "limit_except",
+            Contexts::STREAM => "stream",
+            Contexts::STREAM_SERVER => "stream server",
+            Contexts::STREAM_UPSTREAM => "stream upstream",
             _ => "several",
         }
     }
@@ -366,6 +375,31 @@ pub trait Instance: Send + Sync + 'static {
         let _ = scope;
         Ok(None)
     }
+    /// An event of the edge's event bus (certificates, upstream peers, configuration), delivered in order from a
+    /// background task of the serving process. Must not block: spawn work that takes time. Added in edge-api 0.1.2.
+    fn on_event(&self, event: &Event) {
+        let _ = event;
+    }
+}
+
+/// An event of the edge's internal bus (see [`Instance::on_event`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Event {
+    /// Type: `cert.issued`, `cert.renewed`, `cert.failed`, `upstream.peer_up`, `upstream.peer_down`,
+    /// `config.reloaded`, `config.failed` (more may be added).
+    pub kind: String,
+    /// Sequence number in the process.
+    pub id: u64,
+    /// The whole event as JSON (`{"id":…,"type":…,"time":…,"pid":…,"data":{…}}`).
+    pub json: String,
+}
+
+impl Event {
+    /// Builds an event (used by the edge and by module tests).
+    pub fn new(kind: impl Into<String>, id: u64, json: impl Into<String>) -> Event {
+        Event { kind: kind.into(), id, json: json.into() }
+    }
 }
 
 /// A response produced by a hook instead of the location's content.
@@ -441,6 +475,13 @@ pub trait Exchange: Send {
     fn set_var(&mut self, name: &str, value: &str) {
         let _ = (name, value);
     }
+    /// Per-request storage of a module, shared by its hooks of the same request (from `on_access` to
+    /// `on_response_headers`), keyed by the module's id; dropped with the request. `None` when the edge offers no
+    /// storage. Added in edge-api 0.1.2.
+    fn slot(&mut self, module: &'static str) -> Option<&mut Option<Box<dyn std::any::Any + Send + Sync>>> {
+        let _ = module;
+        None
+    }
 }
 
 /// Header fields of the response being sent.
@@ -455,6 +496,10 @@ pub trait ResponseHeaders {
     fn append(&mut self, name: &str, value: &str);
     /// Removes a field.
     fn remove(&mut self, name: &str);
+    /// Every field in order (lowercase names). Empty when the edge does not provide it. Added in edge-api 0.1.2.
+    fn all(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Request hooks of a module at one server or location. Every method has a default that does nothing.

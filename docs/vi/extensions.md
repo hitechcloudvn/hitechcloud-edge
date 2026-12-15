@@ -90,6 +90,12 @@ hiệu lực với biến, request tới upstream và FastCGI), và module có t
 [Xác thực](auth.md)). Từ `edge-api` 0.1.1 hook còn có thể gán biến của request (`Exchange::set_var`, dùng cho
 `auth_jwt_claim_set`); cài đặt mặc định không làm gì, nên module build với 0.1.0 vẫn chạy.
 
+`edge-api` 0.1.2 (1.5.0) thêm, đều có cài đặt mặc định: `Instance::on_event` ([event bus](events.md)),
+`Exchange::slot` (trạng thái theo request mà module giữ từ `on_access` tới `on_response_headers`),
+`ResponseHeaders::all`, và các ngữ cảnh `STREAM`, `STREAM_SERVER`, `STREAM_UPSTREAM` cho directive trong khối
+[`stream`](stream.md). Host proxy-wasm (`http.middleware.wasm`, feature `wasm`, xem [Bộ lọc WebAssembly](wasm.md))
+là một module viết bằng API này.
+
 **Lỗi được khoanh vùng.** Panic trong hook bị bắt lại: request nhận 500 (`on_access`) hoặc giữ các header đã đặt
 đến lúc đó (`on_response_headers`), log lỗi ghi tên module, và `hitechcloud_edge_module_panics_total` đếm lại. Tiến
 trình và các request khác không bị ảnh hưởng. Hook không được chặn (block); việc chặn phải đưa vào
@@ -178,4 +184,4 @@ Trong kho mã này, `cargo build --features example-module` biên dịch module 
   kết nối và tác vụ nền sẽ có ở các mốc sau của 1.5 và ở 1.6 (thêm vào kèm cài đặt mặc định).
 - Chưa hỗ trợ directive của module bên trong khối `if` (bước kiểm báo là đặt sai cấp).
 - Body do `on_access` trả về được gửi dạng văn bản (UTF-8 không hợp lệ bị thay thế).
-- Cấu hình dùng cú pháp cổ điển; dạng JSON và admin API có ở một mốc sau.
+- Phiên stream (TCP/UDP) chưa có hook module; module khai báo được directive `stream` và nhận sự kiện.

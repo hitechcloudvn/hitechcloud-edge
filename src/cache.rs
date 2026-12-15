@@ -74,6 +74,10 @@ pub struct Zone {
     index: TinyUfo<[u8; 16], Arc<Entry>>,
     locks: Mutex<HashMap<[u8; 16], Arc<tokio::sync::Notify>>>,
     updating: Mutex<HashSet<[u8; 16]>>,
+    /// Purges by key prefix (None = every key) with their time: entries stored up to that second are dropped when
+    /// they are looked up (a background walk also deletes their files).
+    purges: Mutex<Vec<(Option<String>, u64)>>,
+    pub purged: AtomicU64,
     pub hits: AtomicU64,
     pub misses: AtomicU64,
     pub stores: AtomicU64,
@@ -129,6 +133,8 @@ impl Zone {
             index: TinyUfo::new((max_size / 1024).max(1) as usize, est),
             locks: Mutex::new(HashMap::new()),
             updating: Mutex::new(HashSet::new()),
+            purges: Mutex::new(Vec::new()),
+            purged: AtomicU64::new(0),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             stores: AtomicU64::new(0),
@@ -155,6 +161,10 @@ impl Zone {
 
     pub fn lookup(&self, h: &[u8; 16]) -> Option<Arc<Entry>> {
         let e = self.index.get(h)?;
+        if self.is_purged(&e.key, e.stored) {
+            self.remove(h);
+            return None;
+        }
         let now = now_secs();
         if now.saturating_sub(e.last_access.load(Ordering::Relaxed)) > self.inactive.as_secs() {
             self.remove(h);
@@ -226,6 +236,70 @@ impl Zone {
             }
         }
         Ok(())
+    }
+
+    fn is_purged(&self, key: &str, stored: u64) -> bool {
+        let p = self.purges.lock().unwrap_or_else(|e| e.into_inner());
+        p.iter().any(|(prefix, t)| stored <= *t && prefix.as_deref().is_none_or(|x| key.starts_with(x)))
+    }
+
+    /// Removes the entry of one cache key (admin API). True when it was cached.
+    pub fn purge_key(&self, key: &str) -> bool {
+        let h = Self::hash(key);
+        let found = self.index.get(&h).is_some();
+        self.remove(&h);
+        if found {
+            self.purged.fetch_add(1, Ordering::Relaxed);
+        }
+        found
+    }
+
+    /// Drops every entry whose key starts with `prefix` (None = all) stored until now: at once for lookups, and a
+    /// background thread deletes the files (so a reload does not bring them back from disk).
+    pub fn purge_prefix(self: &Arc<Self>, prefix: Option<String>) {
+        let now = now_secs();
+        {
+            let mut p = self.purges.lock().unwrap_or_else(|e| e.into_inner());
+            // a purge of everything makes older rules useless; keep the list short
+            if prefix.is_none() {
+                p.clear();
+            }
+            if p.len() >= 1024 {
+                p.remove(0);
+            }
+            p.push((prefix.clone(), now));
+        }
+        let z = self.clone();
+        std::thread::Builder::new()
+            .name("hitechcloud-edge-cache-purge".into())
+            .spawn(move || {
+                fn walk(z: &Zone, p: &Path, prefix: Option<&str>, until: u64) {
+                    let Ok(rd) = std::fs::read_dir(p) else { return };
+                    for e in rd.flatten() {
+                        let path = e.path();
+                        if path.is_dir() {
+                            walk(z, &path, prefix, until);
+                            continue;
+                        }
+                        let Ok(raw) = std::fs::read(&path) else { continue };
+                        let Some(rest) = raw.strip_prefix(MAGIC) else { continue };
+                        let Some(nl) = rest.iter().position(|b| *b == b'\n') else { continue };
+                        let Ok(m) = serde_json::from_slice::<serde_json::Value>(&rest[..nl]) else { continue };
+                        let key = m["key"].as_str().unwrap_or("");
+                        if m["stored"].as_u64().unwrap_or(0) <= until && prefix.is_none_or(|x| key.starts_with(x)) {
+                            let h = Zone::hash(key);
+                            if z.index.get(&h).is_some_and(|e| e.file == path) {
+                                z.remove(&h);
+                            } else {
+                                let _ = std::fs::remove_file(&path);
+                            }
+                            z.purged.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                walk(&z, &z.dir, prefix.as_deref(), now);
+            })
+            .ok();
     }
 
     /// Rebuilds the index from disk (entries kept until `inactive` after their last store).

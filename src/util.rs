@@ -70,6 +70,23 @@ fn format_log_timestamp(t: SystemTime, utc: bool) -> String {
     }
 }
 
+/// A secret given as `file:/path` (relative paths: configuration directory; surrounding white space trimmed) or
+/// `env:NAME`. Literal values are refused so secrets stay out of the configuration files.
+pub fn secret(v: &str) -> Result<String, String> {
+    let s = if let Some(var) = v.strip_prefix("env:") {
+        std::env::var(var).map_err(|_| format!("environment variable \"{var}\" is not set"))?
+    } else if let Some(p) = v.strip_prefix("file:") {
+        let p = conf_path(p);
+        std::fs::read_to_string(&p).map_err(|e| format!("cannot read \"{p}\": {e}"))?.trim().to_string()
+    } else {
+        return Err("a secret must be given as file:/path or env:NAME".into());
+    };
+    if s.is_empty() {
+        return Err(format!("the secret of \"{v}\" is empty"));
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod log_time_tests {
     use super::*;

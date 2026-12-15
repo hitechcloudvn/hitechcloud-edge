@@ -203,8 +203,7 @@ fn parse_file_inner(path: &Path, prefix: &Path, stack: &mut Vec<PathBuf>) -> Res
     res
 }
 
-/// Parses configuration text (tests).
-#[cfg(test)]
+/// Parses configuration text (admin API validation, tests).
 pub fn parse_text(src: &str, name: &str, prefix: &Path) -> Result<Vec<Directive>, ParseError> {
     parse_str(src, name, prefix, &mut Vec::new())
 }
@@ -243,7 +242,11 @@ fn parse_str(src: &str, name: &str, prefix: &Path, stack: &mut Vec<PathBuf>) -> 
                 if name_ == "include" && args.len() == 1 {
                     let mut inc = Vec::new();
                     for p in expand_include(&args[0], prefix).map_err(|m| err(start_line, m))? {
-                        inc.extend(parse_file_inner(&p, prefix, stack)?);
+                        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                            inc.extend(super::json::load_any(&p, prefix)?);
+                        } else {
+                            inc.extend(parse_file_inner(&p, prefix, stack)?);
+                        }
                     }
                     frames.last_mut().expect("frame").1.extend(inc);
                 } else {
@@ -275,7 +278,7 @@ fn parse_str(src: &str, name: &str, prefix: &Path, stack: &mut Vec<PathBuf>) -> 
 
 /// `include` argument → matching files, sorted (glob(3) order). A pattern may match nothing; a missing literal file
 /// is an error (classic: "open() … failed").
-fn expand_include(arg: &str, prefix: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn expand_include(arg: &str, prefix: &Path) -> Result<Vec<PathBuf>, String> {
     let full = if Path::new(arg).is_absolute() { PathBuf::from(arg) } else { prefix.join(arg) };
     let pat = full.to_string_lossy().into_owned();
     if !pat.contains(['*', '?', '[']) {

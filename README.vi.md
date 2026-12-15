@@ -20,6 +20,7 @@ Dự án do HiTechCloud phát triển và đang chạy production trên cổng 8
 | Giới hạn tốc độ | `limit_req` (thùng rò, burst, `nodelay`/`delay`, chạy thử) và `limit_conn`, theo khoá là biến bất kỳ |
 | Bảo mật | ModSecurity v3 (tương thích OWASP CRS) qua FFI, luật tường lửa tuỳ biến bằng ngôn ngữ **wirefilter** của Cloudflare (nạp lại nóng), HTTP basic auth, `allow`/`deny`, che query string trong log, quy tắc `header`/`request_header`, CORS, `security_headers` |
 | TLS | rustls + aws-lc-rs, ưu tiên trao đổi khoá hậu lượng tử **X25519MLKEM768**, chỉ bộ mã AEAD, TLS 1.2/1.3, chứng chỉ theo SNI (RSA + ECDSA), TLS hai chiều (mTLS), **chứng chỉ tự động (ACME)**: HTTP-01, TLS-ALPN-01, wildcard qua DNS-01 (cPanel, Cloudflare, RFC 2136, exec), gia hạn theo ARI, nhiều CA |
+| TCP/UDP, điều khiển | proxy tầng 4 `stream { }` (TCP, UDP, TLS passthrough theo tên máy chủ với `ssl_preread`, kết thúc TLS, PROXY protocol v1/v2), **admin API** cục bộ (drain peer, xoá cache, kiểm tra/reload, audit log), cấu hình JSON (`adapt`), event bus (exec/webhook), bộ lọc proxy-wasm (feature `wasm`) |
 | Giao thức | HTTP/1.1, HTTP/2 (cửa sổ điều khiển luồng thích ứng, 103 Early Hints), **HTTP/3** trên QUIC |
 | Mạng | Bộ đếm gói **XDP** (eBPF) chỉ đếm, danh sách IP CDN tin cậy kèm khôi phục IP thật của client, PROXY protocol v1/v2 |
 | Vận hành | Kiểm tra cấu hình (`-t`), nạp lại/nâng cấp nóng không rớt kết nối, metrics Prometheus, endpoint health/readiness, log JSON, unit systemd đã gia cố, gói phát hành cho Linux/macOS/FreeBSD |
@@ -100,7 +101,7 @@ Tài liệu nằm trong [`docs/`](docs/README.md), bằng tiếng Anh ([docs/en]
 
 - [Bắt đầu nhanh](docs/vi/getting-started.md) · [Cài đặt](docs/vi/installation.md) · [Cấu hình](docs/vi/configuration.md) · [Tra cứu directive](docs/vi/directives.md) · [Biến](docs/vi/variables.md)
 - [Cache](docs/vi/caching.md) · [Giới hạn tốc độ](docs/vi/rate-limiting.md) · [WAF và luật tường lửa](docs/vi/waf.md) · [Log](docs/vi/logging.md)
-- [Vận hành](docs/vi/operations.md) · [Kubernetes](docs/vi/kubernetes.md) · [Chứng chỉ tự động (ACME)](docs/vi/acme.md) · [Header và CORS](docs/vi/headers.md) · [Module và bản build tuỳ biến](docs/vi/extensions.md) · [Build từ mã nguồn](docs/vi/building.md) · [CI/CD và phát hành](docs/vi/ci-release.md)
+- [Vận hành](docs/vi/operations.md) · [Kubernetes](docs/vi/kubernetes.md) · [Chứng chỉ tự động (ACME)](docs/vi/acme.md) · [Header và CORS](docs/vi/headers.md) · [Module và bản build tuỳ biến](docs/vi/extensions.md) · [Build từ mã nguồn](docs/vi/building.md) · [CI/CD và phát hành](docs/vi/ci-release.md) · [Proxy TCP/UDP](docs/vi/stream.md) · [Admin API](docs/vi/admin-api.md) · [Sự kiện](docs/vi/events.md) · [WebAssembly](docs/vi/wasm.md)
 - [Xử lý sự cố / FAQ](docs/vi/troubleshooting.md) · [Chuyển đổi cấu hình](docs/vi/migration.md) · [Bảng thuật ngữ](docs/vi/glossary.md)
 
 Lịch sử phát hành: [RELEASE_NOTES.vi.md](RELEASE_NOTES.vi.md). Đóng góp: [CONTRIBUTING.vi.md](CONTRIBUTING.vi.md).
