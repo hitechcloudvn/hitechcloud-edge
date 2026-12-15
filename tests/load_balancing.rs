@@ -110,6 +110,8 @@ fn load_balancing() {
     let c = origin("c", 200);
     let d = origin("d", 200);
     let dead = free_port();
+    let deads: Vec<u16> = (0..5).map(|_| free_port()).collect();
+    let fanout = deads.iter().map(|p| format!("server 127.0.0.1:{p};")).collect::<Vec<_>>().join(" ");
     let conf = format!(
         r#"
 events {{ }}
@@ -119,6 +121,8 @@ http {{
         server 127.0.0.1:{dead};
         server 127.0.0.1:{ap};
     }}
+    upstream fanout {{ {fanout} }}
+    upstream fanout_all {{ {fanout} }}
     upstream status {{
         server 127.0.0.1:{bp};
         server 127.0.0.1:{ap};
@@ -151,6 +155,11 @@ http {{
         listen 127.0.0.1:{port};
         server_name lb.example.com;
         location /retry {{ proxy_pass http://retry; }}
+        location /fanout {{ proxy_pass http://fanout; }}
+        location /fanout-all {{
+            proxy_next_upstream_tries 0;
+            proxy_pass http://fanout_all;
+        }}
         location /status {{
             proxy_next_upstream error timeout http_503;
             proxy_pass http://status;
@@ -207,6 +216,20 @@ http {{
         let (s, _, body) = get(port, "/retry", None);
         assert_eq!((s, body.starts_with("a ")), (200, true));
     }
+    // proxy_next_upstream_tries not set: at most min(peers, 3) attempts — five dead peers, three tried, then 502;
+    // an explicit 0 tries every peer once.
+    assert_eq!(get(port, "/fanout", None).0, 502);
+    assert_eq!(get(port, "/fanout-all", None).0, 502);
+    let m = get(admin, "/metrics", None).2;
+    for want in [
+        "hitechcloud_edge_upstream_retries_total{upstream=\"fanout\",reason=\"error\"} 2",
+        "hitechcloud_edge_upstream_retries_limited_total{upstream=\"fanout\",limit=\"tries\"} 1",
+        "hitechcloud_edge_upstream_retries_total{upstream=\"fanout_all\",reason=\"error\"} 4",
+        "hitechcloud_edge_upstream_retries_limited_total{upstream=\"fanout_all\",limit=\"peers\"} 1",
+    ] {
+        assert!(m.contains(want), "missing {want}");
+    }
+
     // http_503: with "off" the 503 comes through; listed, the 503 peer is passed over; tries=1 stops after one
     // attempt.
     let off: Vec<u16> = (0..6).map(|_| get(port, "/status-off", None).0).collect();

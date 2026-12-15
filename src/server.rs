@@ -26,7 +26,7 @@ use crate::engine::phase::{self, Decision, Scope};
 use crate::engine::request::{normalize_host, Ctx, ReqInfo, TlsInfo};
 use crate::engine::Runtime;
 use crate::proxy::pass::{self, Fail, Target};
-use crate::proxy::upstream::{parse_time, Peer, Pick, Upstream};
+use crate::proxy::upstream::{parse_time, Peer, Pick, RetryReason, Upstream};
 
 pub struct Edge {
     pub rt: Arc<Runtime>,
@@ -501,7 +501,7 @@ impl Edge {
             match attempt.await {
                 Ok(mut s) => {
                     let status = s.response_header().map(|h| h.status.as_u16()).unwrap_or(0);
-                    if t.next.retry_status(status, &ctx.method) && t.next.budget(tried.len(), since) && tried.len() < t.upstream.peers().len() {
+                    if t.next.retry_status(status, &ctx.method) && next_attempt(&t, tried.len(), since, RetryReason::Status) {
                         // proxy_next_upstream http_*: 500/502/503/504/429 also count as a peer failure
                         if matches!(status, 500 | 502 | 503 | 504 | 429) {
                             p.report_failure();
@@ -531,6 +531,7 @@ impl Edge {
                     if reused_flag.load(std::sync::atomic::Ordering::Relaxed) && !timeout && idempotent && stale_retries < 8 {
                         stale_retries += 1;
                         tried.pop();
+                        t.upstream.retries.retried(RetryReason::StaleConnection);
                         log::debug!("upstream {}: reused connection failed ({e}), retrying", p.addr);
                         continue;
                     }
@@ -540,8 +541,8 @@ impl Edge {
                         Some(prev) => format!("{prev}, {}", p.addr),
                         None => p.addr.to_string(),
                     });
-                    let more = t.next.retry_error(fail_kind(&e), sent, &ctx.method) && t.next.budget(tried.len(), since);
-                    if !more || tried.len() >= t.upstream.peers().len() {
+                    let more = t.next.retry_error(fail_kind(&e), sent, &ctx.method) && next_attempt(&t, tried.len(), since, RetryReason::of(fail_kind(&e)));
+                    if !more {
                         let code = if timeout { 504 } else { 502 };
                         ctx.resp.upstream_status = Some(code.to_string());
                         if let (Some(pol), Some(e)) = (&pol, &stale) {
@@ -903,8 +904,9 @@ impl ProxyHttp for Edge {
         // the request was not sent: any method may go to the next peer
         if let Some(t) = &st.target {
             let method = st.ctx.as_ref().map(|c| c.method.clone()).unwrap_or_default();
-            let more = t.next.retry_error(fail_kind(&e), false, &method) && t.next.budget(st.tried.len(), st.first_try.unwrap_or_else(Instant::now));
-            e.set_retry(more && st.tried.len() < t.upstream.peers().len());
+            let since = st.first_try.unwrap_or_else(Instant::now);
+            let more = t.next.retry_error(fail_kind(&e), false, &method) && next_attempt(t, st.tried.len(), since, RetryReason::of(fail_kind(&e)));
+            e.set_retry(more);
         }
         e
     }
@@ -923,7 +925,7 @@ impl ProxyHttp for Edge {
             if let (Some(t), Some(p)) = (&st.target, &st.peer) {
                 let method = session.req_header().method.as_str();
                 let since = st.first_try.unwrap_or_else(Instant::now);
-                if t.next.retry_error(fail_kind(&e), true, method) && t.next.budget(st.tried.len(), since) && st.tried.len() < t.upstream.peers().len() {
+                if t.next.retry_error(fail_kind(&e), true, method) && next_attempt(t, st.tried.len(), since, RetryReason::of(fail_kind(&e))) {
                     p.report_failure();
                     e.set_retry(true);
                 }
@@ -1084,6 +1086,21 @@ fn last_use(u: &Upstream, digest: Option<&pingora::protocols::Digest>) -> bool {
 fn close_upstream(req: &mut RequestHeader) {
     if req.headers.get("upgrade").is_none() {
         let _ = req.insert_header("Connection", "close");
+    }
+}
+
+/// Whether another attempt may start (`proxy_next_upstream_tries` / `_timeout` / peers left); counts the retry
+/// by `reason`, or the limit that stopped it.
+fn next_attempt(t: &crate::proxy::pass::Target, tried: usize, since: Instant, reason: RetryReason) -> bool {
+    match t.next.allow(tried, t.upstream.peers().len(), since) {
+        Ok(()) => {
+            t.upstream.retries.retried(reason);
+            true
+        }
+        Err(l) => {
+            t.upstream.retries.limited(l);
+            false
+        }
     }
 }
 

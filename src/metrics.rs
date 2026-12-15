@@ -173,6 +173,20 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_header_seconds_avg{{{lbl}}} {:.6}", l(&p.ewma_header_us) as f64 / 1e6);
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_response_seconds_avg{{{lbl}}} {:.6}", l(&p.ewma_last_us) as f64 / 1e6);
         }
+        // proxy_next_upstream: attempts passed to another peer (or a fresh connection) by reason, and retries that a
+        // limit (tries / timeout / no peer left) stopped
+        for r in crate::proxy::upstream::RetryReason::ALL {
+            let _ = writeln!(o, "hitechcloud_edge_upstream_retries_total{{upstream=\"{}\",reason=\"{}\"}} {}", u.name, r.name(), u.retries.retries(r));
+        }
+        for lim in crate::proxy::pass::Limit::ALL {
+            let _ = writeln!(
+                o,
+                "hitechcloud_edge_upstream_retries_limited_total{{upstream=\"{}\",limit=\"{}\"}} {}",
+                u.name,
+                lim.name(),
+                u.retries.limited_count(lim)
+            );
+        }
     }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_cache_requests_total counter");
     let mut zs: Vec<_> = rt.cache_zones.0.values().collect();

@@ -364,9 +364,14 @@ location / {
 - `proxy_next_upstream error | timeout | invalid_header | http_500 | http_502 | http_503 | http_504 | http_403 |
   http_404 | http_429 | non_idempotent | off …;` (http, server, location; mặc định `error timeout`) chọn những lỗi
   nào chuyển request sang peer kế tiếp.
-- `proxy_next_upstream_tries N` giới hạn số lần thử, tính cả lần đầu (`0` = không giới hạn);
-  `proxy_next_upstream_timeout T` giới hạn thời gian dành cho việc thử lại (`0` = không giới hạn). Trong mọi trường
-  hợp, mỗi request được thử tối đa 16 lần.
+- `proxy_next_upstream_tries N` giới hạn số lần thử, tính cả lần đầu; `0` = mỗi peer một lần. **Mặc định (từ
+  1.5.0): bằng số peer, tối đa 3** — request không bao giờ được gửi tới quá ba peer trừ khi nâng giới hạn, nên một
+  nhóm đang lỗi không bị nhân tải lên.
+- `proxy_next_upstream_timeout T` giới hạn thời gian dành cho việc thử lại: không bắt đầu lần thử mới khi đã qua `T`
+  kể từ lần thử đầu; `0` = không giới hạn. **Mặc định (từ 1.5.0): `proxy_read_timeout` của location** (60 s nếu
+  không đặt). Lỗi nhanh (kết nối bị từ chối hoặc reset, quá thời gian kết nối, mã trạng thái được liệt kê) vẫn được
+  thử lại, nhưng request đã chờ trọn một lần read timeout sẽ nhận 504 thay vì chờ thêm một lần nữa ở peer kế tiếp.
+- Một request không bao giờ được gửi hai lần tới cùng một peer, và trong mọi trường hợp được thử tối đa 16 lần.
 - Lỗi kết nối luôn được thử lại (request chưa được gửi). Sau khi request đã gửi, `POST`, `PATCH` và `LOCK` chỉ được
   thử lại khi có `non_idempotent`.
 - `http_500`, `http_502`, `http_503`, `http_504` và `http_429` cũng được tính là một lần lỗi thụ động của peer
@@ -375,7 +380,16 @@ location / {
   request upgrade/websocket). Ở chế độ streaming, lỗi xảy ra sau khi response đã bắt đầu không bao giờ được thử lại;
   body request lớn hơn 64 KiB không được gửi lại.
 - Một kết nối keepalive dùng lại mà peer đã đóng từ trước được thử lại trong suốt với client đối với các phương thức
-  idempotent.
+  idempotent (trên cùng peer, không tính là một lần thử).
+- Metrics: `hitechcloud_edge_upstream_retries_total{upstream,reason}` đếm số lần thử lại theo lý do (`error`,
+  `timeout`, `invalid_header`, `status`, `stale_connection`); `hitechcloud_edge_upstream_retries_limited_total{upstream,limit}`
+  đếm các lỗi lẽ ra được thử lại nhưng bị chặn bởi `tries`, `timeout` hoặc `peers` (đã thử hết peer). Nếu
+  `limited{limit="tries"}` tăng trong khi các peer khoẻ thì thường là nhóm upstream chậm hoặc lỗi, không phải lý do để
+  nâng giới hạn.
+
+> **Lưu ý — nâng cấp từ 1.4.x.** Trước 1.5.0, `proxy_next_upstream_tries` và `proxy_next_upstream_timeout` không có
+> giới hạn mặc định: một request có thể được thử trên mọi peer, chờ trọn một lần timeout ở mỗi peer. Đặt
+> `proxy_next_upstream_tries 0; proxy_next_upstream_timeout 0;` để giữ hành vi cũ.
 
 > **Lưu ý — nâng cấp từ 1.3.x.** Trước 1.4.0, quá thời gian chờ không được thử lại (trả 504 ngay) và
 > `proxy_next_upstream*` không có tác dụng. Lớp `timeout` mặc định nay chuyển các lần quá thời gian chờ sang peer kế

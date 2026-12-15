@@ -67,8 +67,10 @@ separate `listen` without `proxy_protocol` for direct clients.
 
 **504 Gateway Timeout.** The upstream did not answer within `proxy_read_timeout` / `proxy_header_timeout`
 (default 60 s for reads). Raise the timeout for slow endpoints only. Since 1.4.0 a timeout is passed to the next peer
-(default `proxy_next_upstream error timeout`), so the client may wait up to one timeout per peer; limit it with
-`proxy_next_upstream_tries` / `proxy_next_upstream_timeout`, or set `proxy_next_upstream error;`.
+(default `proxy_next_upstream error timeout`). Since 1.5.0 the defaults limit this to at most 3 peers and no new
+attempt after one `proxy_read_timeout`, so a read timeout is not waited twice; tune with `proxy_next_upstream_tries` /
+`proxy_next_upstream_timeout`, or set `proxy_next_upstream error;`. `hitechcloud_edge_upstream_retries_total` shows
+how often it happens.
 
 **413 Request Entity Too Large.** `client_max_body_size` (default 1 MiB). Set it in the server or location.
 

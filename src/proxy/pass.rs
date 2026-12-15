@@ -62,15 +62,43 @@ pub struct NextUpstream {
     pub statuses: Vec<u16>,
     /// also POST / PATCH / LOCK once the request was sent
     pub non_idempotent: bool,
-    /// `proxy_next_upstream_tries` (0 = unlimited).
-    pub tries: u32,
-    /// `proxy_next_upstream_timeout` (None = unlimited).
+    /// `proxy_next_upstream_tries`: `None` = not set (default: the number of peers, at most
+    /// [`DEFAULT_TRIES_CAP`]); `Some(0)` = unlimited (every peer once).
+    pub tries: Option<u32>,
+    /// `proxy_next_upstream_timeout` (None = unlimited). Not set: `proxy_read_timeout` (see [`NextUpstream::of`]).
     pub time: Option<Duration>,
 }
 
 impl Default for NextUpstream {
     fn default() -> Self {
-        NextUpstream { error: true, timeout: true, invalid_header: false, statuses: Vec::new(), non_idempotent: false, tries: 0, time: None }
+        NextUpstream { error: true, timeout: true, invalid_header: false, statuses: Vec::new(), non_idempotent: false, tries: None, time: None }
+    }
+}
+
+/// Attempts per request when `proxy_next_upstream_tries` is not set: the number of peers, at most this many
+/// (a request is never sent to more than 3 peers by default, so a failing group does not multiply the load).
+pub const DEFAULT_TRIES_CAP: u32 = 3;
+
+/// Why another attempt was not started although the failure class allowed one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// `proxy_next_upstream_tries` (or its default) reached.
+    Tries,
+    /// `proxy_next_upstream_timeout` (or its default, `proxy_read_timeout`) elapsed since the first attempt.
+    Timeout,
+    /// every peer of the group was tried.
+    Peers,
+}
+
+impl Limit {
+    pub const ALL: [Limit; 3] = [Limit::Tries, Limit::Timeout, Limit::Peers];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Limit::Tries => "tries",
+            Limit::Timeout => "timeout",
+            Limit::Peers => "peers",
+        }
     }
 }
 
@@ -107,16 +135,40 @@ impl NextUpstream {
         Ok(n)
     }
 
-    fn of(scope: &Scope, ctx: &Ctx) -> NextUpstream {
+    /// `read_timeout`: the `proxy_read_timeout` of the scope, default of `proxy_next_upstream_timeout` (an explicit
+    /// `0` means unlimited).
+    fn of(scope: &Scope, ctx: &Ctx, read_timeout: Duration) -> NextUpstream {
         let mut n = scope.first(ctx, "proxy_next_upstream").and_then(|d| Self::parse(&d.args).ok()).unwrap_or_default();
-        n.tries = scope.first(ctx, "proxy_next_upstream_tries").and_then(|d| d.arg(0)).and_then(|v| v.parse().ok()).unwrap_or(0);
-        n.time = scope.first(ctx, "proxy_next_upstream_timeout").and_then(|d| d.arg(0)).and_then(parse_time).filter(|d| !d.is_zero());
+        n.tries = scope.first(ctx, "proxy_next_upstream_tries").and_then(|d| d.arg(0)).and_then(|v| v.parse().ok());
+        n.time = match scope.first(ctx, "proxy_next_upstream_timeout").and_then(|d| d.arg(0)).and_then(parse_time) {
+            Some(t) => Some(t).filter(|d| !d.is_zero()),
+            None => Some(read_timeout).filter(|d| !d.is_zero()),
+        };
         n
     }
 
-    /// Whether another attempt is allowed after `tried` attempts that started at `since`.
-    pub fn budget(&self, tried: usize, since: std::time::Instant) -> bool {
-        (self.tries == 0 || (tried as u32) < self.tries) && self.time.is_none_or(|t| since.elapsed() < t)
+    /// Attempts allowed for a group of `peers` peers.
+    pub fn max_tries(&self, peers: usize) -> usize {
+        match self.tries {
+            None => peers.min(DEFAULT_TRIES_CAP as usize),
+            Some(0) => peers,
+            Some(n) => (n as usize).min(peers),
+        }
+    }
+
+    /// Whether another attempt may start after `tried` attempts on a group of `peers` peers, the first of which
+    /// started at `since`; `Err` names the limit that stops it.
+    pub fn allow(&self, tried: usize, peers: usize, since: std::time::Instant) -> Result<(), Limit> {
+        if tried >= peers {
+            return Err(Limit::Peers);
+        }
+        if tried >= self.max_tries(peers) {
+            return Err(Limit::Tries);
+        }
+        if self.time.is_some_and(|t| since.elapsed() >= t) {
+            return Err(Limit::Timeout);
+        }
+        Ok(())
     }
 
     /// Whether an attempt that failed this way may be repeated on another peer. `sent`: the request reached the
@@ -323,6 +375,7 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
     };
     let off = |n: &str| scope.first(ctx, n).and_then(|d| d.arg(0)) == Some("off");
     let on = |n: &str| scope.first(ctx, n).and_then(|d| d.arg(0)) == Some("on");
+    let read_timeout = time_of(scope, ctx, "proxy_read_timeout", 60);
     let t = Target {
         upstream,
         tls,
@@ -331,7 +384,7 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         uri_part: uri_part.to_string(),
         request_uri,
         connect_timeout: time_of(scope, ctx, "proxy_connect_timeout", 60),
-        read_timeout: time_of(scope, ctx, "proxy_read_timeout", 60),
+        read_timeout,
         send_timeout: time_of(scope, ctx, "proxy_send_timeout", 60),
         intercept_errors: on("proxy_intercept_errors"),
         buffering: !off("proxy_buffering"),
@@ -341,7 +394,7 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         ssl_verify: !off("proxy_ssl_verify"),
         ssl_ca: scope.first(ctx, "proxy_ssl_trusted_certificate").and_then(|d| d.arg(0)).and_then(|p| load_ca(p).ok().map(|c| (p.to_string(), c))),
         ssl_name: scope.first(ctx, "proxy_ssl_name").and_then(|d| d.arg(0)).map(str::to_string),
-        next: NextUpstream::of(scope, ctx),
+        next: NextUpstream::of(scope, ctx, read_timeout),
     };
     let port = host.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| if tls { "443".into() } else { "80".into() });
     ctx.vars.insert("proxy_host".into(), host.to_string());
@@ -563,12 +616,27 @@ mod tests {
         let off = NextUpstream::parse(&a(&["off"])).unwrap();
         assert!(!off.retry_error(Fail::Error, false, "GET"));
         assert!(NextUpstream::parse(&a(&["http_418"])).is_err() && NextUpstream::parse(&a(&["off", "error"])).is_err());
-        let t = NextUpstream { tries: 2, time: Some(Duration::from_secs(60)), ..Default::default() };
+        let t = NextUpstream { tries: Some(2), time: Some(Duration::from_secs(60)), ..Default::default() };
         let now = std::time::Instant::now();
-        assert!(t.budget(1, now) && !t.budget(2, now));
+        assert!(t.allow(1, 7, now).is_ok() && t.allow(2, 7, now) == Err(Limit::Tries));
         let z = NextUpstream { time: Some(Duration::from_millis(1)), ..Default::default() };
         std::thread::sleep(Duration::from_millis(5));
-        assert!(!z.budget(1, now));
+        assert_eq!(z.allow(1, 7, now), Err(Limit::Timeout));
+    }
+
+    #[test]
+    fn next_upstream_default_limits() {
+        let now = std::time::Instant::now();
+        let d = NextUpstream::default();
+        // not set: the number of peers, at most 3 attempts
+        assert_eq!((d.max_tries(1), d.max_tries(2), d.max_tries(7)), (1, 2, 3));
+        assert!(d.allow(2, 7, now).is_ok() && d.allow(3, 7, now) == Err(Limit::Tries));
+        assert_eq!(d.allow(2, 2, now), Err(Limit::Peers));
+        // explicit 0: unlimited, i.e. every peer once
+        let all = NextUpstream { tries: Some(0), ..Default::default() };
+        assert!(all.allow(6, 7, now).is_ok() && all.allow(7, 7, now) == Err(Limit::Peers));
+        // more tries than peers never sends a request twice to the same peer
+        assert_eq!(NextUpstream { tries: Some(10), ..Default::default() }.max_tries(4), 4);
     }
 
     #[test]
