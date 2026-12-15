@@ -25,6 +25,8 @@ const RETRY_BUFFER: usize = 64 * 1024;
 
 /// Stream errors: H3_INTERNAL_ERROR (abandoned response), H3_REQUEST_CANCELLED (shutdown).
 const H3_INTERNAL_ERROR: h3::error::Code = h3::error::Code::H3_INTERNAL_ERROR;
+/// How long [`H3Session::settle`] waits for the end of a request that normally has no body.
+const SETTLE: Duration = Duration::from_millis(200);
 
 /// h3's stream types are only touched through `&mut self`; this wrapper supplies the `Sync` bound Pingora's
 /// session trait asks for without requiring it from the QUIC stream internals.
@@ -127,6 +129,28 @@ impl H3Session {
             Poll::Ready(Ok(Some(mut b))) => self.pending = Some(b.copy_to_bytes(b.remaining())),
             // errors surface again on the first real read
             Poll::Ready(Err(_)) | Poll::Pending => {}
+        }
+    }
+
+    /// A request of a method that normally has no body (GET, HEAD, OPTIONS, DELETE, TRACE), without
+    /// `Content-Length`, whose stream had not ended when the HEADERS frame was read: clients may send the FIN in
+    /// a later packet (or a later STREAM frame). Wait for it a moment — bounded by [`SETTLE`] — so the upstream
+    /// request is sent without an invented empty chunked body. Data or a late FIN is kept for the real reads.
+    pub async fn settle(&mut self) {
+        use http::Method;
+        if self.recv_done || self.pending.is_some() || self.req.headers.contains_key(header::CONTENT_LENGTH) {
+            return;
+        }
+        if !matches!(self.req.method, Method::GET | Method::HEAD | Method::OPTIONS | Method::DELETE | Method::TRACE) {
+            return;
+        }
+        let stream = &mut self.stream.0;
+        let r = tokio::time::timeout(SETTLE, std::future::poll_fn(|cx| stream.poll_recv_data(cx))).await;
+        match r {
+            Ok(Ok(None)) => self.recv_done = true,
+            Ok(Ok(Some(mut b))) => self.pending = Some(b.copy_to_bytes(b.remaining())),
+            // a timeout leaves the body to the normal reads; errors surface again on the first real read
+            Ok(Err(_)) | Err(_) => {}
         }
     }
 

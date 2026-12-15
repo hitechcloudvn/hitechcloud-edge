@@ -5,6 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[cfg(feature = "example-module")]
+mod support;
+
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("edge-ext-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("rules")).unwrap();
@@ -50,6 +53,7 @@ fn unknown_directive_policy() {
 
 #[cfg(feature = "example-module")]
 mod example_module {
+    use super::support::free_port;
     use super::*;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -67,10 +71,6 @@ mod example_module {
             let _ = self.child.wait();
             let _ = std::fs::remove_dir_all(&self.dir);
         }
-    }
-
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
 
     fn get(port: u16, path: &str) -> (u16, String, String) {
