@@ -8,6 +8,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod support;
+use support::free_port;
+
 struct Edge {
     child: Child,
     dir: PathBuf,
@@ -19,10 +22,6 @@ impl Drop for Edge {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// HTTP/1.1 origin (one request per connection): answers `<name>`, waits `delay` first, and on `/login` sets the

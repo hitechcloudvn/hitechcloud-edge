@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod support;
+use support::free_port;
+
 struct Edge {
     child: Child,
     dir: PathBuf,
@@ -21,14 +24,6 @@ impl Drop for Edge {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-fn free_udp_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// TCP backend that answers `<id>:` then echoes; returns its port.
@@ -180,7 +175,7 @@ fn stream_admin_events_adapt() {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let (e1, e2, ppb, ue) = (echo_backend("E1"), echo_backend("E2"), proxy_protocol_backend(), udp_echo());
-    let (p1, p2, p3, p4, pu, hp, dead) = (free_port(), free_port(), free_port(), free_port(), free_udp_port(), free_port(), free_port());
+    let (p1, p2, p3, p4, pu, hp, dead) = (free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port());
     let sock = dir.join("admin.sock");
     let conf = format!(
         "admin_api unix:{sock} token=file:{tok};
