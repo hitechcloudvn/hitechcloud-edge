@@ -97,7 +97,8 @@ pub async fn run(acme: Arc<Acme>, mut shutdown: pingora::server::ShutdownWatch) 
     let mut lock = None;
     let mut states: HashMap<String, State> = HashMap::new();
     loop {
-        for m in &acme.managed {
+        let all = acme.all_managed();
+        for m in &all {
             match m.slot.reload() {
                 Ok(true) => log::warn!("acme: certificate \"{}\" loaded from storage", m.id),
                 Ok(false) => {}
@@ -109,7 +110,7 @@ pub async fn run(acme: Arc<Acme>, mut shutdown: pingora::server::ShutdownWatch) 
             acme.issuer.store(lock.is_some() as u64, Ordering::Relaxed);
         }
         if lock.is_some() {
-            for m in &acme.managed {
+            for m in &all {
                 let st = states.entry(m.id.clone()).or_default();
                 if st.retry_at.is_some_and(|t| Instant::now() < t) {
                     continue;
@@ -222,7 +223,7 @@ async fn account(acme: &Acme, ca: &Ca) -> Result<Account, String> {
 }
 
 /// Orders from each CA in turn; Ok(CA URL) once the certificate is stored.
-async fn order(acme: &Acme, m: &Managed, old: Option<&super::CertInfo>) -> Result<String, String> {
+pub(super) async fn order(acme: &Acme, m: &Managed, old: Option<&super::CertInfo>) -> Result<String, String> {
     let mut errors = Vec::new();
     for ca in &acme.cas {
         match order_from(acme, ca, m, old).await {
@@ -403,7 +404,7 @@ fn store(dir: &Path, chain: &str, key: &str) -> Result<(), String> {
 }
 
 /// `acme_hook`: `<hook> <event> <certificate> <names>`, plus EDGE_ACME_* variables; waited for (60 s at most).
-async fn hook(acme: &Acme, event: &str, m: &Managed, ca: &str, error: &str) {
+pub(super) async fn hook(acme: &Acme, event: &str, m: &Managed, ca: &str, error: &str) {
     let Some(h) = &acme.hook else { return };
     let mut cmd = tokio::process::Command::new(h);
     cmd.arg(event)

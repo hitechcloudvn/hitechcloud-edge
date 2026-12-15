@@ -7,8 +7,13 @@
 //! Crypto policy (aws-lc-rs provider):
 //! - key exchange: X25519MLKEM768 (post-quantum hybrid) first, then X25519, P-256, P-384;
 //! - AEAD suites only (TLS 1.3 AES-GCM/CHACHA20; TLS 1.2 ECDHE AES-GCM/CHACHA20) — no CBC, RSA kex, 3DES, RC4;
-//! - TLS 1.2 + 1.3 (narrowed by `ssl_protocols`); no session tickets (`ssl_session_tickets off`);
-//! - several certificates per host (RSA + ECDSA) chosen from the client's signature schemes.
+//! - TLS 1.2 + 1.3 (narrowed by `ssl_protocols`);
+//! - stateless session tickets only with `ssl_session_tickets on` (default off, unlike the classic server; keys
+//!   in [`crate::tickets`]);
+//! - OCSP stapling with `ssl_stapling on` ([`crate::ocsp`]);
+//! - several certificates per host (RSA + ECDSA) chosen from the client's signature schemes;
+//! - on-demand certificates (`acme_on_demand on`): the handshake of a new name waits for its order
+//!   ([`crate::acme::ondemand`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,6 +27,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::conf::model::{Server, VirtualHosts};
 use crate::conf::parse::Directive;
+use pingora::listeners::tls::Selection;
 
 pub fn provider() -> Arc<CryptoProvider> {
     let mut p = aws_lc_rs::default_provider();
@@ -29,25 +35,43 @@ pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(p)
 }
 
-/// Certificates of one virtual host: files (`ssl_certificate`) or the slot of an ACME-managed certificate.
+/// Where the certificates of one virtual host come from.
 #[derive(Debug)]
-enum MultiCert {
+enum Source {
+    /// `ssl_certificate` files.
     Files(Vec<Arc<CertifiedKey>>),
+    /// The slot of an ACME-managed certificate (`acme on`).
     Acme(Arc<crate::acme::Slot>),
+    /// Certificates obtained per name (`acme_on_demand on`).
+    OnDemand(Arc<crate::acme::ondemand::OnDemand>),
+}
+
+/// Certificates of one virtual host (+ OCSP stapling).
+#[derive(Debug)]
+struct MultiCert {
+    src: Source,
+    staple: bool,
 }
 
 impl MultiCert {
-    fn pick(&self, schemes: &[rustls::SignatureScheme]) -> Option<Arc<CertifiedKey>> {
-        match self {
-            MultiCert::Files(v) => v.iter().find(|k| k.key.choose_scheme(schemes).is_some()).or_else(|| v.first()).cloned(),
-            MultiCert::Acme(slot) => Some(slot.get()),
+    fn pick(&self, name: &str, schemes: &[rustls::SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        let k = match &self.src {
+            Source::Files(v) => v.iter().find(|k| k.key.choose_scheme(schemes).is_some()).or_else(|| v.first()).cloned(),
+            Source::Acme(slot) => Some(slot.get()),
+            Source::OnDemand(od) => Some(od.cert(name)),
+        };
+        if self.staple {
+            k.map(crate::ocsp::staple)
+        } else {
+            k
         }
     }
 }
 
 impl ResolvesServerCert for MultiCert {
     fn resolve(&self, ch: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.pick(ch.signature_schemes())
+        let name = ch.server_name().unwrap_or("").to_ascii_lowercase();
+        self.pick(&name, ch.signature_schemes())
     }
 }
 
@@ -78,10 +102,44 @@ pub fn load_key(provider: &CryptoProvider, cert: &str, key: &str) -> Result<Arc<
     Ok(Arc::new(CertifiedKey::new(chain, signing)))
 }
 
-/// Certificates (`ssl_certificate` / `ssl_certificate_key` pairs) of one virtual host. Ok(None) without any.
+/// `ssl_stapling*` of a server (None without `ssl_stapling on`).
+fn stapling(server: &Server, http: &[Directive]) -> Result<Option<Arc<crate::ocsp::Policy>>, String> {
+    let on = |n: &str| dirs(server, http, n).first().and_then(|d| d.arg(0)) == Some("on");
+    if !on("ssl_stapling") {
+        return Ok(None);
+    }
+    let mut trusted = Vec::new();
+    if let Some(d) = dirs(server, http, "ssl_trusted_certificate").first() {
+        let f = abs(d.arg(0).unwrap_or(""));
+        for c in CertificateDer::pem_file_iter(&f).map_err(|e| format!("cannot load \"{f}\": {e} in {}", d.at()))? {
+            trusted.push(c.map_err(|e| format!("cannot load \"{f}\": {e} in {}", d.at()))?);
+        }
+    }
+    let file = dirs(server, http, "ssl_stapling_file").first().and_then(|d| d.arg(0)).map(|f| std::path::PathBuf::from(abs(f)));
+    let responder = match dirs(server, http, "ssl_stapling_responder").first() {
+        Some(d) => {
+            let u = d.arg(0).unwrap_or("");
+            if !(u.starts_with("http://") || u.starts_with("https://")) {
+                return Err(format!("\"ssl_stapling_responder\" needs an http:// or https:// URL in {}", d.at()));
+            }
+            Some(u.to_string())
+        }
+        None => None,
+    };
+    Ok(Some(Arc::new(crate::ocsp::Policy { verify: on("ssl_stapling_verify"), file, responder, trusted })))
+}
+
+/// Certificates (`ssl_certificate` / `ssl_certificate_key` pairs, ACME) of one virtual host. Ok(None) without any.
 fn server_certs(server: &Arc<Server>, http: &[Directive], provider: &CryptoProvider, acme: Option<&crate::acme::Acme>) -> Result<Option<MultiCert>, String> {
+    if let Some(od) = acme.and_then(|a| a.on_demand(server)) {
+        return Ok(Some(MultiCert { src: Source::OnDemand(od), staple: false }));
+    }
+    let policy = stapling(server, http)?;
     if let Some(slot) = acme.and_then(|a| a.slot(server)) {
-        return Ok(Some(MultiCert::Acme(slot)));
+        if let Some(p) = &policy {
+            crate::ocsp::register_slot(&slot, p);
+        }
+        return Ok(Some(MultiCert { src: Source::Acme(slot), staple: policy.is_some() }));
     }
     let certs = dirs(server, http, "ssl_certificate");
     let keys = dirs(server, http, "ssl_certificate_key");
@@ -93,7 +151,33 @@ fn server_certs(server: &Arc<Server>, http: &[Directive], provider: &CryptoProvi
         let k = keys.get(i).or(keys.last()).ok_or_else(|| format!("no \"ssl_certificate_key\" for \"ssl_certificate\" in {}", c.at()))?;
         ck.push(load_key(provider, &abs(c.arg(0).unwrap_or("")), &abs(k.arg(0).unwrap_or("")))?);
     }
-    Ok(Some(MultiCert::Files(ck)))
+    if let Some(p) = &policy {
+        for k in &ck {
+            crate::ocsp::register(k, p);
+        }
+    }
+    Ok(Some(MultiCert { src: Source::Files(ck), staple: policy.is_some() }))
+}
+
+/// Session tickets of a server (`ssl_session_tickets on`; None otherwise — the default).
+fn ticketer(server: &Server, http: &[Directive]) -> Result<Option<Arc<crate::tickets::Ticketer>>, String> {
+    let keys = dirs(server, http, "ssl_session_ticket_key");
+    let on = dirs(server, http, "ssl_session_tickets").first().and_then(|d| d.arg(0)) == Some("on");
+    if !on {
+        if let Some(k) = keys.first() {
+            log::warn!("\"ssl_session_ticket_key\" has no effect without \"ssl_session_tickets on\" in {}", k.at());
+        }
+        return Ok(None);
+    }
+    let lifetime = match dirs(server, http, "ssl_session_timeout").first() {
+        Some(d) => crate::proxy::upstream::parse_time(d.arg(0).unwrap_or(""))
+            .ok_or_else(|| format!("invalid time in \"ssl_session_timeout\" in {}", d.at()))?
+            .as_secs()
+            .clamp(1, u32::MAX as u64) as u32,
+        None => 300,
+    };
+    let files: Vec<std::path::PathBuf> = keys.iter().map(|d| std::path::PathBuf::from(abs(d.arg(0).unwrap_or("")))).collect();
+    crate::tickets::ticketer(&files, lifetime).map(Some).map_err(|e| format!("ssl_session_ticket_key: {e}"))
 }
 
 /// ServerConfig for one virtual host. Ok(None) when the server has no certificate.
@@ -135,6 +219,9 @@ pub fn server_config(
     let mut cfg = builder.with_cert_resolver(Arc::new(ck));
     cfg.alpn_protocols = if h2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
     cfg.session_storage = rustls::server::ServerSessionMemoryCache::new(20480);
+    if let Some(t) = ticketer(server, http)? {
+        cfg.ticketer = t;
+    }
     cfg.max_early_data_size = 0;
     cfg.ignore_client_order = false;
     Ok(Some(Arc::new(cfg)))
@@ -153,11 +240,15 @@ pub fn acceptor(
 ) -> Result<pingora::listeners::tls::Acceptor, String> {
     let provider = provider();
     let mut configs: HashMap<usize, Arc<ServerConfig>> = HashMap::new();
+    let mut on_demand = HashMap::new();
     let mut first = None;
     for s in &vh.servers {
         if let Some(c) = server_config(s, http, &provider, http2_on(s, http, listen_h2), acme.as_deref())? {
             first.get_or_insert_with(|| c.clone());
             configs.insert(Arc::as_ptr(s) as usize, c);
+        }
+        if let Some(od) = acme.as_ref().and_then(|a| a.on_demand(s)) {
+            on_demand.insert(Arc::as_ptr(s) as usize, od);
         }
     }
     let fallback = first.ok_or("no \"ssl_certificate\" is defined for any server of this listener")?;
@@ -167,11 +258,22 @@ pub fn acceptor(
         // ACME TLS-ALPN-01 validation (RFC 8737): only when the client offers nothing but acme-tls/1
         if let Some(a) = &acme {
             if ch.alpn().is_some_and(|mut p| p.next() == Some(crate::acme::ACME_TLS_ALPN) && p.next().is_none()) {
-                return a.alpn_config(&name);
+                return a.alpn_config(&name).into();
             }
         }
-        let s = vh.find(&name);
-        configs.get(&(Arc::as_ptr(s) as usize)).cloned()
+        let key = Arc::as_ptr(vh.find(&name)) as usize;
+        let cfg = configs.get(&key).cloned();
+        // on-demand certificate not there yet: the handshake waits for its order (bounded by acme_on_demand_timeout)
+        if let (Some(a), Some(od)) = (&acme, on_demand.get(&key)) {
+            if !name.is_empty() && !od.has(&name) {
+                let (a, od) = (a.clone(), od.clone());
+                return Selection::Wait(Box::pin(async move {
+                    crate::acme::ondemand::obtain(a, od, name).await;
+                    cfg
+                }));
+            }
+        }
+        cfg.into()
     });
     Ok(pingora::listeners::tls::Acceptor::from_selector(fallback, selector))
 }
@@ -191,7 +293,7 @@ impl QuicCerts {
     fn pick(&self, ch: &ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = ch.server_name().unwrap_or("").to_ascii_lowercase();
         let s = self.vh.find(&name);
-        self.certs.get(&(Arc::as_ptr(s) as usize))?.pick(ch.signature_schemes())
+        self.certs.get(&(Arc::as_ptr(s) as usize))?.pick(&name, ch.signature_schemes())
     }
 }
 

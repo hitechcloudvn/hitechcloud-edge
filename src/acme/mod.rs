@@ -12,6 +12,7 @@
 
 pub mod dns;
 mod issue;
+pub mod ondemand;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -217,6 +218,10 @@ pub struct Acme {
     pub issuer: AtomicU64,
     /// Cached TLS-ALPN-01 configurations (name → (file mtime, config)).
     alpn: Mutex<HashMap<String, (SystemTime, Arc<ServerConfig>)>>,
+    /// `acme_on_demand on` servers (address of the `Arc<Server>`).
+    on_demand: HashMap<usize, Arc<ondemand::OnDemand>>,
+    /// Certificates obtained on demand.
+    pub od_certs: Arc<ondemand::Certs>,
 }
 
 fn first<'a>(server: &'a [Directive], http: &'a [Directive], name: &str) -> Option<&'a Directive> {
@@ -312,7 +317,13 @@ impl Acme {
         let mut by_server = HashMap::new();
         // DNS providers are built once per directive (shared by the servers that inherit it).
         let mut providers: HashMap<String, Arc<Dns>> = HashMap::new();
+        let od_certs: Arc<ondemand::Certs> = Arc::default();
+        let mut on_demand = HashMap::new();
         for s in &http.servers {
+            if let Some(od) = ondemand::OnDemand::build(&s.directives, hd, &od_certs)? {
+                on_demand.insert(Arc::as_ptr(s) as usize, Arc::new(od));
+                continue;
+            }
             let Some(d) = s.directives.iter().find(|d| d.name == "acme") else { continue };
             let mut names: Vec<String> = match d.arg(0) {
                 Some("off") => continue,
@@ -395,15 +406,40 @@ impl Acme {
             };
             by_server.insert(Arc::as_ptr(s) as usize, m);
         }
-        if managed.is_empty() {
+        if managed.is_empty() && on_demand.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Acme { cas, email, storage, renew_before, key_type, hook, managed, by_server, issuer: AtomicU64::new(0), alpn: Mutex::default() }))
+        Ok(Some(Acme {
+            cas,
+            email,
+            storage,
+            renew_before,
+            key_type,
+            hook,
+            managed,
+            by_server,
+            issuer: AtomicU64::new(0),
+            alpn: Mutex::default(),
+            on_demand,
+            od_certs,
+        }))
     }
 
     /// The managed certificate of a server.
     pub fn slot(&self, server: &Arc<crate::conf::model::Server>) -> Option<Arc<Slot>> {
         self.by_server.get(&(Arc::as_ptr(server) as usize)).map(|m| m.slot.clone())
+    }
+
+    /// `acme_on_demand` of a server.
+    pub fn on_demand(&self, server: &Arc<crate::conf::model::Server>) -> Option<Arc<ondemand::OnDemand>> {
+        self.on_demand.get(&(Arc::as_ptr(server) as usize)).cloned()
+    }
+
+    /// Configured certificates, then those obtained on demand.
+    pub fn all_managed(&self) -> Vec<Arc<Managed>> {
+        let mut v = self.managed.clone();
+        v.extend(self.od_certs.by_name.read().expect("on-demand").values().cloned());
+        v
     }
 
     fn http01_dir(&self) -> PathBuf {
@@ -456,16 +492,24 @@ impl Acme {
     /// Prometheus lines.
     pub fn metrics(&self, o: &mut String) {
         use std::fmt::Write;
+        let all = self.all_managed();
         let _ = writeln!(o, "# TYPE hitechcloud_edge_acme_certificate_expiry_timestamp_seconds gauge");
-        for m in &self.managed {
+        for m in &all {
             let exp = m.slot.info().map(|i| i.not_after).unwrap_or(0);
             let _ = writeln!(o, "hitechcloud_edge_acme_certificate_expiry_timestamp_seconds{{certificate=\"{}\"}} {exp}", m.id);
         }
         let _ = writeln!(o, "# TYPE hitechcloud_edge_acme_orders_total counter");
-        for m in &self.managed {
+        for m in &all {
             let _ = writeln!(o, "hitechcloud_edge_acme_orders_total{{certificate=\"{}\",result=\"success\"}} {}", m.id, m.orders_ok.load(Ordering::Relaxed));
             let _ =
                 writeln!(o, "hitechcloud_edge_acme_orders_total{{certificate=\"{}\",result=\"failure\"}} {}", m.id, m.orders_failed.load(Ordering::Relaxed));
+        }
+        if !self.on_demand.is_empty() {
+            let c = &self.od_certs;
+            let _ = writeln!(o, "# TYPE hitechcloud_edge_acme_on_demand_total counter");
+            for (r, v) in [("issued", &c.issued), ("denied", &c.denied), ("rate_limited", &c.rate_limited), ("failed", &c.failed)] {
+                let _ = writeln!(o, "hitechcloud_edge_acme_on_demand_total{{result=\"{r}\"}} {}", v.load(Ordering::Relaxed));
+            }
         }
         let _ = writeln!(o, "# TYPE hitechcloud_edge_acme_issuer gauge");
         let _ = writeln!(o, "hitechcloud_edge_acme_issuer {}", self.issuer.load(Ordering::Relaxed));

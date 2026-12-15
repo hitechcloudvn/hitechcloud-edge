@@ -269,6 +269,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     if let Some(a) = &rt.acme {
         a.metrics(&mut o);
     }
+    crate::ocsp::metrics(&mut o);
     let _ = writeln!(o, "# TYPE hitechcloud_edge_cache_requests_total counter");
     let mut zs: Vec<_> = rt.cache_zones.0.values().collect();
     zs.sort_by(|a, b| a.name.cmp(&b.name));
