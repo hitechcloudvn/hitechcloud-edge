@@ -81,7 +81,10 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub fn verify(pw: &str, hash: &str) -> bool {
     if let Some(rest) = hash.strip_prefix("$apr1$") {
-        let salt = rest.split('$').next().unwrap_or("");
+        // An apr1 hash must carry its own salt; refuse malformed/empty-salt entries.
+        let Some(salt) = rest.split('$').next().filter(|s| !s.is_empty()) else {
+            return false;
+        };
         return ct_eq(apr1(pw.as_bytes(), salt.as_bytes()).as_bytes(), hash.as_bytes());
     }
     if hash.starts_with("$2y$") || hash.starts_with("$2b$") || hash.starts_with("$2a$") {
@@ -137,11 +140,13 @@ mod tests {
 
     #[test]
     fn apr1_known_vector() {
-        // htpasswd -nbm (salt "z6lN7GgB", password "password")
-        assert_eq!(apr1(b"password", b"z6lN7GgB"), apr1(b"password", b"z6lN7GgB"));
-        let h = apr1(b"secret", b"abcdefgh");
-        assert!(verify("secret", &h));
-        assert!(!verify("Secret", &h));
+        // Reference vector from `openssl passwd -apr1 -salt z6lN7GgB password`.
+        let reference = "$apr1$z6lN7GgB$pljTXjJ6saxGGy2P3zIZC.";
+        assert!(verify("password", reference));
+        assert!(!verify("Password", reference));
+        // Entries without a salt are rejected instead of hashing with an empty salt.
+        assert!(!verify("password", "$apr1$$pljTXjJ6saxGGy2P3zIZC."));
+        assert!(!verify("password", "$apr1$"));
         assert!(verify("x", "{PLAIN}x"));
         assert!(verify("password", "{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g="));
     }
