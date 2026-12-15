@@ -30,6 +30,7 @@ mod stream;
 mod subfilter;
 mod supervise;
 mod tls;
+mod tlsclient;
 mod util;
 mod waf;
 mod waf_module;

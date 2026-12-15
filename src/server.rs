@@ -195,6 +195,12 @@ impl Edge {
                     let ctx = st.ctx.as_mut().expect("ctx");
                     if let Some(s) = ctx.scope_hint.take() {
                         st.scope = s;
+                        // `return` / redirect of a location script: the module access hooks of that location still
+                        // run (proxy-wasm, forward auth…); nothing happens where the location has no module hooks
+                        if let Some(r) = crate::ext::access(ctx, &st.scope).await {
+                            decision = hook_response(ctx, r);
+                            continue;
+                        }
                     }
                     crate::otel::start(ctx, &st.scope);
                     if body.is_none() && location.is_none() && status >= 400 {
@@ -259,10 +265,37 @@ impl Edge {
                     let ctx = st.ctx.as_mut().expect("ctx");
                     // module access hooks (forward auth, JWT, …): after the built-in checks, before the content
                     if let Some(r) = crate::ext::access(ctx, &st.scope).await {
-                        ctx.extra_headers.extend(r.headers);
-                        let body = (!r.body.is_empty()).then(|| String::from_utf8_lossy(&r.body).into_owned());
-                        decision = Decision::Respond { status: r.status, body, location: None };
+                        decision = hook_response(ctx, r);
                         continue;
+                    }
+                    // hooks that want the whole request body (proxy-wasm `body=request`): read it now, let them
+                    // change it, then pass it upstream through the buffered path (Content-Length recomputed)
+                    if let Some(limit) = crate::ext::request_body_limit(ctx, &st.scope) {
+                        let mut buf = ctx.prebody.take().map(|b| b.to_vec()).unwrap_or_default();
+                        let mut over = buf.len() > limit;
+                        while !over {
+                            match session.read_request_body().await? {
+                                Some(c) => {
+                                    buf.extend_from_slice(&c);
+                                    over = buf.len() > limit;
+                                }
+                                None => break,
+                            }
+                        }
+                        if over {
+                            decision = Decision::Respond { status: 413, body: None, location: None };
+                            continue;
+                        }
+                        if let Some(r) = crate::ext::request_body(ctx, &st.scope, &mut buf).await {
+                            decision = hook_response(ctx, r);
+                            continue;
+                        }
+                        // the body is now complete and fixed: $content_length (FastCGI CONTENT_LENGTH) follows it
+                        if !buf.is_empty() || ctx.req.header("content-length").is_some() || ctx.req.header("transfer-encoding").is_some() {
+                            ctx.req.headers.retain(|(k, _)| k != "content-length" && k != "transfer-encoding");
+                            ctx.req.headers.push(("content-length".into(), buf.len().to_string()));
+                        }
+                        ctx.prebody = Some(Bytes::from(buf));
                     }
                     if let Some(o) = crate::content::try_files(ctx, &st.scope) {
                         decision = match o {
@@ -469,7 +502,7 @@ impl Edge {
         }
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
-        let p = t.upstream.select(&pk, &[]).ok_or("no live upstreams")?;
+        let p = t.upstream.select_wait(&pk, &[]).await.map_err(|e| e.to_string())?;
         let peer = Self::make_peer(&t, &p);
         p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let started = Instant::now();
@@ -621,7 +654,7 @@ impl Edge {
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let (mut up, peer, p, started) = loop {
             let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
-            let Some(p) = t.upstream.select(&pk, &tried) else {
+            let Ok(p) = t.upstream.reserve(&pk, &tried).await else {
                 let scope = st.scope.clone();
                 return Ok(Some(match phase::error_page(ctx, &scope, 502) {
                     Some(x) => x,
@@ -630,6 +663,10 @@ impl Edge {
             };
             tried.push(p.addr);
             sticky_cookie(ctx, &t.upstream, &p, route.as_deref());
+            // counted against max_conns (slot taken by `reserve`) until the request ends (released in `logging`)
+            if let Some(old) = st.peer.replace(p.clone()) {
+                old.release();
+            }
             let peer = Self::make_peer(&t, &p);
             let started = Instant::now();
             let reused_flag = std::sync::atomic::AtomicBool::new(false);
@@ -672,6 +709,9 @@ impl Edge {
                     }
                     p.report_success();
                     p.observe_header(started.elapsed());
+                    if let Some(h) = s.response_header() {
+                        sticky_learn(&t.upstream, &p, h);
+                    }
                     ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
                         Some(prev) => format!("{prev}, {}", p.label()),
                         None => p.label(),
@@ -898,6 +938,7 @@ impl ProxyHttp for Edge {
     fn init_downstream_modules(&self, modules: &mut pingora::modules::http::HttpModules) {
         // per-response compression (gzip, brotli, zstd) instead of Pingora's default module.
         modules.add_module(Box::new(crate::waf_module::WafBuilder));
+        modules.add_module(Box::new(crate::ext::BodyModuleBuilder));
         modules.add_module(Box::new(crate::subfilter::SubFilterBuilder));
         modules.add_module(Box::new(crate::compress::EdgeCompressBuilder));
     }
@@ -984,20 +1025,19 @@ impl ProxyHttp for Edge {
         let ctx = st.ctx.as_mut().expect("ctx");
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
-        let p = t.upstream.select(&pk, &st.tried).ok_or_else(|| {
-            let mut e = Error::explain(ErrorType::ConnectNoRoute, "no live upstreams");
+        let p = t.upstream.reserve(&pk, &st.tried).await.map_err(|why| {
+            let mut e = Error::explain(ErrorType::ConnectNoRoute, why.to_string());
             e.esource = ErrorSource::Upstream;
             e
         })?;
         st.tried.push(p.addr);
         st.first_try.get_or_insert_with(Instant::now);
         sticky_cookie(ctx, &t.upstream, &p, route.as_deref());
-        p.active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let peer = Self::make_peer(t, &p);
         let a = p.label();
         if let Some(old) = st.peer.replace(p) {
-            old.active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            old.release();
         }
         st.upstream_start = Some(Instant::now());
         let ctx = st.ctx.as_mut().expect("ctx");
@@ -1046,6 +1086,9 @@ impl ProxyHttp for Edge {
     }
 
     async fn upstream_response_filter(&self, _session: &mut Session, resp: &mut ResponseHeader, st: &mut State) -> Result<()> {
+        if let (Some(p), Some(t)) = (&st.peer, &st.target) {
+            sticky_learn(&t.upstream, p, resp);
+        }
         if let Some(p) = &st.peer {
             p.report_success();
             if let Some(s) = st.upstream_start {
@@ -1143,7 +1186,7 @@ impl ProxyHttp for Edge {
             crate::metrics::ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(p) = st.peer.take() {
-            p.active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            p.release();
             if let (None, Some(s)) = (_e, st.upstream_start) {
                 p.observe_last_byte(s.elapsed());
             }
@@ -1218,11 +1261,35 @@ pub fn h2_windows(directives: &[crate::conf::parse::Directive]) -> Result<pingor
     Ok(pingora::apps::H2WindowOptions { stream, connection, adaptive_max: adaptive.then_some(max) })
 }
 
+/// Decision for a response produced by a module hook.
+fn hook_response(ctx: &mut Ctx, r: edge_api::Response) -> Decision {
+    ctx.extra_headers.extend(r.headers);
+    let body = (!r.body.is_empty()).then(|| String::from_utf8_lossy(&r.body).into_owned());
+    Decision::Respond { status: r.status, body, location: None }
+}
+
 /// Hash key and sticky route of the request for the peer selection.
 fn pick_attrs(ctx: &mut Ctx, u: &Upstream) -> (Option<String>, Option<String>) {
+    use crate::engine::vars::Template;
     let key = u.hash_key.as_ref().map(|t| t.eval(ctx));
-    let route = u.sticky.as_ref().map(|s| crate::engine::vars::Template::new(&format!("$cookie_{}", s.cookie)).eval(ctx)).filter(|r| !r.is_empty());
+    let first = |ctx: &mut Ctx, templates: &[String]| templates.iter().map(|t| Template::new(t).eval(ctx)).find(|v| !v.is_empty());
+    let route = if let Some(s) = &u.sticky {
+        Some(Template::new(&format!("$cookie_{}", s.cookie)).eval(ctx)).filter(|r| !r.is_empty())
+    } else if !u.sticky_route.is_empty() {
+        first(ctx, &u.sticky_route)
+    } else if let Some(l) = &u.learn {
+        first(ctx, &l.lookup).and_then(|session| l.route(&session))
+    } else {
+        None
+    };
     (key, route)
+}
+
+/// `sticky learn`: remembers the sessions the peer's response creates.
+fn sticky_learn(u: &Upstream, p: &Peer, resp: &ResponseHeader) {
+    if let Some(l) = &u.learn {
+        l.learn(resp.headers.get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()), &p.route);
+    }
 }
 
 /// `sticky cookie`: a Set-Cookie for the chosen peer when the request did not already name it.

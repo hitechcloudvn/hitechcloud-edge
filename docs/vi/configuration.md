@@ -267,8 +267,8 @@ upstream app {
 }
 ```
 
-- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down]
-  [resolve]`; mặc định `weight=1`, `max_fails=1`, `fail_timeout=10s`, cổng 80. Tên host được phân giải một lần khi
+- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup]
+  [down] [resolve]`; mặc định `weight=1`, `max_fails=1`, `fail_timeout=10s`, cổng 80. Tên host được phân giải một lần khi
   nạp cấu hình, trừ khi có tham số `resolve` (xem [Phân giải lại tên host](#phân-giải-lại-tên-host-resolve)). Các
   tham số khác bị từ chối.
 - `server unix:/run/app.sock;` (từ 1.5.0) là peer lắng nghe trên unix domain socket (`unix:@name` cho namespace
@@ -281,11 +281,12 @@ upstream app {
 | `weight=N` | trọng số tương đối, từ 1 đến 10000 |
 | `max_fails=N` | số lần lỗi trong `fail_timeout` để đánh dấu peer không khả dụng trong `fail_timeout` (mặc định 1; `0` = không đếm lỗi thụ động) |
 | `fail_timeout=T` | cửa sổ đếm lỗi và thời gian giữ trạng thái lỗi thụ động (mặc định `10s`) |
-| `max_conns=N` | giới hạn số request đang hoạt động của peer (`0` = không giới hạn); peer đã chạm giới hạn bị bỏ qua, và khi mọi peer đều chạm giới hạn thì request nhận 502 |
+| `max_conns=N` | giới hạn số request đang hoạt động của peer (`0` = không giới hạn); peer đã chạm giới hạn bị bỏ qua, và khi mọi peer đều chạm giới hạn thì request nhận 502 — hoặc chờ trong `queue` của nhóm (từ 1.5.1) |
 | `slow_start=T` | sau khi peer quay lại (hết `fail_timeout`, hoặc vượt qua kiểm tra sức khoẻ trở lại) trọng số của nó tăng tuyến tính từ 1 lên `weight` trong khoảng `T`; không áp dụng lúc khởi động |
 | `backup` | chỉ dùng khi không còn peer chính nào dùng được |
 | `down` | không bao giờ được dùng (và không được kiểm tra sức khoẻ) |
 | `resolve` | giữ nguyên tên host và tra lại sau mỗi `resolver_interval` |
+| `route=id` | mã route của peer cho `sticky` (chữ, số, `_-.`, tối đa 64 ký tự; mặc định: giá trị băm của địa chỉ). Từ 1.5.1 |
 
 ### Các phương pháp cân bằng tải
 
@@ -325,7 +326,7 @@ upstream app {
 ```
 
 `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name]
-[body=text];` bên trong `upstream` đặt kiểm tra chủ động cho nhóm (`rise=`/`fall=` là tên khác của
+[body=text] [tls] [tls_verify=on|off] [tls_name=name] [tls_trusted_certificate=file];` bên trong `upstream` đặt kiểm tra chủ động cho nhóm (`rise=`/`fall=` là tên khác của
 `passes=`/`fails=`):
 
 - Không có `uri=`: kiểm tra bằng kết nối TCP. Có `uri=`: một request HTTP/1.1 `GET` dạng văn bản thường
@@ -334,8 +335,10 @@ upstream app {
   và, nếu có `body=`, 64 KiB đầu của body chứa đoạn văn bản đó. `host=` và `body=` cần có `uri=`.
 - `port=` kiểm tra một cổng khác của peer (ví dụ một cổng health riêng, không TLS).
 - `fails` lần kiểm tra lỗi liên tiếp đánh dấu peer không khoẻ, `passes` lần thành công liên tiếp đánh dấu lại là khoẻ.
-- Kiểm tra HTTP chỉ dùng văn bản thường: với peer TLS hãy dùng kiểm tra TCP hoặc `port=` của một endpoint health
-  không TLS.
+- `tls` (từ 1.5.1) chạy kiểm tra qua TLS: `GET` HTTPS khi có `uri=`, nếu không thì chỉ bắt tay TLS. Chứng chỉ được
+  xác minh theo kho tin cậy của hệ thống (hoặc `tls_trusted_certificate=`, file PEM đọc khi nạp cấu hình) và tên
+  `tls_name=` (mặc định: `host=`, nếu không có thì địa chỉ peer), trừ khi `tls_verify=off`. Các tham số `tls_*` cần
+  có `tls`. Ví dụ với peer chỉ nói HTTPS: `health_check uri=/healthz tls tls_name=app.example.com;`.
 - Không có directive này, mọi nhóm — kể cả các nhóm ngầm định của `proxy_pass host:port` — được kiểm tra TCP mỗi 5 s
   (thời gian chờ 2 s, `fails=2`, `passes=1`), như trước 1.4.0.
 - Các peer của một nhóm được kiểm tra đồng thời; peer đánh dấu `down` không được kiểm tra.
@@ -358,7 +361,49 @@ client với một peer:
   `expires=` thì đó là cookie phiên.
 - Request có cookie được chuyển tới peer đó khi peer còn dùng được; nếu không, phương pháp thông thường chọn peer và
   một cookie mới được đặt.
-- Chỉ có `sticky cookie`; `sticky route` và `sticky learn` bị từ chối.
+
+`sticky route $biến …;` (từ 1.5.1): biến đầu tiên khác rỗng là mã route của peer — tham số `route=` trên dòng
+`server` của nó. Ứng dụng (hoặc một `map`) quyết định route, ví dụ từ phần đuôi của cookie:
+
+```
+map $cookie_jsessionid $route_cookie { ~.+\.(?P<r>\w+)$ $r; }
+upstream app {
+    sticky route $route_cookie $arg_route;
+    server 192.0.2.10:8080 route=a;
+    server 192.0.2.11:8080 route=b;
+}
+```
+
+`sticky learn create=$upstream_cookie_<tên> lookup=$cookie_<tên> zone=<tên>:<cỡ> [timeout=1h] [header] [sync];`
+(từ 1.5.1): edge học các phiên do ứng dụng tạo. Khi response của một peer đặt cookie có tên trong `create=` (được
+khai báo nhiều `create=`), giá trị đó được ghi nhớ cho peer ấy; request sau có giá trị `lookup=` (giá trị khác rỗng
+đầu tiên) đã biết sẽ tới đúng peer đó khi peer còn dùng được.
+
+- Bảng chứa khoảng `<cỡ> / 128` phiên (tối thiểu 64); mục không dùng trong `timeout` bị quên, và khi bảng đầy thì
+  các mục lâu không dùng nhất bị bỏ trước. Mỗi tiến trình phục vụ có bảng riêng (`sync` không có tác dụng và ghi
+  cảnh báo); `header` được chấp nhận (phiên luôn được học từ header của response).
+- Số phiên đang biết là metric `hitechcloud_edge_upstream_sticky_sessions{upstream,zone}`.
+
+Mỗi nhóm một dòng `sticky`. Request gắn với một peer không dùng được (down, lỗi, chạm `max_conns`) được cân bằng
+bình thường.
+
+### Hàng đợi (`queue`)
+
+```
+upstream app {
+    server 192.0.2.10:8080 max_conns=100;
+    server 192.0.2.11:8080 max_conns=100;
+    queue 500 timeout=30s;
+}
+```
+
+`queue <n> [timeout=60s];` (từ 1.5.1): khi mọi peer dùng được đều chạm `max_conns`, tối đa `n` request chờ một chỗ
+trống thay vì nhận 502 ngay. Request đang chờ được đánh thức khi một request của nhóm kết thúc; nó nhận 502 khi hàng
+đợi đã đầy hoặc không có chỗ trống trong `timeout`. Thời gian chờ không tính vào `proxy_next_upstream_timeout`.
+Hàng đợi cũng áp dụng cho nhóm stream TCP (phiên chờ một chỗ kết nối); phiên UDP không xếp hàng.
+
+Metric: `hitechcloud_edge_upstream_queue_waiting{upstream}` và
+`hitechcloud_edge_upstream_queue_rejected_total{upstream,reason="full"|"timeout"}`.
 
 ### Thử lại (`proxy_next_upstream`)
 

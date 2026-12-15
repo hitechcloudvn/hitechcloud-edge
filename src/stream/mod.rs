@@ -189,6 +189,46 @@ impl Map {
     }
 }
 
+/// `geo [$source] $var { default …; 10.0.0.0/8 …; }` of the stream level: the value of the longest network that
+/// contains the source address (default `$remote_addr`).
+#[derive(Debug)]
+pub struct Geo {
+    pub source: String,
+    nets: Vec<(Cidr, String)>,
+    default: String,
+}
+
+impl Geo {
+    fn build(d: &Directive) -> Result<(String, Geo), String> {
+        let (src, dst) = match d.args.as_slice() {
+            [dst] => ("$remote_addr", dst.as_str()),
+            [src, dst] => (src.as_str(), dst.as_str()),
+            _ => return Err(err(d, "invalid number of arguments in \"geo\"")),
+        };
+        let name = dst.strip_prefix('$').filter(|n| !n.is_empty()).ok_or_else(|| err(d, format!("invalid variable name \"{dst}\"")))?;
+        let mut g = Geo { source: src.to_string(), nets: Vec::new(), default: String::new() };
+        for e in d.children() {
+            match (e.name.as_str(), e.args.as_slice()) {
+                ("default", [v]) => g.default = v.clone(),
+                ("proxy" | "proxy_recursive" | "ranges" | "delete" | "include", _) => return Err(err(e, format!("geo \"{}\" is not supported", e.name))),
+                (k, [v]) => g.nets.push((Cidr::parse(k).ok_or_else(|| err(e, format!("invalid network \"{k}\"")))?, v.clone())),
+                _ => return Err(err(e, "invalid number of the geo parameters")),
+            }
+        }
+        // longest prefix first; the first of equal networks wins
+        g.nets.sort_by_key(|n| std::cmp::Reverse(n.0.prefix_len()));
+        Ok((name.to_string(), g))
+    }
+
+    /// Value for an evaluated source address.
+    pub fn lookup(&self, addr: &str) -> &str {
+        match addr.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+            Ok(ip) => self.nets.iter().find(|(c, _)| c.contains(ip)).map(|(_, v)| v.as_str()).unwrap_or(&self.default),
+            Err(_) => &self.default,
+        }
+    }
+}
+
 /// Counters of one stream server (metrics).
 #[derive(Debug, Default)]
 pub struct Stats {
@@ -238,7 +278,65 @@ pub struct Server {
     pub logs: Vec<(String, Arc<String>)>,
     /// TLS termination configuration (`listen … ssl`).
     pub tls: Option<Arc<rustls::ServerConfig>>,
+    /// TLS to the upstream (`proxy_ssl on`).
+    pub upstream_tls: Option<UpstreamTls>,
+    /// `proxy_upload_rate` / `proxy_download_rate` (size templates, evaluated per session).
+    pub upload_rate: Option<String>,
+    pub download_rate: Option<String>,
+    /// Stream hooks of the compiled-in modules (edge-api `StreamHooks`).
+    pub hooks: Option<crate::ext::StreamPipeline>,
     pub stats: Stats,
+}
+
+/// `proxy_ssl on` settings of a stream server.
+#[derive(Debug)]
+pub struct UpstreamTls {
+    pub config: Arc<rustls::ClientConfig>,
+    /// `proxy_ssl_name` (a template; None = the host of `proxy_pass`).
+    pub name: Option<String>,
+}
+
+fn upstream_tls(ds: &[Directive], stream: &[Directive]) -> Result<Option<UpstreamTls>, String> {
+    if !on_off(&pick(ds, stream, "proxy_ssl"), false)? {
+        return Ok(None);
+    }
+    let arg = |name: &str| pick(ds, stream, name).last().and_then(|d| d.arg(0)).map(str::to_string);
+    let cert = arg("proxy_ssl_certificate");
+    let key = arg("proxy_ssl_certificate_key");
+    let client_cert = match (cert, key) {
+        (Some(c), Some(k)) => Some((c, k)),
+        (None, None) => None,
+        _ => {
+            let d = pick(ds, stream, "proxy_ssl_certificate").into_iter().chain(pick(ds, stream, "proxy_ssl_certificate_key")).next().expect("one of them");
+            return Err(err(d, "\"proxy_ssl_certificate\" and \"proxy_ssl_certificate_key\" go together"));
+        }
+    };
+    let opts = crate::tlsclient::Opts {
+        // verified by default, like proxy_ssl_verify of the HTTP proxy
+        verify: on_off(&pick(ds, stream, "proxy_ssl_verify"), true)?,
+        trusted: arg("proxy_ssl_trusted_certificate"),
+        client_cert,
+        protocols: pick(ds, stream, "proxy_ssl_protocols").last().map(|d| d.args.clone()).unwrap_or_default(),
+        alpn: Vec::new(),
+        sni: on_off(&pick(ds, stream, "proxy_ssl_server_name"), true)?,
+    };
+    let at = pick(ds, stream, "proxy_ssl").last().map(|d| d.at()).unwrap_or_default();
+    let config = crate::tlsclient::config(&opts).map_err(|e| format!("{e} in {at}"))?;
+    Ok(Some(UpstreamTls { config, name: arg("proxy_ssl_name") }))
+}
+
+/// `proxy_upload_rate` / `proxy_download_rate`: a size (`0` = no limit) or a variable.
+fn rate(ds: &[&Directive]) -> Result<Option<String>, String> {
+    match ds.last() {
+        None => Ok(None),
+        Some(d) => {
+            let v = d.arg(0).ok_or_else(|| err(d, format!("invalid \"{}\"", d.name)))?;
+            if !v.contains('$') && crate::content::parse_size(v).is_none() {
+                return Err(err(d, format!("invalid value \"{v}\" in \"{}\"", d.name)));
+            }
+            Ok(Some(v.to_string()).filter(|v| v != "0"))
+        }
+    }
 }
 
 impl std::fmt::Debug for Server {
@@ -253,6 +351,7 @@ pub struct Stream {
     pub servers: Vec<Arc<Server>>,
     pub upstreams: Arc<Upstreams>,
     pub maps: HashMap<String, Map>,
+    pub geos: HashMap<String, Geo>,
     pub zones: HashMap<String, Arc<ConnZone>>,
     pub hostname: String,
 }
@@ -287,7 +386,7 @@ fn on_off(ds: &[&Directive], default: bool) -> Result<bool, String> {
 
 impl Stream {
     /// Builds every `stream` block of the main level. Ok(None) without any.
-    pub fn build(main: &[Directive], hostname: &str) -> Result<Option<Stream>, String> {
+    pub fn build(main: &[Directive], hostname: &str, ext: &crate::ext::Extensions) -> Result<Option<Stream>, String> {
         let blocks: Vec<&Directive> = main.iter().filter(|d| d.name == "stream").collect();
         if blocks.is_empty() {
             return Ok(None);
@@ -295,6 +394,7 @@ impl Stream {
         let all: Vec<Directive> = blocks.iter().flat_map(|b| b.children().iter().cloned()).collect();
         let upstreams = Arc::new(Upstreams::build(&all)?);
         let mut maps = HashMap::new();
+        let mut geos = HashMap::new();
         let mut formats: HashMap<String, Arc<String>> = HashMap::new();
         formats.insert("basic".into(), Arc::new("$remote_addr [$time_local] $protocol $status $bytes_sent $bytes_received $session_time".into()));
         let mut zones = HashMap::new();
@@ -303,6 +403,10 @@ impl Stream {
                 "map" => {
                     let (var, m) = Map::build(d)?;
                     maps.insert(var, m);
+                }
+                "geo" => {
+                    let (var, g) = Geo::build(d)?;
+                    geos.insert(var, g);
                 }
                 "log_format" => {
                     let name = d.arg(0).ok_or_else(|| err(d, "invalid number of arguments in \"log_format\""))?;
@@ -325,7 +429,8 @@ impl Stream {
         let mut servers = Vec::new();
         let mut bound: HashMap<(SocketAddr, bool), String> = HashMap::new();
         for s in all.iter().filter(|d| d.name == "server") {
-            let srv = Self::server(s, &all, &formats, &zones, &upstreams)?;
+            let mut srv = Self::server(s, &all, &formats, &zones, &upstreams)?;
+            srv.hooks = ext.stream_pipeline(s, &all)?;
             for l in &srv.listens {
                 if let Some(other) = bound.insert((l.addr, l.udp), srv.name.clone()) {
                     return Err(err(s, format!("duplicate stream listen {}{} (also in the server of {other})", l.addr, if l.udp { " udp" } else { "" })));
@@ -333,7 +438,7 @@ impl Stream {
             }
             servers.push(Arc::new(srv));
         }
-        Ok(Some(Stream { servers, upstreams, maps, zones, hostname: hostname.to_string() }))
+        Ok(Some(Stream { servers, upstreams, maps, geos, zones, hostname: hostname.to_string() }))
     }
 
     fn server(
@@ -413,6 +518,10 @@ impl Stream {
         } else {
             None
         };
+        let upstream_tls = upstream_tls(ds, stream)?;
+        if upstream_tls.is_some() && listens.iter().any(|l| l.udp) {
+            return Err(err(s, "\"proxy_ssl\" cannot be used with \"listen … udp\" (no DTLS)"));
+        }
         let name = format!("{}{}", listens[0].addr, if listens[0].udp { "/udp" } else { "" });
         Ok(Server {
             name,
@@ -432,6 +541,10 @@ impl Stream {
             rules,
             logs,
             tls,
+            upstream_tls,
+            upload_rate: rate(&pick(ds, stream, "proxy_upload_rate"))?,
+            download_rate: rate(&pick(ds, stream, "proxy_download_rate"))?,
+            hooks: None,
             stats: Stats::default(),
         })
     }
@@ -519,6 +632,8 @@ pub struct Session {
     pub upstream_connect_ms: Vec<u128>,
     pub upstream_sent: u64,
     pub upstream_received: u64,
+    /// Variables set by module hooks.
+    pub vars: HashMap<String, String>,
 }
 
 impl Session {
@@ -541,6 +656,7 @@ impl Session {
             upstream_connect_ms: Vec::new(),
             upstream_sent: 0,
             upstream_received: 0,
+            vars: HashMap::new(),
         }
     }
 }
@@ -588,6 +704,7 @@ pub fn var(st: &Stream, s: &Session, name: &str, depth: u8) -> String {
         "proxy_protocol_port" => s.proxy_protocol.map(|p| p.src.port().to_string()).unwrap_or_default(),
         "proxy_protocol_server_addr" => s.proxy_protocol.map(|p| p.dst.ip().to_string()).unwrap_or_default(),
         "proxy_protocol_server_port" => s.proxy_protocol.map(|p| p.dst.port().to_string()).unwrap_or_default(),
+        _ if s.vars.contains_key(name) => s.vars[name].clone(),
         _ => match st.maps.get(name) {
             Some(m) if depth < 8 => {
                 let v = render(&m.source, &mut |n| var(st, s, n, depth + 1));
@@ -598,8 +715,53 @@ pub fn var(st: &Stream, s: &Session, name: &str, depth: u8) -> String {
                     out.to_string()
                 }
             }
-            _ => String::new(),
+            _ => match st.geos.get(name) {
+                Some(g) if depth < 8 => {
+                    let src = render(&g.source, &mut |n| var(st, s, n, depth + 1));
+                    let out = g.lookup(&src);
+                    if out.contains('$') {
+                        render(out, &mut |n| var(st, s, n, depth + 1))
+                    } else {
+                        out.to_string()
+                    }
+                }
+                _ => String::new(),
+            },
         },
+    }
+}
+
+/// [`edge_api::StreamSession`] over a session.
+pub struct Hooked<'a> {
+    pub st: &'a Stream,
+    pub s: &'a mut Session,
+}
+
+impl edge_api::StreamSession for Hooked<'_> {
+    fn client_addr(&self) -> SocketAddr {
+        self.s.client
+    }
+    fn local_addr(&self) -> SocketAddr {
+        self.s.local
+    }
+    fn protocol(&self) -> &str {
+        if self.s.udp {
+            "UDP"
+        } else {
+            "TCP"
+        }
+    }
+    fn server_name(&self) -> &str {
+        match &self.s.hello {
+            Some(h) if !h.server_name.is_empty() => &h.server_name,
+            _ => &self.s.ssl_server_name,
+        }
+    }
+    fn var(&mut self, name: &str) -> Option<String> {
+        Some(var(self.st, self.s, name.trim_start_matches('$'), 0))
+    }
+    fn set_var(&mut self, name: &str, value: &str) {
+        self.s.vars.insert(name.trim_start_matches('$').to_string(), value.to_string());
     }
 }
 
@@ -717,7 +879,7 @@ mod tests {
 
     fn build(src: &str) -> Result<Option<Stream>, String> {
         let tree = crate::conf::parse::parse_text(src, "t", Path::new("/tmp")).map_err(|e| e.to_string())?;
-        Stream::build(&tree, "h")
+        Stream::build(&tree, "h", &crate::ext::Extensions::default())
     }
 
     #[test]

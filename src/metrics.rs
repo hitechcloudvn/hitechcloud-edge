@@ -219,6 +219,16 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
                 u.retries.limited_count(lim)
             );
         }
+        // `queue`: requests waiting for a peer below max_conns, and those refused (queue full / wait timed out)
+        if let Some(q) = &u.queue {
+            let n = &u.name;
+            let _ = writeln!(o, "hitechcloud_edge_upstream_queue_waiting{{upstream=\"{n}\"}} {}", l(&q.waiting));
+            let _ = writeln!(o, "hitechcloud_edge_upstream_queue_rejected_total{{upstream=\"{n}\",reason=\"full\"}} {}", l(&q.overflows));
+            let _ = writeln!(o, "hitechcloud_edge_upstream_queue_rejected_total{{upstream=\"{n}\",reason=\"timeout\"}} {}", l(&q.timeouts));
+        }
+        if let Some(lr) = &u.learn {
+            let _ = writeln!(o, "hitechcloud_edge_upstream_sticky_sessions{{upstream=\"{}\",zone=\"{}\"}} {}", u.name, lr.zone, lr.sessions());
+        }
     }
     // modules (edge-api): identity, hook calls, direct responses of access hooks, caught panics
     for (i, (id, version, krate, api)) in rt.ext.info.iter().enumerate() {
@@ -227,8 +237,11 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_module_info{{{m},version=\"{version}\",crate=\"{krate}\",api=\"{api}\"}} 1");
         let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"access\"}} {}", l(&st.access_calls));
         let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"response_headers\"}} {}", l(&st.header_calls));
+        let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"request_body\"}} {}", l(&st.body_calls));
         let _ = writeln!(o, "hitechcloud_edge_module_responses_total{{{m}}} {}", l(&st.access_responses));
         let _ = writeln!(o, "hitechcloud_edge_module_panics_total{{{m}}} {}", l(&st.panics));
+        let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"stream_connect\"}} {}", l(&st.stream_calls));
+        let _ = writeln!(o, "hitechcloud_edge_module_stream_rejects_total{{{m}}} {}", l(&st.stream_rejects));
     }
     if let Some(a) = &rt.acme {
         a.metrics(&mut o);

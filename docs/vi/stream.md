@@ -106,17 +106,61 @@ Directive đặt ở khối `stream` (mặc định cho mọi server) hoặc tro
 | `log_format <tên> <chuỗi>…` | `basic` | (mức stream) định dạng access log |
 | `access_log <đường dẫn> [<định dạng>] \| off` | không có | access log của stream (không ghi nếu không khai báo) |
 | `map <nguồn> $<biến> { … }` | — | (mức stream) `hostnames`, khớp chính xác, `.đuôi` / `*.đuôi`, `đầu.*`, `~regex`, `~*regex`, `default` |
+| `geo [<nguồn>] $<biến> { … }` | — | (mức stream) giá trị của mạng dài nhất chứa địa chỉ nguồn (mặc định `$remote_addr`); `default`; CIDR hoặc địa chỉ đơn. Từ 1.5.1 |
 | `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | — | kết thúc TLS (`listen … ssl`) |
+| `proxy_ssl on \| off` | `off` | TLS tới upstream (chỉ TCP). Từ 1.5.1 |
+| `proxy_ssl_verify on \| off` | `on` | xác minh chứng chỉ upstream (chuỗi và tên) |
+| `proxy_ssl_trusted_certificate <file>` | kho tin cậy hệ thống | file PEM các chứng chỉ CA tin cậy |
+| `proxy_ssl_name <tên>` | host của `proxy_pass` | tên được xác minh và gửi làm SNI (được dùng biến) |
+| `proxy_ssl_server_name on \| off` | `on` | gửi tên làm SNI |
+| `proxy_ssl_certificate <file>`, `proxy_ssl_certificate_key <file>` | — | chứng chỉ client trình cho upstream |
+| `proxy_ssl_protocols <TLSv1.2> <TLSv1.3>` | cả hai | phiên bản giao thức đề nghị |
+| `proxy_upload_rate <tốc độ>` | `0` | client → upstream, byte mỗi giây cho mỗi phiên (hậu tố `k`/`m`, hoặc một biến). Từ 1.5.1 |
+| `proxy_download_rate <tốc độ>` | `0` | upstream → client, byte mỗi giây cho mỗi phiên. Từ 1.5.1 |
 
 Chấp nhận nhưng không có tác dụng (edge làm cách khác): `tcp_nodelay` (luôn bật), `proxy_buffer_size`,
-`preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, các cỡ bảng băm. Chưa hỗ trợ (cảnh báo khi nạp):
-`proxy_download_rate`, `proxy_upload_rate`, `proxy_ssl` (TLS tới upstream), `proxy_bind`, `geo`.
+`preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`,
+`proxy_ssl_verify_depth`, các cỡ bảng băm. Chưa hỗ trợ (cảnh báo khi nạp): `proxy_bind`.
+
+### TLS tới upstream (`proxy_ssl`)
+
+```
+stream {
+    upstream db_tls { server 192.0.2.20:5433; server 192.0.2.21:5433; }
+    server {
+        listen 5432;
+        proxy_pass db_tls;
+        proxy_ssl on;
+        proxy_ssl_name db.internal.example;
+        proxy_ssl_trusted_certificate /etc/hitechcloud-edge/ssl/internal-ca.pem;
+    }
+}
+```
+
+- Chứng chỉ mặc định được xác minh — giống `proxy_ssl_verify` của proxy HTTP từ 1.4.0 — theo kho tin cậy hệ thống
+  hoặc `proxy_ssl_trusted_certificate`, và tên `proxy_ssl_name` (mặc định: phần host của `proxy_pass`, tức tên nhóm
+  hoặc địa chỉ). Upstream dùng chứng chỉ tự ký cần đưa chứng chỉ vào `proxy_ssl_trusted_certificate` hoặc đặt
+  `proxy_ssl_verify off`.
+- Bắt tay TLS là một phần của lần thử kết nối: bắt tay lỗi tính là peer lỗi và peer kế tiếp được thử
+  (`proxy_next_upstream`), trong giới hạn `proxy_connect_timeout`.
+- Với `proxy_protocol on`, header PROXY được gửi dạng rõ trước khi bắt tay TLS.
+- Với `ssl_preread`, ClientHello của client đọc để định tuyến được chuyển tiếp bên trong phiên TLS mới — chỉ hợp lý
+  khi client nói giao thức khác TLS với edge; để mã hoá lại TLS, hãy kết thúc TLS bằng `listen … ssl` trước.
+- Không dùng được `proxy_ssl` trong server UDP (không có DTLS).
+
+### Giới hạn băng thông
+
+`proxy_upload_rate` và `proxy_download_rate` giới hạn từng phiên riêng (token bucket mỗi chiều, cho phép dồn một
+giây). Với TCP, edge ngừng đọc từ bên gửi cho tới khi tốc độ cho phép, nên bên gửi bị chậm lại nhờ kiểm soát luồng
+của TCP. Với UDP, câu trả lời của upstream được giãn nhịp; datagram của client vượt `proxy_upload_rate` bị bỏ. Giá trị
+có biến được tính một lần khi phiên bắt đầu (ví dụ kết quả `map` hoặc `geo`: `proxy_download_rate $rate;`).
 
 ## Nhóm upstream
 
 `upstream <tên> { … }` trong `stream` nhận `server <địa chỉ> [weight= max_fails= fail_timeout= max_conns=
 slow_start= backup down resolve]`, `hash <khoá> [consistent]` (khoá dùng biến stream, ví dụ `$remote_addr`),
-`least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval`, `zone` (chấp nhận). Chi tiết từng
+`least_conn`, `random [two [least_conn]]`, `health_check` (TCP, HTTP hoặc — với `tls` — kiểm tra TLS / HTTPS),
+`resolver_interval`, `queue` (phiên TCP chờ peer dưới `max_conns`), `zone` (chấp nhận). Chi tiết từng
 thuật toán ở [Cấu hình](configuration.md#upstream-và-cân-bằng-tải).
 
 - Kiểm tra thụ động: kết nối lỗi được tính vào `max_fails` trong `fail_timeout`; lỗi socket UDP (ICMP port
@@ -133,8 +177,9 @@ thuật toán ở [Cấu hình](configuration.md#upstream-và-cân-bằng-tải)
 `$connection`, `$hostname`, `$pid`, `$time_local`, `$time_iso8601`, `$msec`, `$ssl_preread_server_name`,
 `$ssl_preread_alpn_protocols`, `$ssl_preread_protocol`, `$ssl_server_name`, `$ssl_protocol`, `$ssl_cipher`,
 `$upstream_addr`, `$upstream_connect_time`, `$upstream_bytes_sent`, `$upstream_bytes_received`,
-`$proxy_protocol_addr`, `$proxy_protocol_port`, `$proxy_protocol_server_addr`, `$proxy_protocol_server_port`, và
-các biến `map` của khối stream.
+`$proxy_protocol_addr`, `$proxy_protocol_port`, `$proxy_protocol_server_addr`, `$proxy_protocol_server_port`, các
+biến `map` và `geo` của khối stream, và biến do module đặt (`StreamSession::set_var`, xem
+[Mở rộng](extensions.md)).
 
 Mã trạng thái phiên: `200` kết thúc bình thường, `400` preread hỏng (không nhận được ClientHello đúng hạn), `403` bị
 `allow`/`deny` từ chối, `500` lỗi nội bộ, `502` không kết nối được peer nào, `503` bị `limit_conn` từ chối.
@@ -155,6 +200,6 @@ gói mới cho cả hai tới khi tiến trình cũ thoát, tiến trình cũ v�
 
 ## Giới hạn của phiên bản này
 
-- Chưa có TLS tới upstream (`proxy_ssl`), giới hạn băng thông, `geo` trong `stream`.
+- Chưa có `proxy_bind`; không có DTLS (`proxy_ssl` chỉ cho TCP).
 - PROXY protocol chỉ gửi cho TCP.
 - Mỗi socket một server; một cổng không dùng chung được giữa server stream và server HTTP.

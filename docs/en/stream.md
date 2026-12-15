@@ -106,17 +106,63 @@ Directives may be written in the `stream` block (default for all its servers) or
 | `log_format <name> <text>…` | `basic` | (stream level) access log format |
 | `access_log <path> [<format>] \| off` | none | stream access log (no log unless set) |
 | `map <source> $<variable> { … }` | — | (stream level) `hostnames`, exact, `.suffix` / `*.suffix`, `prefix.*`, `~regex`, `~*regex`, `default` |
+| `geo [<source>] $<variable> { … }` | — | (stream level) value of the longest network containing the source address (default `$remote_addr`); `default`; CIDR or single addresses. Since 1.5.1 |
 | `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | — | TLS termination (`listen … ssl`) |
+| `proxy_ssl on \| off` | `off` | TLS to the upstream (TCP only). Since 1.5.1 |
+| `proxy_ssl_verify on \| off` | `on` | verify the upstream certificate (chain and name) |
+| `proxy_ssl_trusted_certificate <file>` | system trust store | PEM file of trusted CA certificates |
+| `proxy_ssl_name <name>` | host of `proxy_pass` | name verified and sent as SNI (variables allowed) |
+| `proxy_ssl_server_name on \| off` | `on` | send the name as SNI |
+| `proxy_ssl_certificate <file>`, `proxy_ssl_certificate_key <file>` | — | client certificate presented to the upstream |
+| `proxy_ssl_protocols <TLSv1.2> <TLSv1.3>` | both | protocol versions offered |
+| `proxy_upload_rate <rate>` | `0` | client → upstream, bytes per second per session (`k`/`m` suffixes, or a variable). Since 1.5.1 |
+| `proxy_download_rate <rate>` | `0` | upstream → client, bytes per second per session. Since 1.5.1 |
 
 Accepted without effect (the edge does it another way): `tcp_nodelay` (always on), `proxy_buffer_size`,
-`preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, hash sizes. Not implemented yet (a warning at
-load time): `proxy_download_rate`, `proxy_upload_rate`, `proxy_ssl` (TLS towards the upstream), `proxy_bind`, `geo`.
+`preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`,
+`proxy_ssl_verify_depth`, hash sizes. Not implemented yet (a warning at load time): `proxy_bind`.
+
+### TLS to the upstream (`proxy_ssl`)
+
+```
+stream {
+    upstream db_tls { server 192.0.2.20:5433; server 192.0.2.21:5433; }
+    server {
+        listen 5432;
+        proxy_pass db_tls;
+        proxy_ssl on;
+        proxy_ssl_name db.internal.example;
+        proxy_ssl_trusted_certificate /etc/hitechcloud-edge/ssl/internal-ca.pem;
+    }
+}
+```
+
+- The certificate is verified by default — like `proxy_ssl_verify` of the HTTP proxy since 1.4.0 — against the
+  system trust store or `proxy_ssl_trusted_certificate`, and the name `proxy_ssl_name` (default: the host part of
+  `proxy_pass`, i.e. the group name or the address). An upstream with a self-signed certificate needs its
+  certificate in `proxy_ssl_trusted_certificate` or `proxy_ssl_verify off`.
+- The handshake is part of the connection attempt: a failed handshake counts as a failed peer and the next peer is
+  tried (`proxy_next_upstream`), within `proxy_connect_timeout`.
+- With `proxy_protocol on`, the PROXY header is sent in clear before the TLS handshake.
+- With `ssl_preread`, the client's ClientHello read for routing is forwarded inside the new TLS session — this
+  only makes sense when the client speaks a protocol other than TLS to the edge; to re-encrypt TLS, terminate it
+  with `listen … ssl` first.
+- `proxy_ssl` cannot be used in a UDP server (no DTLS).
+
+### Bandwidth limits
+
+`proxy_upload_rate` and `proxy_download_rate` limit each session separately (a token bucket per direction that
+allows one second's worth as a burst). Over TCP the edge stops reading from the sender until the rate allows it, so
+the sender is slowed down by TCP flow control. Over UDP, replies of the upstream are paced; client datagrams above
+`proxy_upload_rate` are dropped. A value with variables is evaluated once when the session starts (for example a
+`map` or `geo` result: `proxy_download_rate $rate;`).
 
 ## Upstream groups
 
 `upstream <name> { … }` inside `stream` accepts `server <address> [weight= max_fails= fail_timeout= max_conns=
 slow_start= backup down resolve]`, `hash <key> [consistent]` (key with stream variables, e.g. `$remote_addr`),
-`least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval`, `zone` (accepted). Details of each
+`least_conn`, `random [two [least_conn]]`, `health_check` (TCP, HTTP or — with `tls` — TLS / HTTPS checks),
+`resolver_interval`, `queue` (TCP sessions wait for a peer below `max_conns`), `zone` (accepted). Details of each
 method are in [Configuration](configuration.md#upstreams-and-load-balancing).
 
 - Passive checks: a failed connection counts against `max_fails` within `fail_timeout`; a UDP socket error
@@ -134,7 +180,8 @@ milliseconds), `$connection`, `$hostname`, `$pid`, `$time_local`, `$time_iso8601
 `$ssl_preread_server_name`, `$ssl_preread_alpn_protocols`, `$ssl_preread_protocol`, `$ssl_server_name`,
 `$ssl_protocol`, `$ssl_cipher`, `$upstream_addr`, `$upstream_connect_time`, `$upstream_bytes_sent`,
 `$upstream_bytes_received`, `$proxy_protocol_addr`, `$proxy_protocol_port`, `$proxy_protocol_server_addr`,
-`$proxy_protocol_server_port`, and the `map` variables of the stream block.
+`$proxy_protocol_server_port`, the `map` and `geo` variables of the stream block, and variables set by modules
+(`StreamSession::set_var`, see [Extensions](extensions.md)).
 
 Session status codes: `200` normal end, `400` bad preread (not a ClientHello in time), `403` refused by
 `allow`/`deny`, `500` internal error, `502` no peer could be reached, `503` refused by `limit_conn`.
@@ -156,6 +203,6 @@ old one keeps answering the sessions it holds.
 
 ## Limits of this version
 
-- No TLS towards the upstream (`proxy_ssl`), no bandwidth limits, no `geo` in `stream`.
+- No `proxy_bind`; no DTLS (`proxy_ssl` is TCP only).
 - PROXY protocol is sent for TCP only.
 - One server per socket; a port cannot be shared between a stream server and an HTTP server.

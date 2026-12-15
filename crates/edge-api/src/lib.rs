@@ -380,6 +380,55 @@ pub trait Instance: Send + Sync + 'static {
     fn on_event(&self, event: &Event) {
         let _ = event;
     }
+    /// Hooks for a stream (TCP/UDP) server, compiled once at load time from its directives (`scope`: the server
+    /// block, then the `stream` block). `None` = the module does nothing there. Added in edge-api 0.1.3.
+    fn stream_hooks(&self, scope: &Scope) -> Result<Option<Arc<dyn StreamHooks>>, ConfigError> {
+        let _ = scope;
+        Ok(None)
+    }
+}
+
+/// A stream (layer 4) session as module hooks see it. Added in edge-api 0.1.3.
+pub trait StreamSession: Send {
+    /// Client address (from the PROXY protocol header when the listener accepts one).
+    fn client_addr(&self) -> SocketAddr;
+    /// Local address of the accepted connection.
+    fn local_addr(&self) -> SocketAddr;
+    /// `TCP` or `UDP`.
+    fn protocol(&self) -> &str;
+    /// Server name of the client's TLS ClientHello (`ssl_preread`) or of the terminated TLS session, else empty.
+    fn server_name(&self) -> &str;
+    /// A stream variable (`$remote_addr`, `$ssl_preread_server_name`, a `map` / `geo` variable…).
+    fn var(&mut self, name: &str) -> Option<String>;
+    /// Sets a variable of the session (read by `proxy_pass $name`, `map`, logs). Names without `$`.
+    fn set_var(&mut self, name: &str, value: &str);
+}
+
+/// Outcome of [`StreamHooks::on_stream_connect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamFlow {
+    /// Go on (next module, then the proxy).
+    Continue,
+    /// Close the session (logged with status 403).
+    Reject,
+}
+
+/// Hooks of a module for stream sessions. Every method has a default that does nothing. A panic is caught: the
+/// session is closed and `hitechcloud_edge_module_panics_total{module}` counts it. Added in edge-api 0.1.3.
+#[async_trait]
+pub trait StreamHooks: Send + Sync + 'static {
+    /// After `allow`/`deny`, the connection limits and `ssl_preread`, before the upstream is chosen.
+    async fn on_stream_connect(&self, s: &mut dyn StreamSession) -> StreamFlow {
+        let _ = s;
+        StreamFlow::Continue
+    }
+
+    /// The session ended: its status (200, 400, 403, 500, 502, 503) and the bytes received from and sent to the
+    /// client.
+    fn on_stream_close(&self, s: &mut dyn StreamSession, status: u16, received: u64, sent: u64) {
+        let _ = (s, status, received, sent);
+    }
 }
 
 /// An event of the edge's internal bus (see [`Instance::on_event`]).
@@ -519,6 +568,43 @@ pub trait Hooks: Send + Sync + 'static {
     fn on_response_headers(&self, x: &mut dyn Exchange, resp: &mut dyn ResponseHeaders) {
         let _ = (x, resp);
     }
+
+    /// Whether the hook wants the whole request body ([`Hooks::on_request_body`]): `Some(limit)` = the edge reads the
+    /// body completely before the content phase, at most `limit` bytes (a larger body is answered with 413). The
+    /// request is then passed upstream with the (possibly changed) body and a recomputed `Content-Length`.
+    fn request_body_limit(&self) -> Option<usize> {
+        None
+    }
+
+    /// The complete request body, after [`Hooks::on_access`] (only when [`Hooks::request_body_limit`] is `Some`). The
+    /// hook may change it in place or answer instead.
+    async fn on_request_body(&self, x: &mut dyn Exchange, body: &mut Vec<u8>) -> Flow {
+        let _ = (x, body);
+        Flow::Continue
+    }
+
+    /// Called once per response right after [`Hooks::on_response_headers`]. `has_body` is false for responses that
+    /// carry no body (`HEAD`, 1xx, 204, 304). A returned filter receives the whole response body once it is complete
+    /// (the `Content-Length` header is removed: the body is sent chunked or framed by HTTP/2 and HTTP/3).
+    fn response_body(&self, x: &mut dyn Exchange, has_body: bool) -> Option<Box<dyn BodyFilter>> {
+        let _ = (x, has_body);
+        None
+    }
+}
+
+/// A filter over one complete response body (see [`Hooks::response_body`]).
+pub trait BodyFilter: Send + 'static {
+    /// Largest body the filter accepts. A longer body is passed on unchanged and [`BodyFilter::on_overflow`] is
+    /// called instead of [`BodyFilter::on_body`].
+    fn limit(&self) -> usize {
+        1 << 20
+    }
+
+    /// The complete body; may be changed in place.
+    fn on_body(&mut self, body: &mut Vec<u8>);
+
+    /// The body exceeded [`BodyFilter::limit`] and was passed on unchanged.
+    fn on_overflow(&mut self) {}
 }
 
 /// A DNS provider for ACME DNS-01 challenges: creates and deletes the `_acme-challenge` TXT records.

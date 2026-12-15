@@ -1,5 +1,6 @@
-//! TCP sessions of a stream server: access rules, connection limits, `ssl_preread`, peer selection with
-//! `proxy_next_upstream`, PROXY protocol to the upstream, then a byte pump with the `proxy_timeout` idle limit.
+//! TCP sessions of a stream server: access rules, connection limits, module hooks, `ssl_preread`, peer selection
+//! with `proxy_next_upstream`, PROXY protocol and TLS (`proxy_ssl`) to the upstream, then a byte pump with the
+//! `proxy_timeout` idle limit and the `proxy_upload_rate` / `proxy_download_rate` bandwidth limits.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,6 +37,15 @@ impl Drop for Active<'_> {
     }
 }
 
+/// Releases the peer (active-session count) when the session ends.
+struct Release<'a>(&'a crate::proxy::upstream::Peer);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 #[async_trait]
 impl pingora::apps::ServerApp for App {
     async fn process_new(self: &Arc<Self>, mut io: pingora::protocols::Stream, _shutdown: &ShutdownWatch) -> Option<pingora::protocols::Stream> {
@@ -59,6 +69,10 @@ impl pingora::apps::ServerApp for App {
         srv.stats.active.fetch_add(1, Ordering::Relaxed);
         let _active = Active(&srv.stats.active);
         s.status = self.session(&mut io, &mut s).await;
+        if let Some(h) = &srv.hooks {
+            let (status, received, sent) = (s.status, s.received, s.sent);
+            h.close(&mut super::Hooked { st: &self.stream, s: &mut s }, status, received, sent);
+        }
         srv.stats.finish(s.status, s.received, s.sent);
         srv.log(&self.stream, &s);
         let _ = AsyncWriteExt::shutdown(&mut io).await;
@@ -75,17 +89,6 @@ impl App {
             return 403;
         }
         let Some(_guard) = srv.acquire(st, s) else { return 503 };
-        if let Some(text) = &srv.ret {
-            let text = render(text, &mut |n| var(st, s, n, 0));
-            return match io.write_all(text.as_bytes()).await {
-                Ok(()) => {
-                    let _ = io.flush().await;
-                    s.sent = text.len() as u64;
-                    200
-                }
-                Err(_) => 500,
-            };
-        }
         // ClientHello bytes read for ssl_preread are forwarded to the upstream first.
         let mut first = Vec::new();
         if srv.preread {
@@ -96,6 +99,22 @@ impl App {
                 Err(_) => return 400,
             }
             s.received = first.len() as u64;
+        }
+        if let Some(h) = &srv.hooks {
+            if !h.connect(&mut super::Hooked { st, s }).await {
+                return 403;
+            }
+        }
+        if let Some(text) = &srv.ret {
+            let text = render(text, &mut |n| var(st, s, n, 0));
+            return match io.write_all(text.as_bytes()).await {
+                Ok(()) => {
+                    let _ = io.flush().await;
+                    s.sent = text.len() as u64;
+                    200
+                }
+                Err(_) => 500,
+            };
         }
         let Some(pass) = &srv.pass else { return 500 };
         let target = if pass.contains('$') { render(pass, &mut |n| var(st, s, n, 0)) } else { pass.clone() };
@@ -126,13 +145,33 @@ impl App {
                 break;
             }
             let pick = Pick { client: s.client.ip(), key: key.as_deref(), route: None };
-            let Some(peer) = up.select(&pick, &tried) else { break };
+            // the slot is taken here (atomically) and released on a failed attempt or at the session end
+            let Ok(peer) = up.reserve(&pick, &tried).await else { break };
             tried.push(peer.addr);
             peer.requests.fetch_add(1, Ordering::Relaxed);
             let t0 = Instant::now();
             s.upstream_addr.push(peer.label());
-            match tokio::time::timeout(srv.connect_timeout, connect(peer.addr)).await {
-                Ok(Ok(c)) => {
+            let setup = async {
+                let mut c = connect(peer.addr).await?;
+                // the PROXY protocol header goes first, in clear, before a TLS handshake
+                let mut sent = 0;
+                if let Some(v) = srv.send_proxy_protocol {
+                    let h = crate::proxyproto::header(v, s.client, s.proxy_protocol.map(|p| p.dst).unwrap_or(s.local), false);
+                    c.write_all(&h).await?;
+                    sent = h.len() as u64;
+                }
+                if let Some(tls) = &srv.upstream_tls {
+                    let name = match &tls.name {
+                        Some(t) => render(t, &mut |n| var(st, s, n, 0)),
+                        None => default_tls_name(&target),
+                    };
+                    c = Box::new(crate::tlsclient::connect(tls.config.clone(), &name, c).await?);
+                }
+                Ok::<_, std::io::Error>((c, sent))
+            };
+            match tokio::time::timeout(srv.connect_timeout, setup).await {
+                Ok(Ok((c, sent))) => {
+                    s.upstream_sent += sent;
                     s.upstream_connect_ms.push(t0.elapsed().as_millis());
                     peer.report_success();
                     conn = Some((c, peer));
@@ -140,6 +179,7 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     log::error!("stream {}: connect() to {} failed: {e}", srv.name, peer.label());
+                    peer.release();
                     peer.report_failure();
                     if attempt + 1 < tries {
                         up.retries.retried(RetryReason::Error);
@@ -147,6 +187,7 @@ impl App {
                 }
                 Err(_) => {
                     log::error!("stream {}: upstream {} timed out while connecting", srv.name, peer.label());
+                    peer.release();
                     peer.report_failure();
                     if attempt + 1 < tries {
                         up.retries.retried(RetryReason::Timeout);
@@ -155,15 +196,7 @@ impl App {
             }
         }
         let Some((mut upc, peer)) = conn else { return 502 };
-        peer.active.fetch_add(1, Ordering::Relaxed);
-        let _peer_active = Active(&peer.active);
-        if let Some(v) = srv.send_proxy_protocol {
-            let h = crate::proxyproto::header(v, s.client, s.proxy_protocol.map(|p| p.dst).unwrap_or(s.local), false);
-            if upc.write_all(&h).await.is_err() {
-                return 502;
-            }
-            s.upstream_sent += h.len() as u64;
-        }
+        let _peer_active = Release(&peer);
         if !first.is_empty() {
             if upc.write_all(&first).await.is_err() {
                 return 502;
@@ -171,7 +204,9 @@ impl App {
             s.upstream_sent += first.len() as u64;
         }
         let _ = upc.flush().await;
-        let (up_bytes, down_bytes) = pump(io, &mut upc, srv.timeout).await;
+        let rate = |t: &Option<String>| t.as_ref().map(|t| render(t, &mut |n| var(st, s, n, 0))).and_then(|v| crate::content::parse_size(&v)).unwrap_or(0);
+        let rates = Rates { up: rate(&srv.upload_rate), down: rate(&srv.download_rate) };
+        let (up_bytes, down_bytes) = pump(io, &mut upc, srv.timeout, rates).await;
         s.received += up_bytes;
         s.upstream_sent += up_bytes;
         s.sent += down_bytes;
@@ -198,6 +233,18 @@ async fn read_hello(io: &mut pingora::protocols::Stream, buf: &mut Vec<u8>) -> s
     }
 }
 
+/// Server name of `proxy_ssl` without `proxy_ssl_name`: the host of `proxy_pass` (a group name, a host name or an
+/// address).
+fn default_tls_name(target: &str) -> String {
+    if let Ok(a) = target.parse::<SocketAddr>() {
+        return a.ip().to_string();
+    }
+    match target.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() && !h.contains(':') => h.to_string(),
+        _ => target.to_string(),
+    }
+}
+
 async fn connect(addr: SocketAddr) -> std::io::Result<Box<dyn Io>> {
     if let Some(path) = crate::proxy::upstream::unix_path(&addr) {
         return Ok(Box::new(tokio::net::UnixStream::connect(path).await?));
@@ -207,21 +254,98 @@ async fn connect(addr: SocketAddr) -> std::io::Result<Box<dyn Io>> {
     Ok(Box::new(c))
 }
 
+/// Bandwidth limits of a session in bytes per second (0 = none): client → upstream, upstream → client.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rates {
+    pub up: u64,
+    pub down: u64,
+}
+
+/// Token bucket of one direction: `rate` bytes per second, bursts up to one second's worth.
+#[derive(Debug)]
+pub struct Pace {
+    rate: u64,
+    tokens: f64,
+    last: Instant,
+}
+
+impl Pace {
+    pub fn new(rate: u64) -> Pace {
+        Pace { rate, tokens: rate as f64, last: Instant::now() }
+    }
+
+    fn refill(&mut self) {
+        let now = Instant::now();
+        self.tokens = (self.tokens + self.rate as f64 * now.duration_since(self.last).as_secs_f64()).min(self.rate as f64);
+        self.last = now;
+    }
+
+    /// Takes `n` bytes; returns how long to wait before the next transfer (zero without a limit).
+    pub fn take(&mut self, n: usize) -> Duration {
+        if self.rate == 0 {
+            return Duration::ZERO;
+        }
+        self.refill();
+        self.tokens -= n as f64;
+        if self.tokens >= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(-self.tokens / self.rate as f64)
+        }
+    }
+
+    /// Takes `n` bytes only if they fit now (datagrams over the limit are dropped).
+    pub fn admit(&mut self, n: usize) -> bool {
+        if self.rate == 0 {
+            return true;
+        }
+        self.refill();
+        if self.tokens >= n as f64 {
+            self.tokens -= n as f64;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Read size that keeps one transfer within a second's worth of the rate.
+    fn chunk(&self, max: usize) -> usize {
+        if self.rate == 0 {
+            max
+        } else {
+            (self.rate as usize).clamp(1, max)
+        }
+    }
+}
+
+/// Sleeps until `t`, or forever without one.
+async fn resume(t: Option<tokio::time::Instant>) {
+    match t {
+        Some(t) => tokio::time::sleep_until(t).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Copies both ways until both sides are closed or nothing moves for `idle`. Returns (client→upstream,
 /// upstream→client) byte counts. A side that closes its write half gets the other side's write half closed
-/// (half-close is passed on).
-pub async fn pump<A, B>(a: &mut A, b: &mut B, idle: Duration) -> (u64, u64)
+/// (half-close is passed on). `rates` paces each direction.
+pub async fn pump<A, B>(a: &mut A, b: &mut B, idle: Duration, rates: Rates) -> (u64, u64)
 where
     A: AsyncRead + AsyncWrite + Unpin + ?Sized,
     B: AsyncRead + AsyncWrite + Unpin + ?Sized,
 {
-    let mut ba = vec![0u8; 16 * 1024];
-    let mut bb = vec![0u8; 16 * 1024];
+    const BUF: usize = 16 * 1024;
+    let mut ba = vec![0u8; BUF];
+    let mut bb = vec![0u8; BUF];
     let (mut a_done, mut b_done) = (false, false);
     let (mut ab, mut ba_n) = (0u64, 0u64);
+    let (mut pace_up, mut pace_down) = (Pace::new(rates.up), Pace::new(rates.down));
+    // a direction over its rate is not read until then
+    let (mut a_wait, mut b_wait): (Option<tokio::time::Instant>, Option<tokio::time::Instant>) = (None, None);
     while !(a_done && b_done) {
+        let (ca, cb) = (pace_up.chunk(BUF), pace_down.chunk(BUF));
         tokio::select! {
-            r = a.read(&mut ba), if !a_done => match r {
+            r = a.read(&mut ba[..ca]), if !a_done && a_wait.is_none() => match r {
                 Ok(0) | Err(_) => {
                     a_done = true;
                     let _ = b.shutdown().await;
@@ -231,9 +355,11 @@ where
                         break;
                     }
                     ab += n as u64;
+                    let d = pace_up.take(n);
+                    a_wait = (!d.is_zero()).then(|| tokio::time::Instant::now() + d);
                 }
             },
-            r = b.read(&mut bb), if !b_done => match r {
+            r = b.read(&mut bb[..cb]), if !b_done && b_wait.is_none() => match r {
                 Ok(0) | Err(_) => {
                     b_done = true;
                     let _ = a.shutdown().await;
@@ -243,8 +369,12 @@ where
                         break;
                     }
                     ba_n += n as u64;
+                    let d = pace_down.take(n);
+                    b_wait = (!d.is_zero()).then(|| tokio::time::Instant::now() + d);
                 }
             },
+            _ = resume(a_wait), if a_wait.is_some() => a_wait = None,
+            _ = resume(b_wait), if b_wait.is_some() => b_wait = None,
             _ = tokio::time::sleep(idle) => break,
         }
     }

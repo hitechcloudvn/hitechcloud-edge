@@ -248,6 +248,11 @@ impl Cidr {
         Some(Cidr { net: ip128(ip) & mask, len })
     }
 
+    /// Prefix length (in bits of the IPv6-mapped form).
+    pub fn prefix_len(&self) -> u8 {
+        self.len
+    }
+
     pub fn contains(&self, ip: IpAddr) -> bool {
         let mask = if self.len == 0 { 0 } else { u128::MAX << (128 - self.len) };
         ip128(ip) & mask == self.net

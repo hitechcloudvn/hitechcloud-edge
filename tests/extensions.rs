@@ -88,9 +88,18 @@ mod example_module {
     fn hooks_of_the_example_module() {
         let list = Command::new(env!("CARGO_BIN_EXE_hitechcloud-edge")).arg("list-modules").output().unwrap();
         let list = String::from_utf8_lossy(&list.stdout).to_string();
-        assert!(list.contains("http.middleware.hello\t0.1.0\tapi 0.1\tcrate edge-mod-hello\t"), "{list}");
+        assert!(list.contains("http.middleware.hello\t0.1.1\tapi 0.1\tcrate edge-mod-hello\t"), "{list}");
 
-        let (port, admin) = (free_port(), free_port());
+        let (port, admin, s_set, s_rej) = (free_port(), free_port(), free_port(), free_port());
+        // backend of the stream server whose destination the module chooses
+        let echo = TcpListener::bind("127.0.0.1:0").unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in echo.incoming().flatten() {
+                let mut c = c;
+                let _ = c.write_all(b"echo");
+            }
+        });
         let dir = temp_dir("hooks");
         // module directives are checked strictly: wrong level or number of arguments is an error
         let bad = check(&dir, "http { hello_respond 200; server { listen 127.0.0.1:1; } }", &[]);
@@ -101,7 +110,11 @@ mod example_module {
         assert!(String::from_utf8_lossy(&bad.stderr).contains("http.middleware.hello: invalid status in \"hello_respond\""));
 
         let conf = format!(
-            "http {{
+            "stream {{
+    server {{ listen 127.0.0.1:{s_set}; hello_stream_set target 127.0.0.1:{echo_port}; proxy_pass $target; }}
+    server {{ listen 127.0.0.1:{s_rej}; hello_stream_reject 127.0.0.1; return never; }}
+}}
+http {{
     access_log off;
     hello_header X-Hello \"hi $host\";
     server {{
@@ -154,12 +167,24 @@ mod example_module {
         assert_eq!(get(port, "/").0, 200);
         // built-in access checks run first
         assert_eq!(get(port, "/deny").0, 403);
+        // stream hooks: a variable set by the module picks the destination; a rejected session is closed
+        let read_all = |p: u16| {
+            let mut c = TcpStream::connect(("127.0.0.1", p)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut o = String::new();
+            let _ = c.read_to_string(&mut o);
+            o
+        };
+        assert_eq!(read_all(s_set), "echo");
+        assert_eq!(read_all(s_rej), "");
 
         let (_, _, m) = get(admin, "/metrics");
         for want in [
-            "hitechcloud_edge_module_info{module=\"http.middleware.hello\",version=\"0.1.0\",crate=\"edge-mod-hello\",api=\"0.1\"} 1",
+            "hitechcloud_edge_module_info{module=\"http.middleware.hello\",version=\"0.1.1\",crate=\"edge-mod-hello\",api=\"0.1\"} 1",
             "hitechcloud_edge_module_responses_total{module=\"http.middleware.hello\"} 1",
             "hitechcloud_edge_module_panics_total{module=\"http.middleware.hello\"} 1",
+            "hitechcloud_edge_module_calls_total{module=\"http.middleware.hello\",phase=\"stream_connect\"} 2",
+            "hitechcloud_edge_module_stream_rejects_total{module=\"http.middleware.hello\"} 1",
         ] {
             assert!(m.contains(want), "missing {want}\n{m}");
         }

@@ -213,7 +213,12 @@ pub struct Stats {
     pub access_calls: AtomicU64,
     pub access_responses: AtomicU64,
     pub header_calls: AtomicU64,
+    /// Calls of the request body hook.
+    pub body_calls: AtomicU64,
     pub panics: AtomicU64,
+    /// Stream hooks: sessions seen and sessions rejected.
+    pub stream_calls: AtomicU64,
+    pub stream_rejects: AtomicU64,
 }
 
 /// One hook of a pipeline.
@@ -235,7 +240,7 @@ impl Registry {
 pub struct Extensions {
     /// (id, version, crate, api) of every module, in table order.
     pub info: Vec<(String, String, String, String)>,
-    pub stats: Vec<Stats>,
+    pub stats: Arc<Vec<Stats>>,
     /// Instances, kept alive for the lifetime of the configuration.
     _instances: Vec<Box<dyn Instance>>,
     /// Pipeline per server / location, keyed by the address of the `Arc<Server>` / `Arc<Location>`.
@@ -280,8 +285,25 @@ impl Extensions {
                 (i.id.to_string(), i.version.to_string(), m.krate.to_string(), i.api.to_string())
             })
             .collect();
-        let stats = modules.iter().map(|_| Stats::default()).collect();
+        let stats = Arc::new(modules.iter().map(|_| Stats::default()).collect());
         Ok(Extensions { info, stats, _instances: instances, pipelines })
+    }
+
+    /// Stream hooks of the modules for one stream `server` block (`stream` = the directives of the stream level).
+    pub fn stream_pipeline(&self, server: &Directive, stream: &[Directive]) -> Result<Option<StreamPipeline>, String> {
+        if self._instances.is_empty() {
+            return Ok(None);
+        }
+        let (server_ds, stream_ds) = (to_api(server.children()), to_api(stream));
+        let levels: [&[ConfigDirective]; 2] = [&server_ds, &stream_ds];
+        let scope = edge_api::Scope::new(&levels);
+        let mut steps = Vec::new();
+        for (i, inst) in self._instances.iter().enumerate() {
+            if let Some(h) = inst.stream_hooks(&scope).map_err(|e| format!("{}: {e}", self.info[i].0))? {
+                steps.push((i, self.info[i].0.clone(), h));
+            }
+        }
+        Ok((!steps.is_empty()).then(|| StreamPipeline { steps, stats: self.stats.clone() }))
     }
 
     /// Hands an event of the bus to every module (`Instance::on_event`); a panic is caught and counted.
@@ -483,6 +505,215 @@ pub fn response_headers(ctx: &mut Ctx, scope: &crate::engine::phase::Scope, resp
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.hooks.on_response_headers(&mut x, &mut r))).is_err() {
             stats.panics.fetch_add(1, Ordering::Relaxed);
             log::error!("module {}: panic in the response header hook", rt.ext.info[s.module].0);
+        }
+    }
+    response_body_filters(ctx, &steps, resp);
+}
+
+/// Largest request body the hooks of the scope want to see whole (`Hooks::request_body_limit`); None = none does.
+pub fn request_body_limit(ctx: &Ctx, scope: &crate::engine::phase::Scope) -> Option<usize> {
+    let steps = ctx.rt.ext.pipeline(ctx, scope)?;
+    steps.iter().filter_map(|s| s.hooks.request_body_limit()).max()
+}
+
+/// Runs the request-body hooks of the scope over the complete body. `Some(response)` = answer with it.
+pub async fn request_body(ctx: &mut Ctx, scope: &crate::engine::phase::Scope, body: &mut Vec<u8>) -> Option<Response> {
+    let rt = ctx.rt.clone();
+    let steps = rt.ext.pipeline(ctx, scope)?;
+    for s in steps.iter().filter(|s| s.hooks.request_body_limit().is_some()) {
+        let stats = &rt.ext.stats[s.module];
+        stats.body_calls.fetch_add(1, Ordering::Relaxed);
+        let mut x = Exch(ctx);
+        match std::panic::AssertUnwindSafe(s.hooks.on_request_body(&mut x, body)).catch_unwind().await {
+            Ok(Flow::Continue) => {}
+            Ok(Flow::Respond(r)) => {
+                stats.access_responses.fetch_add(1, Ordering::Relaxed);
+                return Some(r);
+            }
+            Err(_) => {
+                stats.panics.fetch_add(1, Ordering::Relaxed);
+                log::error!("module {}: panic in the request body hook ({} {})", rt.ext.info[s.module].0, ctx.method, ctx.uri);
+                return Some(Response::status(500));
+            }
+        }
+    }
+    None
+}
+
+/// Marker header between [`response_headers`] and the [`BodyModule`] of the same response (removed before sending).
+const BODY_MARKER: &str = "x-hitechcloud-edge-module-body";
+
+/// Body filters waiting for their response, by marker id.
+#[allow(clippy::type_complexity)]
+fn body_registry() -> &'static std::sync::Mutex<HashMap<u64, Vec<(usize, Box<dyn edge_api::BodyFilter>)>>> {
+    static R: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, Vec<(usize, Box<dyn edge_api::BodyFilter>)>>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+static BODY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Asks the hooks of the scope for response body filters and marks the response for the [`BodyModule`].
+fn response_body_filters(ctx: &mut Ctx, steps: &[Step], resp: &mut pingora::http::ResponseHeader) {
+    let status = resp.status.as_u16();
+    let has_body = ctx.method != "HEAD" && !(status < 200 || status == 204 || status == 304);
+    let rt = ctx.rt.clone();
+    let mut filters = Vec::new();
+    for s in steps {
+        let mut x = Exch(ctx);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.hooks.response_body(&mut x, has_body))) {
+            Ok(Some(f)) if has_body => filters.push((s.module, f)),
+            Ok(_) => {}
+            Err(_) => {
+                rt.ext.stats[s.module].panics.fetch_add(1, Ordering::Relaxed);
+                log::error!("module {}: panic in the response body hook", rt.ext.info[s.module].0);
+            }
+        }
+    }
+    if filters.is_empty() {
+        return;
+    }
+    let id = BODY_SEQ.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut reg = body_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if reg.len() > 65_536 {
+            // responses that never reached the module (connection lost before the header was written)
+            reg.clear();
+        }
+        reg.insert(id, filters);
+    }
+    resp.remove_header("content-length");
+    let _ = resp.insert_header(BODY_MARKER, id.to_string());
+}
+
+/// Downstream module running the response body filters of the hooks (after the WAF, before sub_filter and
+/// compression): buffers the body up to the largest filter limit, then runs every filter once.
+pub struct BodyModule {
+    /// (the module needs `Sync`; filters only need `Send`)
+    filters: std::sync::Mutex<Vec<(usize, Box<dyn edge_api::BodyFilter>)>>,
+    buf: Vec<u8>,
+    /// Over the limit: passing the rest through.
+    overflow: bool,
+}
+
+impl BodyModule {
+    fn filters(&mut self) -> &mut Vec<(usize, Box<dyn edge_api::BodyFilter>)> {
+        self.filters.get_mut().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[async_trait::async_trait]
+impl pingora::modules::http::HttpModule for BodyModule {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    async fn response_header_filter(&mut self, resp: &mut pingora::http::ResponseHeader, end: bool) -> pingora::Result<()> {
+        let id = resp.headers.get(BODY_MARKER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        resp.remove_header(BODY_MARKER);
+        let Some(filters) = id.and_then(|id| body_registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&id)) else { return Ok(()) };
+        if end || resp.status.is_informational() {
+            return Ok(());
+        }
+        *self.filters() = filters;
+        Ok(())
+    }
+
+    fn response_body_filter(&mut self, body: &mut Option<bytes::Bytes>, end: bool) -> pingora::Result<()> {
+        if self.overflow || self.filters().is_empty() {
+            return Ok(());
+        }
+        if let Some(b) = body.take() {
+            self.buf.extend_from_slice(&b);
+        }
+        let limit = self.filters().iter().map(|(_, f)| f.limit()).max().unwrap_or(0);
+        if self.buf.len() > limit {
+            // too large for the filters: pass everything on unchanged from here
+            self.overflow = true;
+            for (_, f) in self.filters().iter_mut() {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.on_overflow())).is_err() {
+                    log::error!("module: panic in a response body filter");
+                }
+            }
+            *body = Some(std::mem::take(&mut self.buf).into());
+            return Ok(());
+        }
+        if !end {
+            return Ok(());
+        }
+        let mut data = std::mem::take(&mut self.buf);
+        for (m, f) in self.filters().iter_mut() {
+            let limit = f.limit();
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if data.len() > limit {
+                    f.on_overflow();
+                } else {
+                    f.on_body(&mut data);
+                }
+            }));
+            if r.is_err() {
+                log::error!("module #{m}: panic in a response body filter");
+            }
+        }
+        *body = Some(data.into());
+        Ok(())
+    }
+}
+
+/// Builder of [`BodyModule`] (order 15: after the WAF (20), before sub_filter (10) and compression (0)).
+pub struct BodyModuleBuilder;
+
+impl pingora::modules::http::HttpModuleBuilder for BodyModuleBuilder {
+    fn order(&self) -> i16 {
+        15
+    }
+    fn init(&self) -> pingora::modules::http::Module {
+        Box::new(BodyModule { filters: Default::default(), buf: Vec::new(), overflow: false })
+    }
+}
+
+/// Stream hooks of one stream server: (module index, module id, hooks), with the module counters.
+pub struct StreamPipeline {
+    steps: Vec<(usize, String, Arc<dyn edge_api::StreamHooks>)>,
+    stats: Arc<Vec<Stats>>,
+}
+
+impl std::fmt::Debug for StreamPipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.steps.iter().map(|(_, id, _)| id)).finish()
+    }
+}
+
+impl StreamPipeline {
+    /// Runs `on_stream_connect` of every module in order; false = a module rejected the session (or panicked).
+    pub async fn connect(&self, s: &mut dyn edge_api::StreamSession) -> bool {
+        for (i, id, h) in &self.steps {
+            self.stats[*i].stream_calls.fetch_add(1, Ordering::Relaxed);
+            match std::panic::AssertUnwindSafe(h.on_stream_connect(s)).catch_unwind().await {
+                Ok(edge_api::StreamFlow::Continue) => {}
+                Ok(_) => {
+                    self.stats[*i].stream_rejects.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                Err(_) => {
+                    self.stats[*i].panics.fetch_add(1, Ordering::Relaxed);
+                    log::error!("module {id}: panic in the stream connect hook");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Runs `on_stream_close` of every module.
+    pub fn close(&self, s: &mut dyn edge_api::StreamSession, status: u16, received: u64, sent: u64) {
+        for (i, id, h) in &self.steps {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.on_stream_close(s, status, received, sent))).is_err() {
+                self.stats[*i].panics.fetch_add(1, Ordering::Relaxed);
+                log::error!("module {id}: panic in the stream close hook");
+            }
         }
     }
 }

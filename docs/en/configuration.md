@@ -264,8 +264,8 @@ upstream app {
 }
 ```
 
-- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down]
-  [resolve]`; defaults `weight=1`, `max_fails=1`, `fail_timeout=10s`, port 80. Host names are resolved once when the
+- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup]
+  [down] [resolve]`; defaults `weight=1`, `max_fails=1`, `fail_timeout=10s`, port 80. Host names are resolved once when the
   configuration is loaded, unless the `resolve` parameter is given (see
   [Re-resolving host names](#re-resolving-host-names-resolve)). Other parameters are rejected.
 - `server unix:/run/app.sock;` (since 1.5.0) is a peer listening on a unix domain socket (`unix:@name` for the
@@ -278,11 +278,12 @@ upstream app {
 | `weight=N` | relative weight, 1 to 10000 |
 | `max_fails=N` | failures within `fail_timeout` that mark the peer unavailable for `fail_timeout` (default 1; `0` = no passive accounting) |
 | `fail_timeout=T` | window and duration of the passive failure state (default `10s`) |
-| `max_conns=N` | cap on the active requests of the peer (`0` = none); a peer at its cap is skipped, and when every peer is at its cap the request gets 502 |
+| `max_conns=N` | cap on the active requests of the peer (`0` = none); a peer at its cap is skipped, and when every peer is at its cap the request gets 502 — or waits in the group's `queue` (since 1.5.1) |
 | `slow_start=T` | after the peer comes back (end of a `fail_timeout`, or passing health checks again) its weight grows linearly from 1 to `weight` over `T`; not applied at start |
 | `backup` | used only when no primary peer is usable |
 | `down` | never used (and not health-checked) |
 | `resolve` | keep the host name and look it up again every `resolver_interval` |
+| `route=id` | route id of the peer for `sticky` (letters, digits, `_-.`, up to 64 characters; default: a hash of the address). Since 1.5.1 |
 
 ### Load-balancing methods
 
@@ -320,7 +321,7 @@ upstream app {
 ```
 
 `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name]
-[body=text];` inside `upstream` sets the active checks of the group (`rise=`/`fall=` are aliases of
+[body=text] [tls] [tls_verify=on|off] [tls_name=name] [tls_trusted_certificate=file];` inside `upstream` sets the active checks of the group (`rise=`/`fall=` are aliases of
 `passes=`/`fails=`):
 
 - Without `uri=`: a TCP connect check. With `uri=`: a plain HTTP/1.1 `GET` (`Connection: close`, `User-Agent:
@@ -329,7 +330,11 @@ upstream app {
   body contain that text. `host=` and `body=` need `uri=`.
 - `port=` checks another port of the peer (for example a separate plain-text health port).
 - `fails` consecutive failed checks mark a peer unhealthy, `passes` consecutive successes mark it healthy again.
-- HTTP checks are plain text only: for TLS peers use a TCP check or `port=` of a plain-text health endpoint.
+- `tls` (since 1.5.1) runs the check over TLS: an HTTPS `GET` with `uri=`, otherwise a TLS handshake. The
+  certificate is verified against the system trust store (or `tls_trusted_certificate=`, a PEM file read when the
+  configuration is loaded) and the name `tls_name=` (default: `host=`, else the peer address), unless
+  `tls_verify=off`. The `tls_*` parameters need `tls`. Example for peers that only speak HTTPS:
+  `health_check uri=/healthz tls tls_name=app.example.com;`.
 - Without the directive every group — also the implicit ones of `proxy_pass host:port` — gets TCP checks every 5 s
   (2 s timeout, `fails=2`, `passes=1`), as before 1.4.0.
 - Checks of one group run concurrently; peers marked `down` are not checked.
@@ -352,7 +357,50 @@ client to a peer:
   instances. Without `expires=` the cookie is a session cookie.
 - A request with the cookie goes to that peer while it is usable; otherwise the normal method chooses a peer and a
   new cookie is set.
-- Only `sticky cookie` is implemented; `sticky route` and `sticky learn` are rejected.
+
+`sticky route $variable …;` (since 1.5.1): the first non-empty variable is the route id of the peer — the `route=`
+parameter of its `server` line. The application (or a `map`) decides the route, for example from a cookie suffix:
+
+```
+map $cookie_jsessionid $route_cookie { ~.+\.(?P<r>\w+)$ $r; }
+upstream app {
+    sticky route $route_cookie $arg_route;
+    server 192.0.2.10:8080 route=a;
+    server 192.0.2.11:8080 route=b;
+}
+```
+
+`sticky learn create=$upstream_cookie_<name> lookup=$cookie_<name> zone=<name>:<size> [timeout=1h] [header]
+[sync];` (since 1.5.1): the edge learns the sessions the application creates. When a response of a peer sets the
+cookie named in `create=` (several `create=` are allowed), the value is remembered for that peer; a later request
+whose `lookup=` value (the first non-empty one) is known goes to the same peer while it is usable.
+
+- The table holds about `<size> / 128` sessions (at least 64); entries unused for `timeout` are forgotten, and when
+  it is full the least recently used ones go first. Each serving process has its own table (`sync` has no effect
+  and logs a warning); `header` is accepted (sessions are always learned from the response header).
+- The number of sessions known is the metric `hitechcloud_edge_upstream_sticky_sessions{upstream,zone}`.
+
+One `sticky` line per group. A request bound to a peer that is not usable (down, failing, at `max_conns`) is
+balanced normally.
+
+### Queue (`queue`)
+
+```
+upstream app {
+    server 192.0.2.10:8080 max_conns=100;
+    server 192.0.2.11:8080 max_conns=100;
+    queue 500 timeout=30s;
+}
+```
+
+`queue <n> [timeout=60s];` (since 1.5.1): when every usable peer is at its `max_conns`, up to `n` requests wait for a
+free slot instead of getting 502 at once. A waiting request is woken when a request of the group ends; it gets 502
+when the queue is already full or when no slot frees up within `timeout`. Waiting requests do not count against
+`proxy_next_upstream_timeout`. The queue applies to TCP stream groups too (a session waits for a connection slot);
+UDP sessions are not queued.
+
+Metrics: `hitechcloud_edge_upstream_queue_waiting{upstream}` and
+`hitechcloud_edge_upstream_queue_rejected_total{upstream,reason="full"|"timeout"}`.
 
 ### Retries (`proxy_next_upstream`)
 
