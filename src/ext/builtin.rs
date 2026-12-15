@@ -257,6 +257,7 @@ const CORE: &[DirectiveSpec] = &[
     d("proxy_ssl_trusted_public_key", HSL),
     noop("proxy_http_version", HSL),
     d("proxy_buffers", HSL),
+    d("proxy_read_ahead_limit", HSL),
     noop("proxy_buffer_size", HSL),
     noop("proxy_busy_buffers_size", HSL),
     noop("proxy_temp_path", HSL),

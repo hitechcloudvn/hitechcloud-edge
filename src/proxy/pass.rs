@@ -1,6 +1,7 @@
 //! `proxy_pass` semantics: target resolution, URI to send, request headers (proxy_set_header), response header
 //! processing (default hidden headers, proxy_hide_header, proxy_redirect default/explicit, add_header).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,6 +36,9 @@ pub struct Target {
     /// it is slower than the upstream: `proxy_buffers <number> <size>` / 32 KiB with `proxy_buffering on`, never
     /// below the default pipe depth. Nothing is held back: each chunk is passed on as soon as the client takes it.
     pub read_ahead: usize,
+    /// `proxy_read_ahead_limit <size>` (default 256m): total read-ahead all responses may hold at once; a response
+    /// that would go over it keeps the default pipe depth.
+    pub read_ahead_limit: u64,
     /// `proxy_header_timeout`: deadline for the upstream response header, counted from the end
     /// of the request (HTTP/1 upstreams). None = only proxy_read_timeout applies.
     pub header_timeout: Option<Duration>,
@@ -466,6 +470,11 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         intercept_errors: on("intercept_errors"),
         buffering: !grpc && !off("buffering"),
         read_ahead: read_ahead_of(scope, ctx, !grpc && !off("buffering")),
+        read_ahead_limit: scope
+            .first(ctx, "proxy_read_ahead_limit")
+            .and_then(|d| d.arg(0))
+            .and_then(crate::content::parse_size)
+            .unwrap_or(READ_AHEAD_LIMIT_DEFAULT),
         header_timeout: scope.first(ctx, "proxy_header_timeout").and_then(|d| d.arg(0)).and_then(parse_time).filter(|d| !d.is_zero()),
         sigalgs: sigalgs_of(scope, ctx),
         raw_public_keys: raw_keys_of(scope, ctx),
@@ -602,6 +611,40 @@ const READ_AHEAD_MAX: usize = 1024;
 fn read_ahead_of(scope: &Scope, ctx: &Ctx, buffering: bool) -> usize {
     let d = scope.first(ctx, "proxy_buffers").filter(|_| buffering);
     read_ahead(d.and_then(|d| Some((d.arg(0)?.parse::<u64>().ok()?, crate::content::parse_size(d.arg(1)?)?))))
+}
+
+/// Default `proxy_read_ahead_limit`: 256 MiB for the whole process.
+pub const READ_AHEAD_LIMIT_DEFAULT: u64 = 256 << 20;
+/// Read-ahead bytes granted to responses in flight (metric `hitechcloud_edge_proxy_read_ahead_bytes`).
+pub static READ_AHEAD_RESERVED: AtomicU64 = AtomicU64::new(0);
+/// Responses that kept the default depth because the budget was used up
+/// (metric `hitechcloud_edge_proxy_read_ahead_limited_total`).
+pub static READ_AHEAD_LIMITED: AtomicU64 = AtomicU64::new(0);
+
+/// Read-ahead taken from the process-wide budget; given back when dropped (end of the request or a retry).
+#[derive(Debug)]
+pub struct ReadAheadGrant(u64);
+
+impl Drop for ReadAheadGrant {
+    fn drop(&mut self) {
+        READ_AHEAD_RESERVED.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+/// The pipe depth for this response: `want` chunks if the extra bytes fit in the budget `limit`, else the default.
+pub fn grant_read_ahead(want: usize, limit: u64) -> (usize, Option<ReadAheadGrant>) {
+    let base = pingora::proxy::TASK_BUFFER_SIZE;
+    if want <= base {
+        return (base, None);
+    }
+    let bytes = (want - base) as u64 * READ_AHEAD_CHUNK;
+    match READ_AHEAD_RESERVED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(bytes).filter(|t| *t <= limit)) {
+        Ok(_) => (want, Some(ReadAheadGrant(bytes))),
+        Err(_) => {
+            READ_AHEAD_LIMITED.fetch_add(1, Ordering::Relaxed);
+            (base, None)
+        }
+    }
 }
 
 /// Read-ahead depth for `proxy_buffers <number> <size>` (None: off or not set → the default pipe depth).
@@ -761,6 +804,21 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_ahead_budget() {
+        let base = pingora::proxy::TASK_BUFFER_SIZE;
+        assert_eq!(grant_read_ahead(base, 0).0, base, "default depth needs no budget");
+        let limit = READ_AHEAD_RESERVED.load(Ordering::Relaxed) + 100 * READ_AHEAD_CHUNK;
+        let (d1, g1) = grant_read_ahead(base + 60, limit);
+        assert_eq!(d1, base + 60);
+        let (d2, g2) = grant_read_ahead(base + 60, limit);
+        assert_eq!((d2, g2.is_none()), (base, true), "over the budget: default depth");
+        drop(g1);
+        let (d3, g3) = grant_read_ahead(base + 60, limit);
+        assert_eq!(d3, base + 60, "budget given back on drop");
+        drop(g3);
+    }
 
     #[test]
     fn read_ahead_depth() {

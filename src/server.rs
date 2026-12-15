@@ -63,6 +63,8 @@ pub struct State {
     pub mirrored: bool,
     /// `grpc_pass` request: gRPC-Web bridge and the call's status.
     pub grpc: Option<crate::proxy::grpc::Call>,
+    /// read-ahead taken from the `proxy_read_ahead_limit` budget for the current upstream attempt.
+    pub read_ahead: Option<crate::proxy::pass::ReadAheadGrant>,
 }
 
 /// the classic server's built-in error page (server_tokens off).
@@ -1261,7 +1263,10 @@ impl ProxyHttp for Edge {
     async fn upstream_peer(&self, session: &mut Session, st: &mut State) -> Result<Box<HttpPeer>> {
         let t = st.target.clone().ok_or_else(|| err(500, "no target"))?;
         let t = &t;
-        session.upstream_read_ahead = t.read_ahead;
+        st.read_ahead = None;
+        let (depth, grant) = crate::proxy::pass::grant_read_ahead(t.read_ahead, t.read_ahead_limit);
+        session.upstream_read_ahead = depth;
+        st.read_ahead = grant;
         let ctx = st.ctx.as_mut().expect("ctx");
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };

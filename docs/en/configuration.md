@@ -636,6 +636,12 @@ as the client can take it, so `proxy_buffering` does not change the time to firs
   header is not passed to the client): nothing is held anywhere — in particular gzip / brotli / zstd compression
   flushes after every chunk instead of collecting a block. Responses of type `text/event-stream` (server-sent
   events) are always handled this way, whatever `proxy_buffering` says.
+- `proxy_read_ahead_limit <size>` (default `256m`): a process-wide budget for the read-ahead. Each response that reads
+  ahead beyond the built-in depth takes `(depth − 4) × 32 KiB` from it until it ends; when the budget is used up, a
+  new response keeps the built-in depth (it is still served, only the upstream connection is held a little longer).
+  The memory a burst of slow clients can make the edge hold is bounded this way. Metrics:
+  `hitechcloud_edge_proxy_read_ahead_bytes` (granted now) and `hitechcloud_edge_proxy_read_ahead_limited_total`.
+  `0` turns the read-ahead off everywhere it applies.
 - `proxy_buffer_size`, `proxy_busy_buffers_size` are accepted and have no effect.
 
 ### Upstream TLS verification

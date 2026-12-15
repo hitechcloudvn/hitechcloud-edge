@@ -637,6 +637,11 @@ nên `proxy_buffering` không làm thay đổi thời gian tới byte đầu ti�
 - `proxy_buffering off`, hoặc header `X-Accel-Buffering: no` từ upstream (chỉ cho response đó; header không được chuyển
   cho client): không giữ lại gì ở đâu cả — đặc biệt nén gzip / brotli / zstd flush sau mỗi đoạn thay vì gom thành khối.
   Response kiểu `text/event-stream` (server-sent events) luôn được xử lý như vậy, bất kể `proxy_buffering`.
+- `proxy_read_ahead_limit <cỡ>` (mặc định `256m`): ngân sách đọc trước chung cho cả tiến trình. Mỗi response đọc trước
+  vượt độ sâu có sẵn lấy `(độ sâu − 4) × 32 KiB` từ ngân sách cho tới khi kết thúc; khi ngân sách đã hết, response mới
+  giữ độ sâu có sẵn (vẫn được phục vụ, chỉ giữ kết nối upstream lâu hơn chút). Nhờ vậy bộ nhớ mà một loạt client chậm có
+  thể khiến edge giữ luôn có trần. Metric: `hitechcloud_edge_proxy_read_ahead_bytes` (đang cấp) và
+  `hitechcloud_edge_proxy_read_ahead_limited_total`. `0` tắt đọc trước ở mọi nơi áp dụng.
 - `proxy_buffer_size`, `proxy_busy_buffers_size` được chấp nhận và không có tác dụng.
 
 ### Xác minh TLS upstream

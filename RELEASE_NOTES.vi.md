@@ -1,5 +1,52 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
+# hitechcloud-edge v1.6.0
+
+Cân tải, gRPC và cache. Cấu hình hiện có giữ nguyên hành vi, trừ ba điểm ở mục **Thay đổi hành vi**.
+
+- **Phát hiện peer bất thường** (`outlier_detection` trong `upstream`, nhóm HTTP và stream): loại tạm peer sau chuỗi
+  lỗi hoặc lỗi gateway, theo tỉ lệ lỗi hoặc thời gian tới header chậm; thời gian loại tăng theo số lần lặp, tối đa
+  `max_ejected` của nhóm và không bao giờ loại mọi peer; `slow_start` lại sau khi hết loại. Sự kiện
+  `upstream.peer_down|peer_up` với `"reason": "outlier"`, metric `hitechcloud_edge_upstream_peer_ejections_total`,
+  `hitechcloud_edge_upstream_peer_ejected`.
+- **Circuit breaker** (`circuit_breaker max_requests=N`): từ chối request mới bằng 503 (stream: đóng phiên) khi nhóm
+  đang có N request; `hitechcloud_edge_upstream_circuit_breaker_rejected_total`.
+- **Chia lưu lượng**: `split_clients` (MurmurHash2, cùng nhóm như server cổ điển) cho phát hành canary.
+- **Nhân bản request**: `mirror <uri>` / `mirror_request_body` gửi nền một bản sao mỗi request tới location bóng (tối đa
+  512 bản đang chạy, body tối đa 8 MiB); `hitechcloud_edge_mirror_requests_total{result}`.
+- **gRPC**: `grpc_pass grpc://|grpcs://|<upstream>` qua HTTP/2 (h2c hoặc TLS, mặc định xác minh), gọi unary và streaming,
+  `grpc_set_header` / `_hide_header` / `_pass_header`, thời gian chờ, `grpc_next_upstream*`; lỗi của edge được trả
+  dưới dạng trạng thái gRPC (`grpc-status` 14 / 4 …); `grpc_web on` làm cầu nối gRPC-Web (nhị phân và text) cho trình
+  duyệt; `hitechcloud_edge_grpc_requests_total{status}`.
+- **Xác thực lại cache**: `proxy_cache_revalidate on` / `fastcgi_cache_revalidate on` nay có tác dụng — entry hết hạn có
+  `ETag` / `Last-Modified` được xác thực lại bằng validator của entry (header điều kiện của client không được chuyển đi);
+  `304` làm mới entry và phục vụ với `X-Cache: REVALIDATED`; `hitechcloud_edge_cache_revalidated_total{zone}`.
+- **Xoá cache**: `proxy_cache_purge` / `fastcgi_cache_purge <điều kiện>` (theo key hoặc `tiền tố*`, 204/404) và admin
+  API `POST /cache/purge`; `hitechcloud_edge_cache_purged_total{zone}`.
+- **Đệm response**: `proxy_buffering on` + `proxy_buffers <n> <cỡ>` đọc trước response của upstream so với client chậm
+  (tối đa `n × cỡ`, không quá 32 MiB mỗi response) mà không làm chậm byte đầu; `proxy_buffering off`,
+  `X-Accel-Buffering: no` và response `text/event-stream` được chuyển ngay, nén từng đoạn. **`proxy_read_ahead_limit`**
+  (mặc định `256m`) đặt trần đọc trước cho cả tiến trình: response vượt trần giữ độ sâu mặc định
+  (`hitechcloud_edge_proxy_read_ahead_bytes`, `hitechcloud_edge_proxy_read_ahead_limited_total`).
+- **Cấu hình YAML**: file `.yaml` / `.yml` được đọc ở mọi chỗ đọc file (`-c`, `include`); `adapt` chuyển đổi giữa
+  `conf`, `json` và `yaml`.
+- **Khám phá DNS SRV**: `server <tên> service=<svc> resolve` dựng peer từ bản ghi SRV (trọng số, ưu tiên thấp hơn làm
+  `backup`), làm mới mỗi `resolver_interval`.
+
+Thay đổi hành vi:
+
+- Với `proxy_cache_revalidate on` (trước đây không có tác dụng), entry hết hạn có validator được xác thực lại:
+  `X-Cache` / `$upstream_cache_status` là `REVALIDATED` thay vì `EXPIRED` khi upstream trả 304. Entry không có `ETag` /
+  `Last-Modified` giữ nguyên như cũ.
+- Với `proxy_buffering on` và `proxy_buffers` lớn, mỗi response có thể giữ trong bộ nhớ tới chừng đó byte cho client
+  chậm (trước: tối đa 4 đoạn), trong ngân sách `proxy_read_ahead_limit`.
+- `proxy_buffering off` / `X-Accel-Buffering: no` / server-sent events: response nén được flush sau mỗi đoạn (độ trễ tốt
+  hơn, dữ liệu ra lớn hơn chút).
+
+Test đầu-cuối (`tests/prod_profile.rs`) chạy một cấu hình dạng production — micro-cache HTML có lock,
+`use_stale updating`, cập nhật nền và `proxy_cache_revalidate on`, `proxy_buffers` lớn, gzip, micro-cache FastCGI — và,
+khi đặt `EDGE_BASELINE_BIN`, so từng bước với một binary cũ hơn.
+
 # hitechcloud-edge v1.5.1
 
 Hoàn thiện các phần còn hở của 1.5. Cấu hình hiện có không đổi hành vi trừ khi dùng directive hoặc tham số mới.

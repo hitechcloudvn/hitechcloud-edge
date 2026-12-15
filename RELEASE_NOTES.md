@@ -1,5 +1,54 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
+# hitechcloud-edge v1.6.0
+
+Load balancing, gRPC and caching. An existing configuration keeps its behaviour, except for the three points listed
+under **Behaviour changes**.
+
+- **Outlier detection** (`outlier_detection` in `upstream`, HTTP and stream groups): ejects peers after consecutive
+  errors or gateway errors, an error rate or a slow response header time; ejections grow with each repeat, at most
+  `max_ejected` of the group and never every peer; `slow_start` again after an ejection. Events
+  `upstream.peer_down|peer_up` with `"reason": "outlier"`, metrics `hitechcloud_edge_upstream_peer_ejections_total`,
+  `hitechcloud_edge_upstream_peer_ejected`.
+- **Circuit breaker** (`circuit_breaker max_requests=N`): refuses new requests with 503 (stream: closes the session)
+  while the group has N in progress; `hitechcloud_edge_upstream_circuit_breaker_rejected_total`.
+- **Traffic splitting**: `split_clients` (MurmurHash2, the same buckets as the classic server) for canary releases.
+- **Mirroring**: `mirror <uri>` / `mirror_request_body` send a background copy of each request to a shadow location
+  (at most 512 in flight, bodies up to 8 MiB); `hitechcloud_edge_mirror_requests_total{result}`.
+- **gRPC**: `grpc_pass grpc://|grpcs://|<upstream>` over HTTP/2 (h2c or TLS, verified by default), unary and streaming
+  calls, `grpc_set_header` / `_hide_header` / `_pass_header`, timeouts, `grpc_next_upstream*`; errors of the edge are
+  answered as gRPC statuses (`grpc-status` 14 / 4 …); `grpc_web on` bridges gRPC-Web (binary and text) for browsers;
+  `hitechcloud_edge_grpc_requests_total{status}`.
+- **Cache revalidation**: `proxy_cache_revalidate on` / `fastcgi_cache_revalidate on` now work — an expired entry with
+  `ETag` / `Last-Modified` is revalidated with the entry's validators (the client's own conditional headers are not
+  passed on); a `304` refreshes the entry and serves it with `X-Cache: REVALIDATED`;
+  `hitechcloud_edge_cache_revalidated_total{zone}`.
+- **Cache purge**: `proxy_cache_purge` / `fastcgi_cache_purge <condition>` (key or `prefix*`, 204/404) and the admin API
+  `POST /cache/purge`; `hitechcloud_edge_cache_purged_total{zone}`.
+- **Response buffering**: `proxy_buffering on` + `proxy_buffers <n> <size>` read the upstream response ahead of a slow
+  client (up to `n × size`, at most 32 MiB per response) without delaying the first byte; `proxy_buffering off`,
+  `X-Accel-Buffering: no` and `text/event-stream` responses are passed on unheld, compressed chunk by chunk.
+  **`proxy_read_ahead_limit`** (default `256m`) caps the read-ahead of the whole process: responses beyond it keep the
+  default depth (`hitechcloud_edge_proxy_read_ahead_bytes`, `hitechcloud_edge_proxy_read_ahead_limited_total`).
+- **YAML configuration**: `.yaml` / `.yml` files are read wherever a file is read (`-c`, `include`); `adapt` converts
+  between `conf`, `json` and `yaml`.
+- **DNS SRV discovery**: `server <name> service=<svc> resolve` builds the peers from SRV records (weights, lower
+  priorities as `backup`), refreshed every `resolver_interval`.
+
+Behaviour changes:
+
+- With `proxy_cache_revalidate on` (it had no effect before), an expired entry that has a validator is revalidated:
+  `X-Cache` / `$upstream_cache_status` say `REVALIDATED` instead of `EXPIRED` when the upstream answers 304. Entries
+  without `ETag` / `Last-Modified` behave as before.
+- With `proxy_buffering on` and a large `proxy_buffers`, up to that many bytes per response may be held in memory for a
+  slow client (before: at most 4 chunks), within the `proxy_read_ahead_limit` budget.
+- `proxy_buffering off` / `X-Accel-Buffering: no` / server-sent events: compressed responses are flushed after every
+  chunk (better latency, slightly larger output).
+
+An end-to-end test (`tests/prod_profile.rs`) runs a production-shaped configuration — HTML micro-cache with lock,
+`use_stale updating`, background update and `proxy_cache_revalidate on`, large `proxy_buffers`, gzip, a FastCGI
+micro-cache — and, with `EDGE_BASELINE_BIN`, compares every step with an older binary.
+
 # hitechcloud-edge v1.5.1
 
 Completes the parts of 1.5 that were still open. Nothing changes for an existing configuration unless one of the new

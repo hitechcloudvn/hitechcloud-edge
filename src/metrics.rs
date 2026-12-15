@@ -166,6 +166,12 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         l(&TLS_PQ),
         l(&TLS_CLASSIC)
     );
+    let _ = writeln!(
+        o,
+        "# HELP hitechcloud_edge_proxy_read_ahead_bytes Read-ahead granted to responses in flight (proxy_buffers beyond the default depth).\n# TYPE hitechcloud_edge_proxy_read_ahead_bytes gauge\nhitechcloud_edge_proxy_read_ahead_bytes {}\n# HELP hitechcloud_edge_proxy_read_ahead_limited_total Responses kept at the default depth because proxy_read_ahead_limit was reached.\n# TYPE hitechcloud_edge_proxy_read_ahead_limited_total counter\nhitechcloud_edge_proxy_read_ahead_limited_total {}",
+        l(&crate::proxy::pass::READ_AHEAD_RESERVED),
+        l(&crate::proxy::pass::READ_AHEAD_LIMITED)
+    );
     let _ = writeln!(o, "# TYPE hitechcloud_edge_upstream_errors_total counter\nhitechcloud_edge_upstream_errors_total {}", l(&UPSTREAM_ERRORS));
     let _ = writeln!(
         o,
