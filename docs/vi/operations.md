@@ -162,8 +162,18 @@ Các metric chính (tiền tố `hitechcloud_edge_`):
 | `bytes_sent_total` | | số byte đã gửi |
 | `tls_requests_total` | `kx` (`post-quantum`, `classical`) | request TLS theo kiểu trao đổi khoá |
 | `upstream_errors_total` | | số lỗi upstream |
-| `upstream_peer_requests_total`, `upstream_peer_errors_total`, `upstream_peer_active`, `upstream_peer_healthy` | `upstream`, `peer` | theo từng peer của các upstream có tên |
+| `upstream_info` | `upstream`, `method` | luôn bằng `1`; `method` là `round_robin`, `least_conn`, `ip_hash`, `hash`, `hash_consistent`, `random`, `random_two` hoặc `least_time` |
 | `upstream_peers` | `upstream` | số peer hiện tại của một upstream có tên (thay đổi theo `server … resolve`) |
+| `upstream_peer_requests_total`, `upstream_peer_errors_total` | `upstream`, `peer` | số request và số lỗi theo từng peer của các upstream có tên |
+| `upstream_peer_active` | `upstream`, `peer` | số request đang hoạt động của peer |
+| `upstream_peer_healthy` | `upstream`, `peer` | `1` khi peer vượt qua kiểm tra sức khoẻ chủ động |
+| `upstream_peer_up` | `upstream`, `peer` | `1` khi peer có thể được chọn ngay lúc này: không `down`, khoẻ, ngoài `fail_timeout`, dưới `max_conns` |
+| `upstream_peer_backup` | `upstream`, `peer` | `1` với peer `backup` |
+| `upstream_peer_weight` | `upstream`, `peer` | trọng số hiệu dụng (thấp hơn trong `slow_start`) |
+| `upstream_peer_max_conns` | `upstream`, `peer` | `max_conns` đã cấu hình (`0` = không giới hạn) |
+| `upstream_peer_health_checks_total` | `upstream`, `peer`, `result` (`ok`, `failed`) | số lần kiểm tra sức khoẻ chủ động |
+| `upstream_peer_header_seconds_sum` / `upstream_peer_header_seconds_count` | `upstream`, `peer` | thời gian tới header response |
+| `upstream_peer_header_seconds_avg`, `upstream_peer_response_seconds_avg` | `upstream`, `peer` | trung bình trượt của thời gian tới header / tới byte cuối (`least_time` dùng) |
 | `cache_requests_total` / `cache_stores_total` / `cache_bytes` | `zone`, `result` | cache |
 | `limit_req_total` | `zone`, `result` (`passed`, `delayed`, `rejected`) | giới hạn request |
 | `limit_conn_rejected_total` | `zone` | giới hạn kết nối |

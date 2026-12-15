@@ -163,8 +163,18 @@ Main metrics (prefix `hitechcloud_edge_`):
 | `bytes_sent_total` | | bytes sent |
 | `tls_requests_total` | `kx` (`post-quantum`, `classical`) | TLS requests by key exchange |
 | `upstream_errors_total` | | upstream failures |
-| `upstream_peer_requests_total`, `upstream_peer_errors_total`, `upstream_peer_active`, `upstream_peer_healthy` | `upstream`, `peer` | per peer of named upstreams |
+| `upstream_info` | `upstream`, `method` | always `1`; `method` is `round_robin`, `least_conn`, `ip_hash`, `hash`, `hash_consistent`, `random`, `random_two` or `least_time` |
 | `upstream_peers` | `upstream` | current number of peers of a named upstream (changes with `server … resolve`) |
+| `upstream_peer_requests_total`, `upstream_peer_errors_total` | `upstream`, `peer` | requests and failures per peer of named upstreams |
+| `upstream_peer_active` | `upstream`, `peer` | active requests of the peer |
+| `upstream_peer_healthy` | `upstream`, `peer` | `1` when the active health checks pass |
+| `upstream_peer_up` | `upstream`, `peer` | `1` when the peer can be selected now: not `down`, healthy, outside `fail_timeout`, below `max_conns` |
+| `upstream_peer_backup` | `upstream`, `peer` | `1` for a `backup` peer |
+| `upstream_peer_weight` | `upstream`, `peer` | effective weight (lower during `slow_start`) |
+| `upstream_peer_max_conns` | `upstream`, `peer` | configured `max_conns` (`0` = none) |
+| `upstream_peer_health_checks_total` | `upstream`, `peer`, `result` (`ok`, `failed`) | active health checks |
+| `upstream_peer_header_seconds_sum` / `upstream_peer_header_seconds_count` | `upstream`, `peer` | time to the response header |
+| `upstream_peer_header_seconds_avg`, `upstream_peer_response_seconds_avg` | `upstream`, `peer` | moving averages of the time to header / to last byte (used by `least_time`) |
 | `cache_requests_total` / `cache_stores_total` / `cache_bytes` | `zone`, `result` | cache |
 | `limit_req_total` | `zone`, `result` (`passed`, `delayed`, `rejected`) | request limits |
 | `limit_conn_rejected_total` | `zone` | connection limits |

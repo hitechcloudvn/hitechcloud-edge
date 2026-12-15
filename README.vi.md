@@ -15,7 +15,7 @@ Dự án do HiTechCloud phát triển và đang chạy production trên cổng 8
 | Lĩnh vực | Những gì bạn có |
 |---|---|
 | Cấu hình | Cú pháp khối/directive với `include`, chọn `server`/`location` (khớp chính xác, tiền tố, `^~`, regex, có tên), `rewrite`, `return`, `if`, `set`, `map`, `geo`, `geoip2`, `error_page`, `try_files`, biến |
-| Proxy | `proxy_pass` với nhóm `upstream` (round-robin có trọng số, `least_conn`, `ip_hash`, backup/down, kiểm tra sức khoẻ thụ động và chủ động, phân giải DNS định kỳ với `resolve`), pool keepalive, xác minh TLS upstream, websocket, FastCGI, file tĩnh |
+| Proxy | `proxy_pass` với nhóm `upstream` (round-robin có trọng số, `least_conn`, `ip_hash`, `hash` / `hash … consistent`, `random` / `random two`, `least_time`; backup/down, `max_conns`, `slow_start`, kiểm tra sức khoẻ thụ động và chủ động TCP/HTTP, `sticky cookie`, thử lại `proxy_next_upstream`, phân giải DNS định kỳ với `resolve`), pool keepalive, xác minh TLS upstream, websocket, FastCGI, file tĩnh |
 | Cache | `proxy_cache` (micro-cache) và `fastcgi_cache` với chỉ mục TinyUFO trong bộ nhớ, trả bản cũ, khoá cache (cache lock), header `X-Cache`; cache các biến thể gzip của file tĩnh |
 | Giới hạn tốc độ | `limit_req` (thùng rò, burst, `nodelay`/`delay`, chạy thử) và `limit_conn`, theo khoá là biến bất kỳ |
 | Bảo mật | ModSecurity v3 (tương thích OWASP CRS) qua FFI, luật tường lửa tuỳ biến bằng ngôn ngữ **wirefilter** của Cloudflare (nạp lại nóng), HTTP basic auth, `allow`/`deny`, che query string trong log |

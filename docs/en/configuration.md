@@ -248,7 +248,7 @@ geoip2 /usr/share/GeoIP/GeoLite2-Country.mmdb {
 
 ```
 upstream app {
-    least_conn;                          # or ip_hash; default: weighted round-robin
+    least_conn;                          # one method per block; default: weighted round-robin
     server 192.0.2.10:8080 weight=3;
     server 192.0.2.11:8080 max_fails=3 fail_timeout=30s;
     server 192.0.2.12:8080 backup;
@@ -258,28 +258,132 @@ upstream app {
 }
 ```
 
-- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down]`; defaults `weight=1`,
-  `max_fails=1`, `fail_timeout=10s`, port 80. Host names are resolved once when the configuration is loaded,
-  unless the `resolve` parameter is given (see below).
-- Methods:
-  - **weighted round-robin** (default) — smooth weighted distribution;
-  - **`ip_hash`** — the first three octets of an IPv4 client (or the whole IPv6 address) pick the peer;
-  - **`least_conn`** — the peer with the fewest active requests relative to its weight; ties (for example idle
-    peers at low traffic) are broken by smooth weighted round-robin, so idle peers take turns.
-- `backup` peers are used only when no primary peer is usable; `down` peers never.
-- **Passive health**: `max_fails` failures (connection error or timeout) within `fail_timeout` mark the peer
-  unavailable for `fail_timeout` (`max_fails=0` disables this).
-- **Active health checks** are always on: every 5 seconds each peer receives a TCP connect (2 s timeout); two
-  failures in a row mark it unhealthy, one success marks it healthy again.
-- If every peer is marked failed, one is still tried instead of answering 502 at once, so a backend that has just
-  restarted is used again immediately.
-- A connection error or timeout moves the request to the next peer; a reused keepalive connection that the
-  peer had already closed is retried transparently for idempotent methods.
-- `keepalive N` enables a pool of idle connections (`keepalive_timeout`, default 60 s). `keepalive_requests`,
-  `keepalive_time` and `zone` inside `upstream` are accepted and ignored; `hash`, `random` and other methods are
-  rejected.
-- `proxy_pass http://192.0.2.10:8080` without an `upstream` block creates an implicit group with a keepalive pool
-  of 32.
+- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down]
+  [resolve]`; defaults `weight=1`, `max_fails=1`, `fail_timeout=10s`, port 80. Host names are resolved once when the
+  configuration is loaded, unless the `resolve` parameter is given (see
+  [Re-resolving host names](#re-resolving-host-names-resolve)). Other parameters are rejected.
+
+| Parameter | Meaning |
+|---|---|
+| `weight=N` | relative weight, 1 to 10000 |
+| `max_fails=N` | failures within `fail_timeout` that mark the peer unavailable for `fail_timeout` (default 1; `0` = no passive accounting) |
+| `fail_timeout=T` | window and duration of the passive failure state (default `10s`) |
+| `max_conns=N` | cap on the active requests of the peer (`0` = none); a peer at its cap is skipped, and when every peer is at its cap the request gets 502 |
+| `slow_start=T` | after the peer comes back (end of a `fail_timeout`, or passing health checks again) its weight grows linearly from 1 to `weight` over `T`; not applied at start |
+| `backup` | used only when no primary peer is usable |
+| `down` | never used (and not health-checked) |
+| `resolve` | keep the host name and look it up again every `resolver_interval` |
+
+### Load-balancing methods
+
+One method per `upstream` block; a second one is rejected with `load balancing method redefined`.
+
+| Method | Selection |
+|---|---|
+| (none) | **smooth weighted round-robin** |
+| `least_conn;` | fewest active requests relative to the weight; ties (for example idle peers at low traffic) rotate by weighted round-robin |
+| `ip_hash;` | the first three octets of an IPv4 client (or the whole IPv6 address) pick the peer |
+| `hash <key>;` | the key — any text with variables, e.g. `$request_uri`, `$arg_user`, `$cookie_session` — picks the peer by a modulo over the weight-expanded peer list; when that peer is unusable the key is rehashed to another one |
+| `hash <key> consistent;` | consistent hashing (ketama ring, 160 points per weight unit): adding or removing a peer moves only about 1/n of the keys |
+| `random;` | a random peer, in proportion to the weights |
+| `random two [least_conn \| least_time=header \| least_time=last_byte];` | "power of two choices": two random peers, the better one by the given criterion wins (default `least_conn`) |
+| `least_time header \| last_byte [inflight];` | lowest moving average of the time to the response header (`header`) or to the last byte (`last_byte`), multiplied by (active requests + 1), per weight; peers never measured are tried first. `inflight` is accepted (active requests always count) |
+
+- The moving averages used by `least_time` (and `random two least_time=…`) are exponential (each new sample weighs
+  1/4); they are exported as metrics (see [Operations](operations.md#metrics-and-status)).
+- `backup` peers are used, by weighted round-robin, when no primary peer is usable — with every method.
+- **Passive health**: `max_fails` failures (connection error, timeout, or a status listed in `proxy_next_upstream`
+  among `http_500`/`502`/`503`/`504`/`429`) within `fail_timeout` mark the peer unavailable for `fail_timeout`.
+- If every peer is marked failed, one is still tried (the one with the fewest active requests, never above its
+  `max_conns`) instead of answering 502 at once, so a backend that has just restarted is used again immediately.
+- `proxy_pass http://192.0.2.10:8080` without an `upstream` block creates an implicit group with one peer (and the
+  default TCP health check).
+
+### Health checks
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    server 192.0.2.11:8080;
+    health_check interval=5s timeout=2s fails=2 passes=1 uri=/healthz status=200-399 host=app.example.com body=ok;
+}
+```
+
+`health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name]
+[body=text];` inside `upstream` sets the active checks of the group (`rise=`/`fall=` are aliases of
+`passes=`/`fails=`):
+
+- Without `uri=`: a TCP connect check. With `uri=`: a plain HTTP/1.1 `GET` (`Connection: close`, `User-Agent:
+  hitechcloud-edge-health-check`, `Host` = `host=` or the peer address). The peer is healthy when the status is in
+  `status=` (a code, a range or a list: `200`, `200-399`, `200,204,301-302`) and, with `body=`, the first 64 KiB of the
+  body contain that text. `host=` and `body=` need `uri=`.
+- `port=` checks another port of the peer (for example a separate plain-text health port).
+- `fails` consecutive failed checks mark a peer unhealthy, `passes` consecutive successes mark it healthy again.
+- HTTP checks are plain text only: for TLS peers use a TCP check or `port=` of a plain-text health endpoint.
+- Without the directive every group — also the implicit ones of `proxy_pass host:port` — gets TCP checks every 5 s
+  (2 s timeout, `fails=2`, `passes=1`), as before 1.4.0.
+- Checks of one group run concurrently; peers marked `down` are not checked.
+
+### Session persistence (`sticky`)
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    server 192.0.2.11:8080;
+    sticky cookie srv_id expires=1h path=/ httponly secure samesite=lax;
+}
+```
+
+`sticky cookie <name> [expires=T|max] [domain=D] [path=/] [httponly] [secure] [samesite=strict|lax|none];` pins a
+client to a peer:
+
+- The response gets `Set-Cookie: <name>=<route>` when the request did not already carry the cookie for the chosen
+  peer. The route is 16 hexadecimal characters, a hash of the peer address — stable across reloads and across
+  instances. Without `expires=` the cookie is a session cookie.
+- A request with the cookie goes to that peer while it is usable; otherwise the normal method chooses a peer and a
+  new cookie is set.
+- Only `sticky cookie` is implemented; `sticky route` and `sticky learn` are rejected.
+
+### Retries (`proxy_next_upstream`)
+
+```
+location / {
+    proxy_pass http://app;
+    proxy_next_upstream error timeout http_502 http_503;
+    proxy_next_upstream_tries 3;
+    proxy_next_upstream_timeout 10s;
+}
+```
+
+- `proxy_next_upstream error | timeout | invalid_header | http_500 | http_502 | http_503 | http_504 | http_403 |
+  http_404 | http_429 | non_idempotent | off …;` (http, server, location; default `error timeout`) chooses which
+  failures pass the request to the next peer.
+- `proxy_next_upstream_tries N` limits the attempts, the first one included (`0` = unlimited);
+  `proxy_next_upstream_timeout T` limits the time spent on retries (`0` = unlimited). In any case at most 16 attempts
+  are made per request.
+- Connection failures are always retried (the request has not been sent yet). After the request was sent, `POST`,
+  `PATCH` and `LOCK` are retried only with `non_idempotent`.
+- `http_500`, `http_502`, `http_503`, `http_504` and `http_429` also count as a passive failure of the peer
+  (`max_fails`); `http_403` and `http_404` do not.
+- Listing any `http_*` makes the location buffer the request body, because the status must be seen before answering
+  (upgrade/websocket requests excepted). In streaming mode an error after the response has started is never retried;
+  request bodies over 64 KiB are not replayed.
+- A reused keepalive connection that the peer had already closed is retried transparently for idempotent methods.
+
+> **Note — upgrading from 1.3.x.** Before 1.4.0 a timeout was not retried (504 at once) and `proxy_next_upstream*`
+> had no effect. The default `timeout` class now passes timeouts to the next peer, like the classic server; set
+> `proxy_next_upstream error;` to keep the old behaviour.
+
+### Upstream connection reuse
+
+- Connections to the peers are pooled whether or not `keepalive` is set. `keepalive N` sizes the shared pool of idle
+  connections: the sum over all groups, at least 1024.
+- `keepalive_timeout T` (default `60s`): idle time of a pooled connection.
+- `keepalive_requests N` (default `1000`, `0` = unlimited): the N-th request on an upstream connection is sent with
+  `Connection: close`.
+- `keepalive_time T` (default `1h`): maximum lifetime of an upstream connection (same mechanism).
+- `zone` is accepted and has no effect: the state is per process and needs no shared memory. `queue` is not
+  implemented.
 
 ### Re-resolving host names (`resolve`)
 
@@ -305,6 +409,38 @@ http {
   name resolves.
 - The current number of peers is in the metric `hitechcloud_edge_upstream_peers{upstream="…"}`
   ([Operations](operations.md#metrics-and-status)).
+
+### Full example
+
+```
+upstream app {
+    hash $cookie_session consistent;
+    server 192.0.2.10:8080 weight=2 max_conns=200 slow_start=30s;
+    server 192.0.2.11:8080 max_conns=200 slow_start=30s;
+    server 198.51.100.10:8080 backup;
+    health_check interval=3s fails=3 passes=2 uri=/healthz status=200 body=ok;
+    sticky cookie srv_id path=/ httponly secure samesite=lax;
+    keepalive 64;
+    keepalive_requests 1000;
+    keepalive_time 1h;
+}
+
+server {
+    listen 443 ssl;
+    server_name example.com;
+    location / {
+        proxy_pass http://app;
+        proxy_set_header Host $host;
+        proxy_next_upstream error timeout http_502 http_503;
+        proxy_next_upstream_tries 2;
+    }
+}
+```
+
+Requests with the `srv_id` cookie stay on their peer; the others are spread by the session cookie on a consistent
+ring. A peer that fails its checks (or answers 502/503 `max_fails` times) is skipped on the ring and, when it is back, takes
+traffic again gradually over 30 s. Per-peer counters are in the `hitechcloud_edge_upstream_peer_*` metrics
+([Operations](operations.md#metrics-and-status)).
 
 ## Proxying
 

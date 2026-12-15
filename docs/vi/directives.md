@@ -98,6 +98,9 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_send_timeout <time>;` | http, server, loc | `60s` | Thời gian giữa hai lần ghi tới upstream. |
 | `proxy_header_timeout <time>;` | http, server, loc | — | Tổng thời gian nhận header response của upstream sau khi đã gửi request (upstream HTTP/1); → 504. |
 | `proxy_intercept_errors on \| off;` | http, server, loc | `off` | Để `error_page` xử lý lỗi của upstream (đường proxy có đệm). |
+| `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Những lỗi chuyển request sang peer kế tiếp. `POST`/`PATCH`/`LOCK` đã gửi chỉ được thử lại khi có `non_idempotent`; bất kỳ `http_*` nào cũng khiến body request được đệm. Từ 1.4.0 (trước đó: cố định, không thử lại khi quá thời gian chờ). Xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream). |
+| `proxy_next_upstream_tries <n>;` | http, server, loc | `0` | Số lần thử tối đa, tính cả lần đầu (`0` = không giới hạn; không bao giờ quá 16). |
+| `proxy_next_upstream_timeout <time>;` | http, server, loc | `0` | Thời gian tối đa dành cho việc thử lại (`0` = không giới hạn). |
 | `proxy_buffering on \| off;` | http, server, loc | `on` | Chấp nhận, chưa có tác dụng (đường proxy có đệm được chọn do WAF, chặn lỗi hoặc cache). |
 | `proxy_ssl_sigalgs <list>;` | http, server, loc | mặc định của backend | Thuật toán chữ ký đề xuất với upstream TLS, ví dụ `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
 | `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Giống `proxy_ssl_sigalgs` (các lệnh khác bị từ chối). |
@@ -108,21 +111,28 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | Xem [Cache](#cache). |
 
 Các directive `proxy_ssl_*` khác (`proxy_ssl_certificate`, `proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) được
-chấp nhận, không có tác dụng. Chính sách thử lại là cố định (lỗi kết nối hoặc hết thời gian chờ → peer tiếp theo);
-`proxy_next_upstream*` được chấp nhận, không có tác dụng.
+chấp nhận, không có tác dụng.
 
 ## Khối upstream
 
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Nhóm peer. |
-| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`; mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. |
+| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` giới hạn số request đang hoạt động (`0` = không giới hạn); `slow_start` tăng dần trọng số sau khi peer quay lại; `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`, mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. Xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
+| (không đặt phương pháp) | upstream | round-robin có trọng số mượt | Phương pháp mặc định. Mỗi khối chỉ một phương pháp (`load balancing method redefined`). Xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải). |
 | `least_conn;` | upstream | — | Ít request đang hoạt động nhất / trọng số; khi hoà thì luân phiên (round-robin có trọng số mượt). |
-| `ip_hash;` | upstream | — | Băm địa chỉ client. |
+| `ip_hash;` | upstream | — | Băm địa chỉ client (ba octet đầu của IPv4, toàn bộ địa chỉ IPv6). |
+| `hash <key> [consistent];` | upstream | — | Băm một khoá có biến (`$request_uri`, `$cookie_…`); `consistent`: vòng ketama, thêm hoặc bớt một peer chỉ dịch chuyển khoảng 1/n số khoá. |
+| `random [two [least_conn \| least_time=header \| least_time=last_byte]];` | upstream | — | Peer ngẫu nhiên theo trọng số; `two`: peer tốt hơn trong hai peer ngẫu nhiên (mặc định `least_conn`). |
+| `least_time header \| last_byte [inflight];` | upstream | — | Trung bình trượt thấp nhất của thời gian tới header / byte cuối × (số đang hoạt động + 1) / trọng số. |
+| `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text];` | upstream | kiểm tra TCP mỗi 5 s, `fails=2 passes=1` | Kiểm tra sức khoẻ chủ động: kết nối TCP, hoặc HTTP/1.1 `GET` văn bản thường khi có `uri=`. `rise=`/`fall=` là tên khác. Xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ). |
+| `sticky cookie <name> [expires=T\|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict\|lax\|none];` | upstream | — | Giữ phiên bằng cookie. Không hỗ trợ `sticky route`/`learn`. Xem [Cấu hình](configuration.md#giữ-phiên-sticky). |
 | `resolver_interval <time>;` | http, upstream | `5s` | Chu kỳ tra lại tên của `server … resolve` (resolver của hệ thống). Xem [Cấu hình](configuration.md#phân-giải-lại-tên-host-resolve). |
-| `keepalive <n>;` | upstream | `0` | Pool kết nối rỗi. |
+| `keepalive <n>;` | upstream | `0` | Quyết định kích thước pool kết nối rỗi dùng chung (tổng của các nhóm, tối thiểu 1024); kết nối luôn được đưa vào pool. |
 | `keepalive_timeout <time>;` | upstream | `60s` | Thời gian rỗi của các kết nối trong pool. |
-| `keepalive_requests`, `keepalive_time`, `zone` | upstream | — | Chấp nhận, không có tác dụng. Mọi directive khác trong `upstream` đều bị từ chối. |
+| `keepalive_requests <n>;` | upstream | `1000` | Số request trên một kết nối upstream; request cuối được gửi kèm `Connection: close` (`0` = không giới hạn). |
+| `keepalive_time <time>;` | upstream | `1h` | Thời gian sống tối đa của một kết nối upstream. |
+| `zone` | upstream | — | Chấp nhận, không có tác dụng (trạng thái nằm trong từng tiến trình). Mọi directive khác trong `upstream` (`queue`…) đều bị từ chối. |
 
 ## FastCGI
 

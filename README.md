@@ -15,7 +15,7 @@ It is developed by HiTechCloud and runs in production on ports 80/443.
 | Area | What you get |
 |---|---|
 | Configuration | Block/directive syntax with `include`, `server`/`location` matching (exact, prefix, `^~`, regex, named), `rewrite`, `return`, `if`, `set`, `map`, `geo`, `geoip2`, `error_page`, `try_files`, variables |
-| Proxying | `proxy_pass` with `upstream` groups (weighted round-robin, `least_conn`, `ip_hash`, backup/down, passive and active health checks, periodic DNS re-resolution with `resolve`), keepalive pool, upstream TLS verification, websocket, FastCGI, static files |
+| Proxying | `proxy_pass` with `upstream` groups (weighted round-robin, `least_conn`, `ip_hash`, `hash` / `hash … consistent`, `random` / `random two`, `least_time`; backup/down, `max_conns`, `slow_start`, passive and active TCP/HTTP health checks, `sticky cookie`, `proxy_next_upstream` retries, periodic DNS re-resolution with `resolve`), keepalive pool, upstream TLS verification, websocket, FastCGI, static files |
 | Caching | `proxy_cache` (micro-cache) and `fastcgi_cache` with an in-memory TinyUFO index, stale serving, cache lock, `X-Cache` header; cached gzip variants of static files |
 | Rate limiting | `limit_req` (leaky bucket, burst, `nodelay`/`delay`, dry run) and `limit_conn`, keyed by any variable |
 | Security | ModSecurity v3 (OWASP CRS compatible) through FFI, custom firewall rules in the Cloudflare **wirefilter** language (hot reload), HTTP basic auth, `allow`/`deny`, query-string masking in logs |

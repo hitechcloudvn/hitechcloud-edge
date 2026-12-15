@@ -251,7 +251,7 @@ geoip2 /usr/share/GeoIP/GeoLite2-Country.mmdb {
 
 ```
 upstream app {
-    least_conn;                          # hoặc ip_hash; mặc định: round-robin có trọng số
+    least_conn;                          # mỗi khối một phương pháp; mặc định: round-robin có trọng số
     server 192.0.2.10:8080 weight=3;
     server 192.0.2.11:8080 max_fails=3 fail_timeout=30s;
     server 192.0.2.12:8080 backup;
@@ -261,28 +261,136 @@ upstream app {
 }
 ```
 
-- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down]`; mặc định `weight=1`,
-  `max_fails=1`, `fail_timeout=10s`, cổng 80. Tên host được phân giải một lần khi nạp cấu hình, trừ khi có tham số
-  `resolve` (xem bên dưới).
-- Các phương pháp:
-  - **round-robin có trọng số** (mặc định) — phân phối đều theo trọng số;
-  - **`ip_hash`** — ba octet đầu của client IPv4 (hoặc toàn bộ địa chỉ IPv6) quyết định peer;
-  - **`least_conn`** — peer có ít request đang hoạt động nhất so với trọng số của nó; khi hoà (ví dụ các peer đều
-    rảnh lúc lưu lượng thấp) thì phân xử bằng round-robin có trọng số mượt, nên các peer rảnh lần lượt được chọn.
-- Peer `backup` chỉ được dùng khi không còn peer chính nào dùng được; peer `down` không bao giờ được dùng.
-- **Kiểm tra sức khoẻ thụ động**: `max_fails` lần lỗi (lỗi kết nối hoặc quá thời gian chờ) trong khoảng
-  `fail_timeout` đánh dấu peer không khả dụng trong `fail_timeout` (`max_fails=0` tắt cơ chế này).
-- **Kiểm tra sức khoẻ chủ động** luôn bật: cứ 5 giây mỗi peer nhận một lần thử kết nối TCP (thời gian chờ 2 s); hai
-  lần lỗi liên tiếp đánh dấu peer không khoẻ, một lần thành công đánh dấu lại là khoẻ.
-- Nếu mọi peer đều bị đánh dấu lỗi, vẫn thử một peer thay vì trả 502 ngay, nên một backend vừa khởi động lại được dùng
-  lại ngay lập tức.
-- Lỗi kết nối hoặc quá thời gian chờ sẽ chuyển request sang peer kế tiếp; một kết nối keepalive dùng lại mà peer đã
-  đóng từ trước sẽ được thử lại trong suốt với client đối với các phương thức idempotent.
-- `keepalive N` bật pool kết nối rảnh (`keepalive_timeout`, mặc định 60 s). `keepalive_requests`,
-  `keepalive_time` và `zone` bên trong `upstream` được chấp nhận và bỏ qua; `hash`, `random` và các phương pháp khác
-  bị từ chối.
-- `proxy_pass http://192.0.2.10:8080` không có khối `upstream` sẽ tạo một nhóm ngầm định với pool keepalive 32 kết
-  nối.
+- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down]
+  [resolve]`; mặc định `weight=1`, `max_fails=1`, `fail_timeout=10s`, cổng 80. Tên host được phân giải một lần khi
+  nạp cấu hình, trừ khi có tham số `resolve` (xem [Phân giải lại tên host](#phân-giải-lại-tên-host-resolve)). Các
+  tham số khác bị từ chối.
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `weight=N` | trọng số tương đối, từ 1 đến 10000 |
+| `max_fails=N` | số lần lỗi trong `fail_timeout` để đánh dấu peer không khả dụng trong `fail_timeout` (mặc định 1; `0` = không đếm lỗi thụ động) |
+| `fail_timeout=T` | cửa sổ đếm lỗi và thời gian giữ trạng thái lỗi thụ động (mặc định `10s`) |
+| `max_conns=N` | giới hạn số request đang hoạt động của peer (`0` = không giới hạn); peer đã chạm giới hạn bị bỏ qua, và khi mọi peer đều chạm giới hạn thì request nhận 502 |
+| `slow_start=T` | sau khi peer quay lại (hết `fail_timeout`, hoặc vượt qua kiểm tra sức khoẻ trở lại) trọng số của nó tăng tuyến tính từ 1 lên `weight` trong khoảng `T`; không áp dụng lúc khởi động |
+| `backup` | chỉ dùng khi không còn peer chính nào dùng được |
+| `down` | không bao giờ được dùng (và không được kiểm tra sức khoẻ) |
+| `resolve` | giữ nguyên tên host và tra lại sau mỗi `resolver_interval` |
+
+### Các phương pháp cân bằng tải
+
+Mỗi khối `upstream` chỉ có một phương pháp; phương pháp thứ hai bị từ chối với thông báo
+`load balancing method redefined`.
+
+| Phương pháp | Cách chọn peer |
+|---|---|
+| (không đặt) | **round-robin có trọng số mượt** |
+| `least_conn;` | ít request đang hoạt động nhất so với trọng số; khi hoà (ví dụ các peer đều rảnh lúc lưu lượng thấp) thì luân phiên theo round-robin có trọng số |
+| `ip_hash;` | ba octet đầu của client IPv4 (hoặc toàn bộ địa chỉ IPv6) quyết định peer |
+| `hash <key>;` | khoá — văn bản bất kỳ có biến, ví dụ `$request_uri`, `$arg_user`, `$cookie_session` — chọn peer bằng phép chia lấy dư trên danh sách peer đã nhân theo trọng số; khi peer đó không dùng được thì khoá được băm lại sang peer khác |
+| `hash <key> consistent;` | băm nhất quán (vòng ketama, 160 điểm cho mỗi đơn vị trọng số): thêm hoặc bớt một peer chỉ làm dịch chuyển khoảng 1/n số khoá |
+| `random;` | một peer ngẫu nhiên, theo tỷ lệ trọng số |
+| `random two [least_conn \| least_time=header \| least_time=last_byte];` | "power of two choices": lấy ngẫu nhiên hai peer, peer tốt hơn theo tiêu chí đã cho được chọn (mặc định `least_conn`) |
+| `least_time header \| last_byte [inflight];` | trung bình trượt thấp nhất của thời gian tới header response (`header`) hoặc tới byte cuối (`last_byte`), nhân với (số request đang hoạt động + 1), chia theo trọng số; peer chưa từng được đo được thử trước. `inflight` được chấp nhận (request đang hoạt động luôn được tính) |
+
+- Các trung bình trượt mà `least_time` (và `random two least_time=…`) dùng là trung bình mũ (mỗi mẫu mới chiếm
+  trọng số 1/4); chúng được xuất thành metric (xem [Vận hành](operations.md#metrics-và-trạng-thái)).
+- Peer `backup` được dùng, theo round-robin có trọng số, khi không còn peer chính nào dùng được — với mọi phương pháp.
+- **Kiểm tra sức khoẻ thụ động**: `max_fails` lần lỗi (lỗi kết nối, quá thời gian chờ, hoặc một mã trạng thái trong
+  `http_500`/`502`/`503`/`504`/`429` được liệt kê ở `proxy_next_upstream`) trong khoảng `fail_timeout` đánh dấu peer
+  không khả dụng trong `fail_timeout`.
+- Nếu mọi peer đều bị đánh dấu lỗi, vẫn thử một peer (peer có ít request đang hoạt động nhất, không bao giờ vượt
+  `max_conns` của nó) thay vì trả 502 ngay, nên một backend vừa khởi động lại được dùng lại ngay lập tức.
+- `proxy_pass http://192.0.2.10:8080` không có khối `upstream` sẽ tạo một nhóm ngầm định gồm một peer (kèm kiểm
+  tra sức khoẻ TCP mặc định).
+
+### Kiểm tra sức khoẻ
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    server 192.0.2.11:8080;
+    health_check interval=5s timeout=2s fails=2 passes=1 uri=/healthz status=200-399 host=app.example.com body=ok;
+}
+```
+
+`health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name]
+[body=text];` bên trong `upstream` đặt kiểm tra chủ động cho nhóm (`rise=`/`fall=` là tên khác của
+`passes=`/`fails=`):
+
+- Không có `uri=`: kiểm tra bằng kết nối TCP. Có `uri=`: một request HTTP/1.1 `GET` dạng văn bản thường
+  (`Connection: close`, `User-Agent: hitechcloud-edge-health-check`, `Host` = `host=` hoặc địa chỉ peer). Peer khoẻ
+  khi mã trạng thái nằm trong `status=` (một mã, một khoảng hoặc một danh sách: `200`, `200-399`, `200,204,301-302`)
+  và, nếu có `body=`, 64 KiB đầu của body chứa đoạn văn bản đó. `host=` và `body=` cần có `uri=`.
+- `port=` kiểm tra một cổng khác của peer (ví dụ một cổng health riêng, không TLS).
+- `fails` lần kiểm tra lỗi liên tiếp đánh dấu peer không khoẻ, `passes` lần thành công liên tiếp đánh dấu lại là khoẻ.
+- Kiểm tra HTTP chỉ dùng văn bản thường: với peer TLS hãy dùng kiểm tra TCP hoặc `port=` của một endpoint health
+  không TLS.
+- Không có directive này, mọi nhóm — kể cả các nhóm ngầm định của `proxy_pass host:port` — được kiểm tra TCP mỗi 5 s
+  (thời gian chờ 2 s, `fails=2`, `passes=1`), như trước 1.4.0.
+- Các peer của một nhóm được kiểm tra đồng thời; peer đánh dấu `down` không được kiểm tra.
+
+### Giữ phiên (`sticky`)
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    server 192.0.2.11:8080;
+    sticky cookie srv_id expires=1h path=/ httponly secure samesite=lax;
+}
+```
+
+`sticky cookie <name> [expires=T|max] [domain=D] [path=/] [httponly] [secure] [samesite=strict|lax|none];` gắn một
+client với một peer:
+
+- Response nhận `Set-Cookie: <name>=<route>` khi request chưa mang cookie ứng với peer được chọn. Route gồm 16 ký tự
+  hệ mười sáu, là giá trị băm của địa chỉ peer — ổn định qua các lần nạp lại và giữa các instance. Không có
+  `expires=` thì đó là cookie phiên.
+- Request có cookie được chuyển tới peer đó khi peer còn dùng được; nếu không, phương pháp thông thường chọn peer và
+  một cookie mới được đặt.
+- Chỉ có `sticky cookie`; `sticky route` và `sticky learn` bị từ chối.
+
+### Thử lại (`proxy_next_upstream`)
+
+```
+location / {
+    proxy_pass http://app;
+    proxy_next_upstream error timeout http_502 http_503;
+    proxy_next_upstream_tries 3;
+    proxy_next_upstream_timeout 10s;
+}
+```
+
+- `proxy_next_upstream error | timeout | invalid_header | http_500 | http_502 | http_503 | http_504 | http_403 |
+  http_404 | http_429 | non_idempotent | off …;` (http, server, location; mặc định `error timeout`) chọn những lỗi
+  nào chuyển request sang peer kế tiếp.
+- `proxy_next_upstream_tries N` giới hạn số lần thử, tính cả lần đầu (`0` = không giới hạn);
+  `proxy_next_upstream_timeout T` giới hạn thời gian dành cho việc thử lại (`0` = không giới hạn). Trong mọi trường
+  hợp, mỗi request được thử tối đa 16 lần.
+- Lỗi kết nối luôn được thử lại (request chưa được gửi). Sau khi request đã gửi, `POST`, `PATCH` và `LOCK` chỉ được
+  thử lại khi có `non_idempotent`.
+- `http_500`, `http_502`, `http_503`, `http_504` và `http_429` cũng được tính là một lần lỗi thụ động của peer
+  (`max_fails`); `http_403` và `http_404` thì không.
+- Liệt kê bất kỳ `http_*` nào khiến location đệm body của request, vì phải thấy mã trạng thái trước khi trả lời (trừ
+  request upgrade/websocket). Ở chế độ streaming, lỗi xảy ra sau khi response đã bắt đầu không bao giờ được thử lại;
+  body request lớn hơn 64 KiB không được gửi lại.
+- Một kết nối keepalive dùng lại mà peer đã đóng từ trước được thử lại trong suốt với client đối với các phương thức
+  idempotent.
+
+> **Lưu ý — nâng cấp từ 1.3.x.** Trước 1.4.0, quá thời gian chờ không được thử lại (trả 504 ngay) và
+> `proxy_next_upstream*` không có tác dụng. Lớp `timeout` mặc định nay chuyển các lần quá thời gian chờ sang peer kế
+> tiếp, giống máy chủ cổ điển; đặt `proxy_next_upstream error;` để giữ hành vi cũ.
+
+### Dùng lại kết nối upstream
+
+- Kết nối tới các peer luôn được đưa vào pool, dù có đặt `keepalive` hay không. `keepalive N` quyết định kích thước
+  pool kết nối rảnh dùng chung: tổng của mọi nhóm, tối thiểu 1024.
+- `keepalive_timeout T` (mặc định `60s`): thời gian rảnh của một kết nối trong pool.
+- `keepalive_requests N` (mặc định `1000`, `0` = không giới hạn): request thứ N trên một kết nối upstream được gửi
+  kèm `Connection: close`.
+- `keepalive_time T` (mặc định `1h`): thời gian sống tối đa của một kết nối upstream (cùng cơ chế).
+- `zone` được chấp nhận và không có tác dụng: trạng thái nằm trong từng tiến trình, không cần bộ nhớ chia sẻ. Chưa
+  có `queue`.
 
 ### Phân giải lại tên host (`resolve`)
 
@@ -308,6 +416,38 @@ http {
   được.
 - Số peer hiện tại nằm trong metric `hitechcloud_edge_upstream_peers{upstream="…"}`
   ([Vận hành](operations.md#metrics-và-trạng-thái)).
+
+### Ví dụ đầy đủ
+
+```
+upstream app {
+    hash $cookie_session consistent;
+    server 192.0.2.10:8080 weight=2 max_conns=200 slow_start=30s;
+    server 192.0.2.11:8080 max_conns=200 slow_start=30s;
+    server 198.51.100.10:8080 backup;
+    health_check interval=3s fails=3 passes=2 uri=/healthz status=200 body=ok;
+    sticky cookie srv_id path=/ httponly secure samesite=lax;
+    keepalive 64;
+    keepalive_requests 1000;
+    keepalive_time 1h;
+}
+
+server {
+    listen 443 ssl;
+    server_name example.com;
+    location / {
+        proxy_pass http://app;
+        proxy_set_header Host $host;
+        proxy_next_upstream error timeout http_502 http_503;
+        proxy_next_upstream_tries 2;
+    }
+}
+```
+
+Request có cookie `srv_id` ở lại peer của nó; các request khác được chia theo cookie phiên trên một vòng băm nhất
+quán. Peer kiểm tra sức khoẻ lỗi (hoặc trả 502/503 đủ `max_fails` lần) bị bỏ qua trên vòng và, khi quay lại, nhận lưu
+lượng dần dần trong 30 s. Bộ đếm theo từng peer nằm trong các metric `hitechcloud_edge_upstream_peer_*`
+([Vận hành](operations.md#metrics-và-trạng-thái)).
 
 ## Proxy
 

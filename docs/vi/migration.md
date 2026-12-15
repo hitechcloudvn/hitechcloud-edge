@@ -30,7 +30,7 @@ sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf --stats
 
 - các directive **được liệt kê** ở đó hoạt động như mô tả;
 - các directive ghi là **được chấp nhận, không có tác dụng** không cần sửa, nhưng hành vi chúng cấu hình hoặc đã được
-  tích hợp sẵn (chính sách TLS, chính sách thử lại upstream) hoặc không có;
+  tích hợp sẵn (chính sách TLS) hoặc không có;
 - các directive **không được liệt kê** bị bỏ qua mà không báo — hãy quyết định với từng directive xem hành vi của nó
   có quan trọng không.
 
@@ -41,9 +41,12 @@ Những điểm cần đặc biệt lưu ý:
 | `worker_processes`, `worker_connections`, `pid`, `error_log` | tuỳ chọn dòng lệnh `--threads`, `--pid`, `--error-log`; `RUST_LOG` cho mức log |
 | `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | chính sách hiện đại cố định (chỉ AEAD, ưu tiên trao đổi khoá hậu lượng tử, không có session ticket) |
 | `proxy_ssl_verify`, `proxy_ssl_trusted_certificate`, `proxy_ssl_name` | được hỗ trợ; việc xác minh **bật mặc định** (cấu hình cũ thường dựa vào việc nó tắt): thêm `proxy_ssl_verify off;` hoặc một CA bằng `proxy_ssl_trusted_certificate` ở nơi upstream dùng chứng chỉ tự ký hoặc chứng chỉ nội bộ |
-| `proxy_next_upstream …` | cố định: lỗi kết nối và hết thời gian chờ chuyển sang peer tiếp theo |
+| `proxy_next_upstream …`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` | được hỗ trợ (mặc định `error timeout`, giống máy chủ cổ điển); các lớp `http_*` khiến body request được đệm — xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream) |
 | `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | đệm là tự động; đường proxy có đệm được dùng cho WAF, chặn lỗi và cache |
-| `hash`, `random` trong `upstream` | bị từ chối — dùng round-robin, `ip_hash` hoặc `least_conn` |
+| `hash` (cả `consistent`), `random` (cả `two`), `least_time` trong `upstream` | được hỗ trợ — xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải) |
+| `health_check` trong `upstream`; `server … max_conns= slow_start=` | được hỗ trợ; kiểm tra HTTP chỉ dùng văn bản thường (không kiểm tra HTTPS) — xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ) |
+| `sticky cookie` | được hỗ trợ; `sticky route` và `sticky learn` bị từ chối — xem [Cấu hình](configuration.md#giữ-phiên-sticky) |
+| `keepalive_requests`, `keepalive_time`, `zone`, `queue` trong `upstream` | `keepalive_requests`/`keepalive_time` được hỗ trợ; `zone` được chấp nhận, không có tác dụng (trạng thái nằm trong từng tiến trình); `queue` bị từ chối |
 | `server … resolve`, `resolver` | `resolve` được hỗ trợ và dùng resolver của hệ thống; directive `resolver` bị bỏ qua — đặt chu kỳ bằng `resolver_interval` |
 | `geo` với `ranges`/`proxy`, `geoip2 … source=` | bị từ chối |
 | `listen … proxy_protocol`, `real_ip_header proxy_protocol` | được hỗ trợ (PROXY protocol v1/v2 trên listener TCP) |

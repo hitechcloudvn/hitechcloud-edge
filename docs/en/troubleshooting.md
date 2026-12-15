@@ -25,7 +25,9 @@ To see more detail temporarily, run a test instance with `RUST_LOG=info` (or `de
 | `"resolve" needs a host name, not an address` | `resolve` on a `server` line with an IP address; remove the parameter |
 | `invalid resolver_interval` | `resolver_interval` must be a positive time (`5s`, `1m`) |
 | `invalid value in "proxy_ssl_verify" (on or off)` / `variables are not supported in "proxy_ssl_name"` | use `on`/`off`; write the name literally |
-| `"…" is not supported in upstream` | a directive or method (`hash`, `random`…) not implemented in `upstream` |
+| `"…" is not supported in upstream` | a directive not implemented in `upstream` (for example `queue`) |
+| `load balancing method redefined` | two methods (`least_conn`, `hash`, `random`…) in one `upstream`; keep one |
+| `only "sticky cookie <name>" is supported` | `sticky route` / `sticky learn`; use `sticky cookie` |
 | `invalid parameter "…"` | unknown parameter in `server` of an upstream, `limit_req_zone`, `rewrite` flag… |
 | `geo "ranges" is not supported` / `geoip2 source= is not supported` | unsupported options; remove them |
 | `modsecurity_rules_remote is not supported` | download the rules and use `modsecurity_rules_file` |
@@ -46,6 +48,14 @@ lines in the daemon log and `hitechcloud_edge_upstream_peer_healthy`. With `reso
 `hitechcloud_edge_upstream_peers` = 0 mean the name does not resolve (yet); `cannot resolve` warnings show the DNS
 error.
 
+**A peer never gets traffic.** Check its metrics: `hitechcloud_edge_upstream_peer_up` = 0 means it cannot be selected
+now — `hitechcloud_edge_upstream_peer_healthy` = 0 (active checks fail: see
+`hitechcloud_edge_upstream_peer_health_checks_total{result="failed"}`; a `health_check uri=` on a TLS port or a
+`status=`/`body=` that does not match the answer), it is inside `fail_timeout` after `max_fails` errors, or it is at
+`max_conns` (`hitechcloud_edge_upstream_peer_active`). A `backup` peer (`hitechcloud_edge_upstream_peer_backup` = 1)
+only gets traffic when no primary peer is up; `down` peers never. With `hash`, `ip_hash` or `sticky` a few keys or
+clients can legitimately land on the same peer. See [Configuration](configuration.md#health-checks).
+
 **502 after upgrading to 1.4.0, HTTPS upstream.** Upstream certificates are verified since 1.4.0. A self-signed or
 private-CA certificate, or a name that does not match `proxy_pass` (for an `upstream` group, its name is checked),
 fails the handshake. Configure `proxy_ssl_trusted_certificate` and `proxy_ssl_name`, or set `proxy_ssl_verify off;`
@@ -56,7 +66,9 @@ PROXY protocol header — also health checks and `curl` tests. Enable the header
 separate `listen` without `proxy_protocol` for direct clients.
 
 **504 Gateway Timeout.** The upstream did not answer within `proxy_read_timeout` / `proxy_header_timeout`
-(default 60 s for reads). Raise the timeout for slow endpoints only.
+(default 60 s for reads). Raise the timeout for slow endpoints only. Since 1.4.0 a timeout is passed to the next peer
+(default `proxy_next_upstream error timeout`), so the client may wait up to one timeout per peer; limit it with
+`proxy_next_upstream_tries` / `proxy_next_upstream_timeout`, or set `proxy_next_upstream error;`.
 
 **413 Request Entity Too Large.** `client_max_body_size` (default 1 MiB). Set it in the server or location.
 

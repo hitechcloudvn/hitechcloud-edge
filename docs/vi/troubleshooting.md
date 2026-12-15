@@ -25,7 +25,9 @@
 | `"resolve" needs a host name, not an address` | `resolve` trên dòng `server` có địa chỉ IP; hãy bỏ tham số này |
 | `invalid resolver_interval` | `resolver_interval` phải là thời gian dương (`5s`, `1m`) |
 | `invalid value in "proxy_ssl_verify" (on or off)` / `variables are not supported in "proxy_ssl_name"` | dùng `on`/`off`; viết tên trực tiếp, không dùng biến |
-| `"…" is not supported in upstream` | một directive hoặc phương thức (`hash`, `random`…) chưa được hỗ trợ trong `upstream` |
+| `"…" is not supported in upstream` | một directive chưa được hỗ trợ trong `upstream` (ví dụ `queue`) |
+| `load balancing method redefined` | hai phương pháp (`least_conn`, `hash`, `random`…) trong cùng một `upstream`; chỉ giữ một |
+| `only "sticky cookie <name>" is supported` | `sticky route` / `sticky learn`; dùng `sticky cookie` |
 | `invalid parameter "…"` | tham số không xác định trong `server` của upstream, `limit_req_zone`, cờ của `rewrite`… |
 | `geo "ranges" is not supported` / `geoip2 source= is not supported` | tuỳ chọn không được hỗ trợ; hãy bỏ chúng |
 | `modsecurity_rules_remote is not supported` | tải luật về và dùng `modsecurity_rules_file` |
@@ -46,6 +48,15 @@ dòng `upstream … failed` trong log daemon và `hitechcloud_edge_upstream_peer
 upstreams` và `hitechcloud_edge_upstream_peers` = 0 nghĩa là tên (chưa) phân giải được; cảnh báo `cannot resolve` cho
 biết lỗi DNS.
 
+**Một peer không bao giờ nhận lưu lượng.** Kiểm tra metric của nó: `hitechcloud_edge_upstream_peer_up` = 0 nghĩa là
+lúc này peer không thể được chọn — `hitechcloud_edge_upstream_peer_healthy` = 0 (kiểm tra chủ động lỗi: xem
+`hitechcloud_edge_upstream_peer_health_checks_total{result="failed"}`; `health_check uri=` trỏ vào cổng TLS hoặc
+`status=`/`body=` không khớp câu trả lời), peer đang trong `fail_timeout` sau `max_fails` lần lỗi, hoặc đã chạm
+`max_conns` (`hitechcloud_edge_upstream_peer_active`). Peer `backup` (`hitechcloud_edge_upstream_peer_backup` = 1)
+chỉ nhận lưu lượng khi không còn peer chính nào hoạt động; peer `down` thì không bao giờ. Với `hash`, `ip_hash` hoặc
+`sticky`, việc một số ít khoá hoặc client cùng rơi vào một peer là bình thường. Xem
+[Cấu hình](configuration.md#kiểm-tra-sức-khoẻ).
+
 **502 sau khi nâng cấp lên 1.4.0, upstream HTTPS.** Từ 1.4.0 chứng chỉ upstream được xác minh. Chứng chỉ tự ký hoặc
 do CA nội bộ cấp, hoặc tên không khớp `proxy_pass` (với nhóm `upstream` thì tên nhóm được kiểm tra), làm handshake thất
 bại. Cấu hình `proxy_ssl_trusted_certificate` và `proxy_ssl_name`, hoặc đặt `proxy_ssl_verify off;` (ở cấp http để có
@@ -56,7 +67,9 @@ hành vi như trước) — xem [Cấu hình](configuration.md#xác-minh-tls-ups
 `proxy_protocol` cho các client kết nối trực tiếp.
 
 **504 Gateway Timeout.** Upstream không trả lời trong `proxy_read_timeout` / `proxy_header_timeout` (mặc định 60 s
-cho việc đọc). Chỉ tăng thời gian chờ cho các endpoint chậm.
+cho việc đọc). Chỉ tăng thời gian chờ cho các endpoint chậm. Từ 1.4.0, quá thời gian chờ được chuyển sang peer kế
+tiếp (mặc định `proxy_next_upstream error timeout`), nên client có thể phải chờ tối đa một lần timeout cho mỗi peer;
+giới hạn bằng `proxy_next_upstream_tries` / `proxy_next_upstream_timeout`, hoặc đặt `proxy_next_upstream error;`.
 
 **413 Request Entity Too Large.** `client_max_body_size` (mặc định 1 MiB). Đặt nó trong server hoặc location.
 
