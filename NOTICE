@@ -50,10 +50,34 @@ YAJL
 Kernel program
 -------------------------------------------------------------------------------
 
-xdp/hitechcloud_xdp.c is licensed under GPL-2.0 (the kernel only lets
-GPL-compatible programs use the helpers it needs). It is compiled to a separate
-eBPF object that runs inside the kernel; the object is embedded as data in the
-Linux binary and loaded only with `--xdp`.
+xdp/hitechcloud_xdp.c is dual-licensed under the MIT License or GPL-2.0, at
+your option (SPDX: GPL-2.0 OR MIT). Its license section declares
+"Dual MIT/GPL", which the kernel treats as GPL-compatible, so the program may
+use the helpers it needs. It is compiled to a separate eBPF object that runs
+inside the kernel; the object is embedded as data in the Linux binary and
+loaded only with `--xdp`.
+
+MIT License text for xdp/hitechcloud_xdp.c:
+
+  Copyright 2026 HiTechCloud and the hitechcloud-edge contributors
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
 
 -------------------------------------------------------------------------------
 Rust crate dependencies

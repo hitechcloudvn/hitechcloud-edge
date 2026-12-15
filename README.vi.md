@@ -113,5 +113,5 @@ phân phối lại, thương mại hay không, theo các điều khoản của g
 bên thứ ba và giấy phép của chúng; phải kèm theo khi phân phối lại. Mã của bên thứ ba giữ giấy phép riêng: `vendor/`
 chứa Pingora 0.9.1 và TinyUFO (Apache-2.0), h2 và wirefilter-engine (MIT) kèm các bản vá liệt kê trong
 `vendor/PATCHES.md`; bản phát hành Linux liên kết tĩnh ModSecurity v3 (Apache-2.0), PCRE2 (BSD-3-Clause) và YAJL
-(ISC); chương trình XDP trong `xdp/` theo GPL-2.0 như kernel yêu cầu. Giấy phép của các dependency được kiểm trong
+(ISC); chương trình XDP trong `xdp/` theo giấy phép kép MIT hoặc GPL-2.0 (section license `Dual MIT/GPL`, tương thích GPL với kernel). Giấy phép của các dependency được kiểm trong
 CI (`cargo deny check licenses`, xem `deny.toml`).

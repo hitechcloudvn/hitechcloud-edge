@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0 OR MIT
 // hitechcloud-edge XDP layer — COUNT ONLY. Every path returns XDP_PASS: this program never drops a packet.
 // It counts packets/bytes per protocol and per source (IPv4 /32, IPv6 /64) so floods are visible in metrics
 // before any blocking is ever enabled.
@@ -136,4 +136,6 @@ int hitechcloud_xdp(struct xdp_md *ctx)
     return XDP_PASS;
 }
 
-char _license[] SEC("license") = "GPL";
+// "Dual MIT/GPL" is GPL-compatible for the kernel (GPL-only helpers stay available) and lets the object be
+// redistributed under MIT as well.
+char _license[] SEC("license") = "Dual MIT/GPL";

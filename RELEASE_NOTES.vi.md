@@ -4,6 +4,9 @@
 
 **Lưu ý nâng cấp:** việc thử lại sang peer kế tiếp nay có giới hạn mặc định — xem "Thử lại".
 
+- **Giấy phép chương trình XDP**: `xdp/hitechcloud_xdp.c` nay theo giấy phép kép MIT hoặc GPL-2.0
+  (`SPDX: GPL-2.0 OR MIT`, section license `Dual MIT/GPL`, kernel coi là tương thích GPL); có test kiểm tra section
+  và, nơi được phép nạp eBPF, kiểm tra verifier của kernel vẫn chấp nhận chương trình. Xem `NOTICE`.
 - **Giấy phép**: hitechcloud-edge nay phát hành theo Apache License 2.0 (`LICENSE`, `NOTICE` liệt kê thành phần bên
   thứ ba). Các gói cài cả hai file; metadata rpm ghi `Apache-2.0` thay cho `NOASSERTION`. CI kiểm giấy phép của mọi
   dependency (`cargo deny check licenses`, danh sách cho phép trong `deny.toml`).

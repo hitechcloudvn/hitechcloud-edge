@@ -101,6 +101,33 @@ mod imp {
             rows.iter().take(n).map(|(ip, s)| format!("{{\"source\":\"{ip}\",\"packets\":{},\"bytes\":{},\"syn\":{}}}", s.packets, s.bytes, s.syn)).collect();
         format!("{{\"attached\":true,\"interface\":\"{iface}\",\"mode\":\"count-only\",\"sources\":[{}]}}", items.join(","))
     }
+
+    #[cfg(test)]
+    mod tests {
+        use object::{Object, ObjectSection};
+
+        /// The license section is "Dual MIT/GPL" (GPL-compatible for the kernel), and the program still passes the
+        /// verifier where the test may load eBPF (root / CAP_BPF; skipped otherwise).
+        #[test]
+        fn license_and_load() {
+            let elf = object::File::parse(super::OBJ).expect("ELF");
+            let lic = elf.section_by_name("license").expect("license section").data().unwrap();
+            assert_eq!(lic, b"Dual MIT/GPL\0");
+            let mut ebpf = aya::Ebpf::load(super::OBJ).expect("parse");
+            let prog: &mut aya::programs::Xdp = ebpf.program_mut("hitechcloud_xdp").unwrap().try_into().unwrap();
+            match prog.load() {
+                Ok(()) => eprintln!("xdp: program loaded by the kernel verifier"),
+                Err(e)
+                    if format!("{e:?}").contains("EPERM")
+                        || format!("{e:?}").contains("PermissionDenied")
+                        || format!("{e:?}").contains("Operation not permitted") =>
+                {
+                    eprintln!("xdp: not allowed to load eBPF here, verifier check skipped ({e})")
+                }
+                Err(e) => panic!("verifier: {e:?}"),
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

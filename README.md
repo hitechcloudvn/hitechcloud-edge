@@ -113,5 +113,5 @@ redistribute it, commercially or not, under the terms of that license. [NOTICE](
 components and their licenses; it must accompany redistributions. Third-party code keeps its own license:
 `vendor/` contains Pingora 0.9.1 and TinyUFO (Apache-2.0), h2 and wirefilter-engine (MIT) with the patches listed
 in `vendor/PATCHES.md`; the Linux release binaries link ModSecurity v3 (Apache-2.0), PCRE2 (BSD-3-Clause) and YAJL
-(ISC) statically; the XDP program in `xdp/` is GPL-2.0 as required by the kernel. Dependency licenses are checked
+(ISC) statically; the XDP program in `xdp/` is dual-licensed MIT or GPL-2.0 (license section `Dual MIT/GPL`, GPL-compatible for the kernel). Dependency licenses are checked
 in CI (`cargo deny check licenses`, see `deny.toml`).
