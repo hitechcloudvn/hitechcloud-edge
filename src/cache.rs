@@ -27,6 +27,11 @@ use crate::engine::vars::Template;
 use crate::proxy::upstream::parse_time;
 
 pub const ROOT: &str = "/var/cache/hitechcloud-edge";
+
+/// Cache root: `ROOT`, or `HITECHCLOUD_EDGE_CACHE_DIR` (unprivileged runs, tests).
+fn root() -> PathBuf {
+    std::env::var_os("HITECHCLOUD_EDGE_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| ROOT.into())
+}
 const MAGIC: &[u8] = b"HTCEDGE1\n";
 
 fn now_secs() -> u64 {
@@ -113,7 +118,7 @@ impl Zone {
             }
         }
         let name = name.ok_or_else(|| format!("\"{}\" must have \"keys_zone\" parameter in {}", d.name, d.at()))?;
-        let dir = Path::new(ROOT).join(&name);
+        let dir = root().join(&name);
         let est = (max_size / (64 * 1024)).clamp(1024, 1 << 20) as usize;
         Ok(Zone {
             name,

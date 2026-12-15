@@ -78,6 +78,8 @@
   extraction and injection (`otel_trace_context`), parent-based ratio sampling, server and upstream spans with the
   HTTP semantic conventions, export over OTLP/HTTP or OTLP/gRPC (`otel_exporter`, batching, bounded queue), optional
   OTLP metrics, `$otel_trace_id` for logs.
+- `HITECHCLOUD_EDGE_CACHE_DIR` moves the root of the cache zones (default `/var/cache/hitechcloud-edge`), for
+  unprivileged runs.
 - Tests: the Kubernetes supervisor test waits on conditions instead of fixed delays (it failed on loaded runners).
 
 # hitechcloud-edge v1.4.1

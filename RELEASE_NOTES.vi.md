@@ -77,6 +77,8 @@
   Context (`otel_trace_context`), lấy mẫu theo tỉ lệ dựa trên cha, span server và upstream theo quy ước ngữ nghĩa
   HTTP, xuất qua OTLP/HTTP hoặc OTLP/gRPC (`otel_exporter`, gom lô, hàng đợi có giới hạn), metrics OTLP tuỳ chọn,
   `$otel_trace_id` cho log.
+- `HITECHCLOUD_EDGE_CACHE_DIR` đổi gốc của các vùng cache (mặc định `/var/cache/hitechcloud-edge`), cho lúc chạy
+  không có quyền root.
 - Test: test supervisor Kubernetes chờ theo điều kiện thay vì độ trễ cố định (từng lỗi trên runner bận).
 
 # hitechcloud-edge v1.4.1

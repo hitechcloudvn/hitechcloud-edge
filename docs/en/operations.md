@@ -44,6 +44,7 @@ Environment variables:
 | `RUST_LOG` | daemon log level (default `warn`) |
 | `HITECHCLOUD_EDGE_RULES_DIR` | firewall rules directory (default `/etc/hitechcloud-edge/rules.d`) |
 | `HITECHCLOUD_EDGE_CDN_DIR` | CDN address lists directory (default `/etc/hitechcloud-edge/cdn-ips.d`) |
+| `HITECHCLOUD_EDGE_CACHE_DIR` | root of the cache zones (default `/var/cache/hitechcloud-edge`; each zone in `<root>/<zone>`). Since 1.5.0 |
 | `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG` | overrides ModSecurity's `SecAuditLog` path |
 | `EDGE_LOG_FORMAT` | `json` = same as `--log-format json` (the option wins) |
 

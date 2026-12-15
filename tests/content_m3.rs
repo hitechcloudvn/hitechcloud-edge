@@ -158,6 +158,7 @@ fn start(conf: &str, dir: &std::path::Path, port: u16) -> Child {
         .arg(&path)
         .env("HITECHCLOUD_EDGE_RULES_DIR", dir.join("rules"))
         .env("HITECHCLOUD_EDGE_CDN_DIR", dir.join("cdn"))
+        .env("HITECHCLOUD_EDGE_CACHE_DIR", dir.join("cache"))
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&check.stderr);
@@ -171,6 +172,7 @@ fn start(conf: &str, dir: &std::path::Path, port: u16) -> Child {
         .arg(dir.join("upgrade.sock"))
         .env("HITECHCLOUD_EDGE_RULES_DIR", dir.join("rules"))
         .env("HITECHCLOUD_EDGE_CDN_DIR", dir.join("cdn"))
+        .env("HITECHCLOUD_EDGE_CACHE_DIR", dir.join("cache"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

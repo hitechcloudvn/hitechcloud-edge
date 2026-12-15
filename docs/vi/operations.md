@@ -44,6 +44,7 @@ Biến môi trường:
 | `RUST_LOG` | mức log daemon (mặc định `warn`) |
 | `HITECHCLOUD_EDGE_RULES_DIR` | thư mục luật tường lửa (mặc định `/etc/hitechcloud-edge/rules.d`) |
 | `HITECHCLOUD_EDGE_CDN_DIR` | thư mục danh sách IP CDN (mặc định `/etc/hitechcloud-edge/cdn-ips.d`) |
+| `HITECHCLOUD_EDGE_CACHE_DIR` | gốc của các vùng cache (mặc định `/var/cache/hitechcloud-edge`; mỗi vùng ở `<gốc>/<vùng>`). Từ 1.5.0 |
 | `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG` | ghi đè đường dẫn `SecAuditLog` của ModSecurity |
 | `EDGE_LOG_FORMAT` | `json` = giống `--log-format json` (tuỳ chọn được ưu tiên) |
 
