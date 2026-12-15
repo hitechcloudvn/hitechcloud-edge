@@ -92,7 +92,7 @@ jobs:
           fi
           N=hitechcloud-edge-$V-$ARCH-macos
           mkdir -p dist/$N
-          cp "$BIN" README.md RELEASE_NOTES.md packaging/hitechcloud-edge.conf dist/$N/
+          cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md packaging/hitechcloud-edge.conf dist/$N/
           tar -C dist -czf dist/$N.tar.gz $N
           rm -rf dist/$N
       - uses: actions/upload-artifact@v4
@@ -129,7 +129,7 @@ jobs:
             V=v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
             N=hitechcloud-edge-$V-x86_64-freebsd
             mkdir -p dist/$N
-            cp "$BIN" README.md RELEASE_NOTES.md packaging/hitechcloud-edge.conf dist/$N/
+            cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md packaging/hitechcloud-edge.conf dist/$N/
             tar -C dist -czf dist/$N.tar.gz $N
             rm -rf dist/$N target
       - uses: actions/upload-artifact@v4
@@ -272,17 +272,31 @@ jobs:
       - name: Release notes (section of this version)
         run: |
           V=${GITHUB_REF_NAME#v}
-          # this version's section, plus older unreleased sections marked "(phát hành cùng vX.Y.Z)"
-          awk -v v="$V" '/^# /{p = ($0 ~ "v" v "( |$)") || ($0 ~ "cùng v" v "\\)")} p' RELEASE_NOTES.md > /tmp/notes.md
+          # this version's section, plus older unreleased sections marked "(released with vX.Y.Z)" /
+          # "(phát hành cùng vX.Y.Z)"; English (RELEASE_NOTES.md) then Vietnamese (RELEASE_NOTES.vi.md)
+          section() { awk -v v="$V" '/^# /{p = ($0 ~ "v" v "( |$)") || ($0 ~ "(with|cùng) v" v "\\)")} p' "$1"; }
           {
+            section RELEASE_NOTES.md
             echo
-            echo "Kiểm tra tải về: \`sha256sum -c SHA256SUMS\`; nguồn gốc build: \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`."
+            echo "Verify downloads: \`sha256sum -c SHA256SUMS\`; build provenance: \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`."
+            OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
             if [ "${{ needs.image.result }}" = success ]; then
-              OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
               echo
               echo "Container image: \`ghcr.io/$OWNER/hitechcloud-edge:$V\` (linux/amd64, linux/arm64; \`cosign verify\` keyless, \`gh attestation verify oci://ghcr.io/$OWNER/hitechcloud-edge:$V -R ${GITHUB_REPOSITORY}\`). Helm chart: \`hitechcloud-edge-$V.tgz\` (also \`oci://ghcr.io/$OWNER/charts/hitechcloud-edge\`)."
             fi
-          } >> /tmp/notes.md
+            if [ -f RELEASE_NOTES.vi.md ]; then
+              echo
+              echo "---"
+              echo
+              section RELEASE_NOTES.vi.md
+              echo
+              echo "Kiểm tra tải về: \`sha256sum -c SHA256SUMS\`; nguồn gốc build: \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`."
+              if [ "${{ needs.image.result }}" = success ]; then
+                echo
+                echo "Image container: \`ghcr.io/$OWNER/hitechcloud-edge:$V\`; Helm chart: \`hitechcloud-edge-$V.tgz\`."
+              fi
+            fi
+          } > /tmp/notes.md
           cat /tmp/notes.md
       - name: GitHub release
         env:

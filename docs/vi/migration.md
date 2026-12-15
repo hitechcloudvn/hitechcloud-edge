@@ -1,0 +1,93 @@
+# Chuyển đổi
+
+> English: [../en/migration.md](../en/migration.md)
+
+hitechcloud-edge đọc kiểu cấu hình khối/directive quen thuộc (`http { server { location … } }`), nên phần lớn cấu hình
+sẵn có theo kiểu đó có thể chuyển sang với ít thay đổi. Trang này giải thích cách chuyển đổi an toàn.
+
+## 1. Sao chép cấu hình
+
+Đặt cấu hình trong `/etc/hitechcloud-edge/` với file chính tên là `hitechcloud-edge.conf`:
+
+```sh
+sudo mkdir -p /etc/hitechcloud-edge
+sudo cp -a /path/to/old/config/. /etc/hitechcloud-edge/
+sudo mv /etc/hitechcloud-edge/<old-main-file>.conf /etc/hitechcloud-edge/hitechcloud-edge.conf
+```
+
+Đường dẫn tương đối (`include conf.d/*.conf`, `ssl/…`) được tính từ `/etc/hitechcloud-edge/`. Tìm trong các file
+những đường dẫn tuyệt đối trỏ tới vị trí cũ (include, chứng chỉ, file mật khẩu, file log, MIME type, file tham số
+FastCGI) và cập nhật chúng.
+
+## 2. Kiểm kê các directive
+
+```sh
+sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf --stats
+```
+
+`--stats` in số lần xuất hiện của từng directive. Đối chiếu danh sách với
+[Tham chiếu directive](directives.md):
+
+- các directive **được liệt kê** ở đó hoạt động như mô tả;
+- các directive ghi là **được chấp nhận, không có tác dụng** không cần sửa, nhưng hành vi chúng cấu hình hoặc đã được
+  tích hợp sẵn (chính sách TLS, chính sách thử lại upstream) hoặc không có;
+- các directive **không được liệt kê** bị bỏ qua mà không báo — hãy quyết định với từng directive xem hành vi của nó
+  có quan trọng không.
+
+Những điểm cần đặc biệt lưu ý:
+
+| Thiết lập cũ | Trong hitechcloud-edge |
+|---|---|
+| `worker_processes`, `worker_connections`, `pid`, `error_log` | tuỳ chọn dòng lệnh `--threads`, `--pid`, `--error-log`; `RUST_LOG` cho mức log |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | chính sách hiện đại cố định (chỉ AEAD, ưu tiên trao đổi khoá hậu lượng tử, không có session ticket) |
+| `proxy_ssl_verify on` | không có: chứng chỉ upstream không được xác minh; ghim khoá bằng `proxy_ssl_trusted_public_key` hoặc chỉ dùng TLS tới upstream trên mạng tin cậy |
+| `proxy_next_upstream …` | cố định: lỗi kết nối và hết thời gian chờ chuyển sang peer tiếp theo |
+| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | đệm là tự động; đường proxy có đệm được dùng cho WAF, chặn lỗi và cache |
+| `hash`, `random`, `server … resolve` trong `upstream` | bị từ chối — dùng round-robin, `ip_hash` hoặc `least_conn` (lưu ý hạn chế khi bằng nhau của nó) |
+| `geo` với `ranges`/`proxy`, `geoip2 … source=` | bị từ chối |
+| `listen … proxy_protocol` | được chấp nhận nhưng header PROXY không được đọc |
+| `ssl_stapling`, `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | không áp dụng hoặc không có |
+| `proxy_cache_path /some/dir …` | file luôn được ghi vào `/var/cache/hitechcloud-edge/<zone>/` |
+| `access_log … buffer= flush=` | các dòng luôn được gom theo lô và đẩy ra đĩa mỗi giây |
+| tín hiệu mở lại log trong `postrotate` | không cần: file được mở lại khi inode của nó thay đổi |
+| token tên/phiên bản máy chủ tích hợp sẵn | `Server: hitechcloud-edge` không kèm phiên bản; `$edge_version` chứa phiên bản |
+
+## 3. Kiểm tra và chạy song song
+
+```sh
+sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf
+sudo hitechcloud-edge serve -c /etc/hitechcloud-edge/hitechcloud-edge.conf --port-offset 10000 \
+     --pid /run/hitechcloud-edge-test.pid --upgrade-sock /run/hitechcloud-edge-test.sock --metrics 127.0.0.1:19180
+```
+
+Với `--port-offset 10000`, mọi socket lắng nghe đều dịch cổng (80 → 10080, 443 → 10443) để máy chủ mới chạy cạnh máy
+chủ cũ. So sánh response theo từng host:
+
+```sh
+for h in example.com www.example.com api.example.com; do
+  for p in / /robots.txt /missing-page; do
+    a=$(curl -sk -o /dev/null -w '%{http_code} %{size_download}' --resolve $h:443:127.0.0.1 https://$h$p)
+    b=$(curl -sk -o /dev/null -w '%{http_code} %{size_download}' --resolve $h:10443:127.0.0.1 https://$h:10443$p)
+    [ "$a" = "$b" ] || echo "DIFF $h$p: old=$a new=$b"
+  done
+done
+```
+
+So sánh thêm header (`curl -skI`), chuyển hướng, trang lỗi, xác thực, giới hạn tốc độ (bật `*_dry_run on` trước) và
+log.
+
+## 4. Chuyển sang
+
+1. Dừng và vô hiệu hoá máy chủ cũ (cổng 80/443 phải trống).
+2. `sudo systemctl enable --now hitechcloud-edge`.
+3. Theo dõi `daemon.log`, các access log và `/metrics`.
+
+Thời gian gián đoạn là khoảng từ lúc dừng máy chủ cũ tới lúc máy chủ mới bắt đầu lắng nghe (vài giây; lâu hơn nếu
+nạp bộ luật ModSecurity lớn). Giữ máy chủ cũ đã cài cho tới khi bạn chắc chắn, để việc quay về chỉ là "dừng
+hitechcloud-edge, khởi động máy chủ cũ".
+
+## 5. Cập nhật công cụ
+
+Các script từng gọi lệnh kiểm tra hoặc nạp lại của máy chủ cũ phải chuyển sang dùng
+`hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf` và `systemctl reload hitechcloud-edge`.
+Các luật `logrotate` không còn cần tín hiệu `postrotate`. Hệ thống giám sát nên đọc `/metrics`.

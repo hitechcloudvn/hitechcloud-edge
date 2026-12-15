@@ -1,5 +1,7 @@
 # Upstream Pingora: rà soát issues / discussions và các bản vá (v1.3.0)
 
+> English version: [../en/upstream-pingora.md](../en/upstream-pingora.md)
+
 Nền: Pingora 0.9.1 vendored (`vendor/`, xem `vendor/PATCHES.md`). Nguồn rà soát (14/12/2026): toàn bộ issue
 đang mở của cloudflare/pingora, issue đóng sau bản 0.9.1 (03/11/2026), 50 discussion gần nhất, và 100 commit trên
 `main` chưa có trong 0.9.1. Không đăng gì lên repo upstream.

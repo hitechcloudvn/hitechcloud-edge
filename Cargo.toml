@@ -100,6 +100,8 @@ assets = [
     ["packaging/hitechcloud-edge.env", "etc/hitechcloud-edge/", "644"],
     ["README.md", "usr/share/doc/hitechcloud-edge/", "644"],
     ["RELEASE_NOTES.md", "usr/share/doc/hitechcloud-edge/", "644"],
+    ["README.vi.md", "usr/share/doc/hitechcloud-edge/", "644"],
+    ["RELEASE_NOTES.vi.md", "usr/share/doc/hitechcloud-edge/", "644"],
 ]
 conf-files = ["/etc/hitechcloud-edge/hitechcloud-edge.conf", "/etc/hitechcloud-edge/hitechcloud-edge.env"]
 # installed but neither enabled nor started: port 80 may belong to another server
@@ -116,6 +118,8 @@ assets = [
     { source = "packaging/hitechcloud-edge.env", dest = "/etc/hitechcloud-edge/hitechcloud-edge.env", mode = "644", config = "noreplace" },
     { source = "README.md", dest = "/usr/share/doc/hitechcloud-edge/README.md", mode = "644", doc = true },
     { source = "RELEASE_NOTES.md", dest = "/usr/share/doc/hitechcloud-edge/RELEASE_NOTES.md", mode = "644", doc = true },
+    { source = "README.vi.md", dest = "/usr/share/doc/hitechcloud-edge/README.vi.md", mode = "644", doc = true },
+    { source = "RELEASE_NOTES.vi.md", dest = "/usr/share/doc/hitechcloud-edge/RELEASE_NOTES.vi.md", mode = "644", doc = true },
 ]
 post_install_script = "systemctl daemon-reload >/dev/null 2>&1 || :"
 post_uninstall_script = "systemctl daemon-reload >/dev/null 2>&1 || :"
