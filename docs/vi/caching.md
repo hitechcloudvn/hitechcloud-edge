@@ -79,7 +79,7 @@ http {
             proxy_set_header Host $host;
 
             proxy_cache PAGES;
-            proxy_cache_key "$scheme|$host|$request_uri|$http_accept_encoding";
+            proxy_cache_key "$scheme|$host|$request_uri|$edge_accept_encoding";
             proxy_cache_valid 200 15s;
             proxy_cache_lock on;
             proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
@@ -94,7 +94,8 @@ http {
 Nguyên tắc thiết kế một micro-cache an toàn:
 
 1. **Đưa mọi thứ làm thay đổi trang vào khoá** — host, URI, cookie hoặc header ngôn ngữ, loại thiết bị,
-   kiểu nén (`Accept-Encoding` hoặc một `map` chuẩn hoá của nó).
+   kiểu nén (`$edge_accept_encoding`, kiểu nén đã thương lượng, từ 1.5.0 — ít biến thể hơn `Accept-Encoding` thô).
+   Cache không bao giờ trả kiểu nén mà client không chấp nhận.
 2. **Bỏ qua cache cho mọi thứ mang tính cá nhân** — cookie phiên, `Authorization`, method khác GET, tham số
    xem trước/bản nháp. Nên dùng danh sách cho phép các cookie vô hại (phân tích, đồng ý) và bỏ qua cache khi có bất kỳ
    cookie nào khác.

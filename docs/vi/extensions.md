@@ -21,7 +21,7 @@ directive của những module đã biên dịch vào.
 | Phát hiện | Hành vi ở 1.5 |
 |---|---|
 | tên không biết | cảnh báo `unknown directive "proxy_read_timout" in edge.conf:12 (did you mean "proxy_read_timeout"?); ignored` |
-| directive cổ điển có thay đổi hành vi nhưng chưa được triển khai (`proxy_cookie_flags`, `auth_request`, `mirror`…) | cảnh báo `directive "…" is not implemented in …; ignored` |
+| directive cổ điển có thay đổi hành vi nhưng chưa được triển khai (`mirror`, `proxy_set_body`, `secure_link`…) | cảnh báo `directive "…" is not implemented in …; ignored` |
 | directive tinh chỉnh cổ điển không có tác dụng ở đây (`sendfile`, `proxy_buffers`, `worker_connections`, `ssl_session_cache`…) | chấp nhận im lặng; `-t --stats` liệt kê là `accepted without effect` |
 | directive của lõi đặt ở cấp không được phép (`listen` trong `location`) | cảnh báo |
 | directive của module đặt sai cấp hoặc sai số tham số | **lỗi** (cấu hình bị từ chối) |
@@ -47,8 +47,10 @@ hoặc trên dòng lệnh, ưu tiên hơn directive: `hitechcloud-edge -t --unkn
 ```
 $ hitechcloud-edge list-modules
 edge-api 0.1
-core	1.5.0	308 directives
+core	1.5.0	334 directives
 http.middleware.headers	1.5.0	api 0.1	crate hitechcloud-edge	header, request_header, cors, security_headers	header request_header cors security_headers
+http.auth.forward	1.5.0	api 0.1	crate hitechcloud-edge	forward_auth: access decided by an external HTTP service	forward_auth
+http.auth.jwt	1.5.0	api 0.1	crate hitechcloud-edge	auth_jwt: JSON Web Token validation (HS/RS/PS/ES/EdDSA, JWKS)	auth_jwt auth_jwt_key_file …
 http.middleware.hello	0.1.0	api 0.1	crate edge-mod-hello	example: response header, direct response	hello_header hello_respond hello_panic
 ```
 
@@ -84,7 +86,9 @@ header của request, mọi biến cấu hình (`var("cookie_session")`) và đ�
 hiệu lực với biến, request tới upstream và FastCGI), và module có thể cung cấp nhà cung cấp DNS cho ACME DNS-01
 (`Module::dns_provider`, trait `DnsProvider`; xem [ACME](acme.md)). Module header có sẵn (`header`, `request_header`,
 `cors`, `security_headers`; xem [Header](headers.md)) được viết bằng chính API này và hiện trong `list-modules` với tên
-`http.middleware.headers`.
+`http.middleware.headers`; tương tự `forward_auth` (`http.auth.forward`) và `auth_jwt` (`http.auth.jwt`, xem
+[Xác thực](auth.md)). Từ `edge-api` 0.1.1 hook còn có thể gán biến của request (`Exchange::set_var`, dùng cho
+`auth_jwt_claim_set`); cài đặt mặc định không làm gì, nên module build với 0.1.0 vẫn chạy.
 
 **Lỗi được khoanh vùng.** Panic trong hook bị bắt lại: request nhận 500 (`on_access`) hoặc giữ các header đã đặt
 đến lúc đó (`on_response_headers`), log lỗi ghi tên module, và `hitechcloud_edge_module_panics_total` đếm lại. Tiến

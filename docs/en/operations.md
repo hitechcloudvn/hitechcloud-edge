@@ -184,7 +184,10 @@ Main metrics (prefix `hitechcloud_edge_`):
 | `limit_conn_rejected_total` | `zone` | connection limits |
 | `waf_transactions_total` | `result` (`inspected`, `blocked`) | ModSecurity |
 | `firewall_evaluated_total`, `firewall_reload_errors_total`, `firewall_rule_hits_total` | `rule`, `action` | custom firewall rules |
-| `gzip_variant_total` | `result` (`hit`, `miss`) | cached gzip variants of static files |
+| `gzip_variant_total` | `result` (`hit`, `miss`) | cached compressed variants of static files (every coding) |
+| `compressed_responses_total` | `coding` (`br`, `zstd`, `gzip`) | responses compressed by the edge (see [Compression](compression.md)) |
+| `auth_requests_total`, `jwt_total`, `jwks_fetches_total` | `result` | `auth_request` and JWT checks (see [Authentication](auth.md)) |
+| `otel_spans_total`, `otel_export_failures_total` | `result` | OpenTelemetry export (see [OpenTelemetry](opentelemetry.md)) |
 | `http3_listeners`, `http3_connections_total`, `http3_connections_active`, `http3_handshake_failures_total`, `http3_retries_total`, `http3_requests_total`, `http3_stream_errors_total` | | HTTP/3 |
 | `module_info`, `module_calls_total`, `module_responses_total`, `module_panics_total` | `module`, … | compiled-in modules and their hooks (see [Modules](extensions.md#metrics)) |
 | `acme_certificate_expiry_timestamp_seconds`, `acme_orders_total`, `acme_issuer` | `certificate`, `result` | automatic certificates (see [ACME](acme.md#metrics)) |

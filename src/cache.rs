@@ -159,6 +159,15 @@ impl Zone {
         Some(e)
     }
 
+    /// An entry this client can take: its stored Content-Encoding must be acceptable to the client (`accept` = its
+    /// Accept-Encoding), whatever the cache key says — a key without the Accept-Encoding never serves a compressed
+    /// body to a client that did not ask for it; the request goes to the backend and refreshes the entry instead.
+    pub fn lookup_accepting(&self, h: &[u8; 16], accept: Option<&str>) -> Option<Arc<Entry>> {
+        let e = self.lookup(h)?;
+        let ce = e.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-encoding")).map(|(_, v)| v.as_str()).unwrap_or("");
+        crate::compress::accepts(accept, ce).then_some(e)
+    }
+
     pub fn remove(&self, h: &[u8; 16]) {
         if let Some(e) = self.index.remove(h) {
             self.bytes.fetch_sub(e.size.min(self.bytes.load(Ordering::Relaxed)), Ordering::Relaxed);

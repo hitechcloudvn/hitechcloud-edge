@@ -50,6 +50,35 @@
   X-Frame-Options, HSTS on HTTPS, COOP and Permissions-Policy with `strict`). Core directive `alt_svc auto|off|"…"`.
 - `edge-api` 0.1 gains (with default implementations, compatible): `Exchange::set_request_header`,
   `Module::dns_provider` and the `DnsProvider` trait.
+- **Compression** (milestone M3; [docs/en/compression.md](docs/en/compression.md)): `brotli` and `zstd` next to
+  `gzip`, each with `*_types`, `*_comp_level`, `*_min_length`; the coding is negotiated from `Accept-Encoding` with
+  q-values (ties: br, zstd, gzip). Responses already encoded upstream, `Cache-Control: no-transform`, `HEAD` and
+  HTTP/1.0 are never compressed; `Vary: Accept-Encoding` is set on every response that could be compressed (also
+  the identity ones); a compressed response loses `Accept-Ranges` and its strong `ETag` becomes weak.
+  Precompressed files: `precompressed br zstd gzip;` (or `gzip_static`, `brotli_static`, `zstd_static`). The
+  micro-cache never serves an encoding the client does not accept; `$edge_accept_encoding` gives the negotiated
+  coding for cache keys. Fix of the vendored brotli encoder, which did not finish the stream (strict decoders
+  rejected the body). Metric `hitechcloud_edge_compressed_responses_total{coding}`.
+- **Directory listings**: `autoindex on;` with `autoindex_format html|json`, `autoindex_exact_size`,
+  `autoindex_localtime` (escaped names, dot files hidden, at most 10 000 entries).
+- **Static files**: `If-Match` / `If-Unmodified-Since` (412) and `If-Range` (range only when the validator still
+  matches).
+- **Unix socket upstreams**: `server unix:/path;` in `upstream` (health checks included) and
+  `proxy_pass http://unix:/path:/uri;`.
+- **Cookies of proxied responses**: `proxy_cookie_flags` (`secure`, `httponly`, `samesite=…` and their `no…`
+  forms; `~` matches every cookie), `proxy_cookie_path`, `proxy_cookie_domain`. Before, these were reported as not
+  implemented and ignored — a configuration that relied on `proxy_cookie_flags ~ secure;` now gets the flag.
+- **Authentication** ([docs/en/auth.md](docs/en/auth.md)): `auth_request` + `auth_request_set` (sub-request to a
+  location: 2xx allowed, 401 with its challenge, 403, else 500); module `http.auth.forward` — `forward_auth <url>`
+  (external service, copied headers that clients cannot forge, denials such as login redirects passed through,
+  optional cache of allowed answers); module `http.auth.jwt` — `auth_jwt` (HS/RS/PS/ES/EdDSA, keys from files or a
+  JWKS URL with refresh and key rotation, `iss`/`aud`/`exp`/`nbf` with leeway, claims to variables and upstream
+  headers, `$jwt_claim_*`). `edge-api` 0.1.1: `Exchange::set_var`.
+- **OpenTelemetry** ([docs/en/opentelemetry.md](docs/en/opentelemetry.md)): `otel_trace`, W3C Trace Context
+  extraction and injection (`otel_trace_context`), parent-based ratio sampling, server and upstream spans with the
+  HTTP semantic conventions, export over OTLP/HTTP or OTLP/gRPC (`otel_exporter`, batching, bounded queue), optional
+  OTLP metrics, `$otel_trace_id` for logs.
+- Tests: the Kubernetes supervisor test waits on conditions instead of fixed delays (it failed on loaded runners).
 
 # hitechcloud-edge v1.4.1
 

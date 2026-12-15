@@ -85,12 +85,20 @@ và các nhóm bắt của regex (`$1`…`$9`, nhóm có tên) cũng dùng đư�
 | `$msec` | Thời điểm hiện tại, tính bằng giây kèm mili giây |
 | `$time_local` | `15/Dec/2026:13:05:42 +0700` (múi giờ của máy) |
 | `$time_iso8601` | `2026-12-15T13:05:42+07:00` (múi giờ của máy) |
-| `$upstream_addr` | Địa chỉ peer đã dùng |
+| `$upstream_addr` | Địa chỉ peer đã dùng (`unix:/path` với unix socket) |
 | `$upstream_status` | Mã trạng thái của upstream (`502`/`504` khi lỗi) |
 | `$upstream_connect_time`, `$upstream_header_time`, `$upstream_response_time` | Số giây |
 | `$upstream_cache_status` | `HIT`, `MISS`, `EXPIRED`, `UPDATING`, `STALE`, `BYPASS` |
 | `$upstream_http_<name>` | Header response của upstream |
 | `$sent_http_<name>` | Header response gửi tới client |
-| `$proxy_host`, `$proxy_port` | Host và cổng ghi trong `proxy_pass` |
+| `$proxy_host`, `$proxy_port` | Host và cổng ghi trong `proxy_pass` (`localhost` và rỗng với unix socket) |
+
+## Nén, xác thực, truy vết (từ 1.5.0)
+
+| Biến | Giá trị |
+|---|---|
+| `$edge_accept_encoding` | Kiểu nén tốt nhất client chấp nhận: `br`, `zstd`, `gzip` hoặc rỗng (xem [Nén](compression.md#micro-cache-và-kiểu-nén)) |
+| `$jwt_claim_<name>` | Claim cấp ngoài cùng của JWT đã xác minh; `$jwt_header_alg`, `$jwt_header_kid`, `$jwt_header_typ` (xem [Xác thực](auth.md#jwt-module-httpauthjwt)) |
+| `$otel_trace_id`, `$otel_span_id`, `$otel_parent_id`, `$otel_parent_sampled` | Trace của request; rỗng khi không truy vết (xem [OpenTelemetry](opentelemetry.md)) |
 
 Biến GeoIP có tên do bạn khai báo trong khối `geoip2` (ví dụ `$geoip2_data_country_code`).

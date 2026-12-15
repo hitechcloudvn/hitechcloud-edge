@@ -35,7 +35,7 @@
 | `invalid value "…" in "log_timezone"` | chỉ nhận `local` và `utc` |
 | `firewall rules: <file>:<line>: …` | lỗi cú pháp trong một file `.rules` |
 | `[warn] unknown directive "…" (did you mean "…"?); ignored` | gõ sai tên hoặc edge không có directive đó: sửa tên hoặc bỏ đi; `unknown_directives error;` biến cảnh báo thành lỗi |
-| `[warn] directive "…" is not implemented …; ignored` | directive cổ điển mà hành vi chưa có (ví dụ `proxy_cookie_flags`): đạt mục tiêu bằng cách khác (ví dụ để ứng dụng tự đặt cờ cookie) |
+| `[warn] directive "…" is not implemented …; ignored` | directive cổ điển mà hành vi chưa có (ví dụ `mirror`): đạt mục tiêu bằng cách khác, hoặc xem [tham chiếu directive](directives.md) của phiên bản đang dùng |
 | `"…" directive is not allowed in … context` | directive đặt sai cấp; với directive của module đây là lỗi |
 | `acme: certificate_failed "…": … order is Invalid: …` | CA không xác minh được: tên không trỏ về máy này, cổng 80 (HTTP-01) hoặc 443 (TLS-ALPN-01) bị chặn, hoặc nhà cung cấp DNS lỗi; kiểm `acme_challenge`, tường lửa phía trước máy, hoặc dùng `dns-01`. Lần thử sau bị lùi (1 phút … 6 giờ) |
 | trình duyệt cảnh báo chứng chỉ "hitechcloud-edge ACME placeholder" | chứng chỉ thật chưa được cấp (hoặc mọi đơn đều lỗi): đọc các dòng `acme:` trong log daemon và `hitechcloud_edge_acme_orders_total` |

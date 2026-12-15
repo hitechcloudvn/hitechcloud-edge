@@ -21,7 +21,7 @@ directives of the compiled-in modules.
 | Finding | 1.5 behaviour |
 |---|---|
 | unknown name | warning `unknown directive "proxy_read_timout" in edge.conf:12 (did you mean "proxy_read_timeout"?); ignored` |
-| known classic directive that changes behaviour but is not implemented (`proxy_cookie_flags`, `auth_request`, `mirror`…) | warning `directive "…" is not implemented in …; ignored` |
+| known classic directive that changes behaviour but is not implemented (`mirror`, `proxy_set_body`, `secure_link`…) | warning `directive "…" is not implemented in …; ignored` |
 | classic tuning directive without effect here (`sendfile`, `proxy_buffers`, `worker_connections`, `ssl_session_cache`…) | accepted silently; `-t --stats` lists them as `accepted without effect` |
 | core directive at a level where it is not allowed (`listen` in a `location`) | warning |
 | module directive at a wrong level or with a wrong number of arguments | **error** (the configuration is refused) |
@@ -47,8 +47,10 @@ supervisor passes `--unknown-directives` to its checks.
 ```
 $ hitechcloud-edge list-modules
 edge-api 0.1
-core	1.5.0	308 directives
+core	1.5.0	334 directives
 http.middleware.headers	1.5.0	api 0.1	crate hitechcloud-edge	header, request_header, cors, security_headers	header request_header cors security_headers
+http.auth.forward	1.5.0	api 0.1	crate hitechcloud-edge	forward_auth: access decided by an external HTTP service	forward_auth
+http.auth.jwt	1.5.0	api 0.1	crate hitechcloud-edge	auth_jwt: JSON Web Token validation (HS/RS/PS/ES/EdDSA, JWKS)	auth_jwt auth_jwt_key_file …
 http.middleware.hello	0.1.0	api 0.1	crate edge-mod-hello	example: response header, direct response	hello_header hello_respond hello_panic
 ```
 
@@ -84,7 +86,10 @@ real IP rules), request headers, every configuration variable (`var("cookie_sess
 (`set_request_header`: seen by variables, the upstream request and FastCGI), and a module can provide DNS providers
 for ACME DNS-01 (`Module::dns_provider`, trait `DnsProvider`; see [ACME](acme.md)). The built-in headers module
 (`header`, `request_header`, `cors`, `security_headers`; see [Headers](headers.md)) is written with this API and is
-listed by `list-modules` as `http.middleware.headers`.
+listed by `list-modules` as `http.middleware.headers`; so are `forward_auth` (`http.auth.forward`) and `auth_jwt`
+(`http.auth.jwt`, see [Authentication](auth.md)). Since `edge-api` 0.1.1 a hook can also set request variables
+(`Exchange::set_var`, used by `auth_jwt_claim_set`); the default implementation does nothing, so modules built
+against 0.1.0 keep working.
 
 **Failures are contained.** A panic in a hook is caught: the request gets 500 (`on_access`) or keeps the headers
 set so far (`on_response_headers`), the error log names the module, and `hitechcloud_edge_module_panics_total`

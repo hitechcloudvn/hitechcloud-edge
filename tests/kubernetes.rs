@@ -127,6 +127,12 @@ fn wait_for(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// Number of child processes of `pid` (every thread's `children` list).
+fn children(pid: u32) -> usize {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return 0 };
+    tasks.flatten().map(|t| std::fs::read_to_string(t.path().join("children")).unwrap_or_default().split_whitespace().count()).sum()
+}
+
 #[test]
 fn supervisor_reload_probes_proxy_protocol_resolve() {
     let (port, pp, admin) = (free_port(), free_port(), free_port());
@@ -160,7 +166,8 @@ fn supervisor_reload_probes_proxy_protocol_resolve() {
     // Probes.
     wait_for("readiness", Duration::from_secs(20), || get(admin, "/readyz").is_some_and(|(s, _)| s == 200));
     assert_eq!(get(admin, "/healthz").unwrap().0, 200);
-    assert_eq!(raw(port, b"", "/v").unwrap(), (200, "v1".into()));
+    // readiness comes from the admin listener: wait for the traffic listener on its own
+    wait_for("v1 served", Duration::from_secs(20), || raw(port, b"", "/v").is_some_and(|r| r == (200, "v1".into())));
 
     // PROXY protocol v1 and v2: the announced client becomes $remote_addr (peer 127.0.0.1 is trusted).
     let (s, body) = raw(pp, b"PROXY TCP4 192.0.2.10 198.51.100.1 40000 443\r\n", "/").unwrap();
@@ -197,11 +204,23 @@ fn supervisor_reload_probes_proxy_protocol_resolve() {
     std::fs::write(&conf_path, conf(port, pp, "v2", up)).unwrap();
     // The old process may still accept on the shared socket while it hands over and drains: wait until
     // only v2 answers.
-    wait_for("reload to v2", Duration::from_secs(30), || (0..10).all(|_| raw(port, b"", "/v").is_some_and(|(_, b)| b == "v2")));
-    // An invalid configuration is refused; v2 keeps being served.
+    // (on a loaded runner the hand-over and the drain of the old process take longer: wait on the condition)
+    wait_for("reload to v2", Duration::from_secs(90), || (0..10).all(|_| raw(port, b"", "/v").is_some_and(|(_, b)| b == "v2")));
+    // The old process keeps accepting during its grace period (`--grace 2`): wait until it has exited, i.e. the
+    // supervisor has a single child left.
+    if std::path::Path::new(&format!("/proc/{0}/task/{0}/children", sup.child.id())).exists() {
+        wait_for("old process exited", Duration::from_secs(60), || children(sup.child.id()) == 1);
+    } else {
+        std::thread::sleep(Duration::from_secs(5)); // kernel without /proc/…/children: grace + drain
+    }
+    // An invalid configuration is refused; v2 keeps being served — every answer during several watch intervals
+    // (the supervisor polls every 0.3 s) is v2.
     std::fs::write(&conf_path, "http { server { listen 127.0.0.1:1; location / { bogus_directive_without_semicolon } } }").unwrap();
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(raw(port, b"", "/v").unwrap(), (200, "v2".into()));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(3) {
+        assert_eq!(raw(port, b"", "/v"), Some((200, "v2".into())), "after an invalid configuration");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     load.join().unwrap();
     assert_eq!(failures.load(std::sync::atomic::Ordering::Relaxed), 0, "requests failed during the reload");

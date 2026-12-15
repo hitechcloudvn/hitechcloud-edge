@@ -437,7 +437,7 @@ pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Resul
         body.extend_from_slice(&c);
     }
     let body = Bytes::from(body);
-    let entry = if pol.bypass { None } else { pol.zone.lookup(&pol.hash) };
+    let entry = if pol.bypass { None } else { pol.zone.lookup_accepting(&pol.hash, ctx.req.header("accept-encoding")) };
     if let Some(e) = &entry {
         if e.fresh() {
             if let Some(o) = send_entry(ctx, scope, session, &pol, e, "HIT").await? {
@@ -466,7 +466,7 @@ pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Resul
             None => owner = true,
             Some(n) => {
                 let _ = tokio::time::timeout(pol.lock_timeout, n.notified()).await;
-                if let Some(e) = pol.zone.lookup(&pol.hash).filter(|e| e.fresh()) {
+                if let Some(e) = pol.zone.lookup_accepting(&pol.hash, ctx.req.header("accept-encoding")).filter(|e| e.fresh()) {
                     if let Some(o) = send_entry(ctx, scope, session, &pol, &e, "HIT").await? {
                         return Ok(o);
                     }

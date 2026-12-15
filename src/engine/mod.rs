@@ -54,6 +54,8 @@ pub struct Runtime {
     pub ext: crate::ext::Extensions,
     /// Automatic certificates (`acme`), when any server uses them.
     pub acme: Option<std::sync::Arc<crate::acme::Acme>>,
+    /// OpenTelemetry span exporter (`otel_exporter`; not started by `-t`).
+    pub otel: Option<std::sync::Arc<crate::otel::Exporter>>,
 }
 
 impl Runtime {
@@ -68,8 +70,17 @@ impl Runtime {
     pub fn build_with(http: Http, reg: crate::ext::Registry, check_only: bool) -> Result<Runtime, String> {
         crate::proxy::pass::validate(&http.directives)?;
         crate::server::h2_windows(&http.directives)?;
+        fn locations(ls: &[std::sync::Arc<crate::conf::model::Location>]) -> Result<(), String> {
+            for l in ls {
+                crate::proxy::pass::validate(&l.directives)?;
+                locations(&l.children)?;
+            }
+            Ok(())
+        }
         for s in &http.servers {
             crate::proxy::pass::validate(s.decl.children())?;
+            locations(&s.locations)?;
+            locations(&s.named.values().cloned().collect::<Vec<_>>())?;
         }
         let tables = Tables::build(&http)?;
         let geoip = crate::geoip::GeoIp::build(&http.directives)?;
@@ -83,6 +94,7 @@ impl Runtime {
         let waf = crate::waf::Rules::build(&http.directives, &http.servers)?;
         let acme = crate::acme::Acme::build(&http, &|name, params| reg.dns_provider(name, params))?.map(std::sync::Arc::new);
         let ext = crate::ext::Extensions::build(reg, &http, &crate::util::conf_dir(), check_only)?;
-        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext, acme })
+        let otel = crate::otel::ExporterConf::parse(&http.directives)?.filter(|_| !check_only).map(crate::otel::Exporter::start);
+        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext, acme, otel })
     }
 }

@@ -23,6 +23,9 @@ mô tả phiên bản **1.4.0**.
 | thêm tính năng bằng module, build binary tuỳ biến (`edge-build`), hiểu các cảnh báo directive | [Module và bản build tuỳ biến](extensions.md) |
 | tự lấy và gia hạn chứng chỉ (Let's Encrypt, wildcard qua DNS) | [Chứng chỉ tự động (ACME)](acme.md) |
 | đặt hoặc xoá header response/request, CORS, header bảo mật, `Alt-Svc` | [Header, CORS và header bảo mật](headers.md) |
+| nén response (gzip, brotli, zstd), phục vụ file nén sẵn, liệt kê thư mục | [Nén và liệt kê thư mục](compression.md) |
+| bảo vệ location bằng sub-request, dịch vụ xác thực ngoài hoặc JWT | [Xác thực](auth.md) |
+| truy vết request bằng OpenTelemetry (W3C Trace Context, xuất OTLP) | [OpenTelemetry](opentelemetry.md) |
 | tự build binary hoặc các gói | [Build từ mã nguồn](building.md) |
 | hiểu các bước kiểm tra CI và cách một bản phát hành được công bố | [CI/CD và phát hành](ci-release.md) |
 | sửa một thông báo lỗi hoặc một hành vi không mong đợi | [Xử lý sự cố / FAQ](troubleshooting.md) |
