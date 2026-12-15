@@ -10,6 +10,7 @@ Three GitHub Actions workflows live in `.github/workflows/`.
 |---|---|
 | `fmt` | `cargo fmt --check` |
 | `audit` | `cargo audit` (RustSec advisories) on `Cargo.lock` and `ingress/Cargo.lock`: a vulnerability fails the job, unmaintained crates are reported. Vendored crates (`vendor/`) are not covered and are tracked by hand in [Upstream Pingora review](upstream-pingora.md) |
+| `licenses` | `cargo deny check licenses` for the edge and the ingress controller: every crate in the lock files must carry a license of the allow-list in `deny.toml` (permissive licenses compatible with Apache-2.0, the project's license) |
 | `build-test` | build libmodsecurity v3.0.17 (cached), `cargo clippy -D warnings` with and without the `modsecurity` feature, `cargo build --release --locked`, `cargo test --release --locked`, smoke test: `--version`, `-t -c deploy/ci/minimal.conf`, start `serve` and request `http://127.0.0.1:18080/` |
 
 It can also be started by hand (`workflow_dispatch`). A pull request is mergeable only with all jobs green.
