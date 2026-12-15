@@ -195,6 +195,12 @@ impl Edge {
                     let ctx = st.ctx.as_mut().expect("ctx");
                     if let Some(s) = ctx.scope_hint.take() {
                         st.scope = s;
+                        // `return` / redirect of a location script: the module access hooks of that location still
+                        // run (proxy-wasm, forward auth…); nothing happens where the location has no module hooks
+                        if let Some(r) = crate::ext::access(ctx, &st.scope).await {
+                            decision = hook_response(ctx, r);
+                            continue;
+                        }
                     }
                     crate::otel::start(ctx, &st.scope);
                     if body.is_none() && location.is_none() && status >= 400 {
@@ -259,10 +265,37 @@ impl Edge {
                     let ctx = st.ctx.as_mut().expect("ctx");
                     // module access hooks (forward auth, JWT, …): after the built-in checks, before the content
                     if let Some(r) = crate::ext::access(ctx, &st.scope).await {
-                        ctx.extra_headers.extend(r.headers);
-                        let body = (!r.body.is_empty()).then(|| String::from_utf8_lossy(&r.body).into_owned());
-                        decision = Decision::Respond { status: r.status, body, location: None };
+                        decision = hook_response(ctx, r);
                         continue;
+                    }
+                    // hooks that want the whole request body (proxy-wasm `body=request`): read it now, let them
+                    // change it, then pass it upstream through the buffered path (Content-Length recomputed)
+                    if let Some(limit) = crate::ext::request_body_limit(ctx, &st.scope) {
+                        let mut buf = ctx.prebody.take().map(|b| b.to_vec()).unwrap_or_default();
+                        let mut over = buf.len() > limit;
+                        while !over {
+                            match session.read_request_body().await? {
+                                Some(c) => {
+                                    buf.extend_from_slice(&c);
+                                    over = buf.len() > limit;
+                                }
+                                None => break,
+                            }
+                        }
+                        if over {
+                            decision = Decision::Respond { status: 413, body: None, location: None };
+                            continue;
+                        }
+                        if let Some(r) = crate::ext::request_body(ctx, &st.scope, &mut buf).await {
+                            decision = hook_response(ctx, r);
+                            continue;
+                        }
+                        // the body is now complete and fixed: $content_length (FastCGI CONTENT_LENGTH) follows it
+                        if !buf.is_empty() || ctx.req.header("content-length").is_some() || ctx.req.header("transfer-encoding").is_some() {
+                            ctx.req.headers.retain(|(k, _)| k != "content-length" && k != "transfer-encoding");
+                            ctx.req.headers.push(("content-length".into(), buf.len().to_string()));
+                        }
+                        ctx.prebody = Some(Bytes::from(buf));
                     }
                     if let Some(o) = crate::content::try_files(ctx, &st.scope) {
                         decision = match o {
@@ -898,6 +931,7 @@ impl ProxyHttp for Edge {
     fn init_downstream_modules(&self, modules: &mut pingora::modules::http::HttpModules) {
         // per-response compression (gzip, brotli, zstd) instead of Pingora's default module.
         modules.add_module(Box::new(crate::waf_module::WafBuilder));
+        modules.add_module(Box::new(crate::ext::BodyModuleBuilder));
         modules.add_module(Box::new(crate::subfilter::SubFilterBuilder));
         modules.add_module(Box::new(crate::compress::EdgeCompressBuilder));
     }
@@ -1216,6 +1250,13 @@ pub fn h2_windows(directives: &[crate::conf::parse::Directive]) -> Result<pingor
         },
     };
     Ok(pingora::apps::H2WindowOptions { stream, connection, adaptive_max: adaptive.then_some(max) })
+}
+
+/// Decision for a response produced by a module hook.
+fn hook_response(ctx: &mut Ctx, r: edge_api::Response) -> Decision {
+    ctx.extra_headers.extend(r.headers);
+    let body = (!r.body.is_empty()).then(|| String::from_utf8_lossy(&r.body).into_owned());
+    Decision::Respond { status: r.status, body, location: None }
 }
 
 /// Hash key and sticky route of the request for the peer selection.

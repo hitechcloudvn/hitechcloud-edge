@@ -227,6 +227,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_module_info{{{m},version=\"{version}\",crate=\"{krate}\",api=\"{api}\"}} 1");
         let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"access\"}} {}", l(&st.access_calls));
         let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"response_headers\"}} {}", l(&st.header_calls));
+        let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"request_body\"}} {}", l(&st.body_calls));
         let _ = writeln!(o, "hitechcloud_edge_module_responses_total{{{m}}} {}", l(&st.access_responses));
         let _ = writeln!(o, "hitechcloud_edge_module_panics_total{{{m}}} {}", l(&st.panics));
     }

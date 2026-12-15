@@ -519,6 +519,43 @@ pub trait Hooks: Send + Sync + 'static {
     fn on_response_headers(&self, x: &mut dyn Exchange, resp: &mut dyn ResponseHeaders) {
         let _ = (x, resp);
     }
+
+    /// Whether the hook wants the whole request body ([`Hooks::on_request_body`]): `Some(limit)` = the edge reads the
+    /// body completely before the content phase, at most `limit` bytes (a larger body is answered with 413). The
+    /// request is then passed upstream with the (possibly changed) body and a recomputed `Content-Length`.
+    fn request_body_limit(&self) -> Option<usize> {
+        None
+    }
+
+    /// The complete request body, after [`Hooks::on_access`] (only when [`Hooks::request_body_limit`] is `Some`). The
+    /// hook may change it in place or answer instead.
+    async fn on_request_body(&self, x: &mut dyn Exchange, body: &mut Vec<u8>) -> Flow {
+        let _ = (x, body);
+        Flow::Continue
+    }
+
+    /// Called once per response right after [`Hooks::on_response_headers`]. `has_body` is false for responses that
+    /// carry no body (`HEAD`, 1xx, 204, 304). A returned filter receives the whole response body once it is complete
+    /// (the `Content-Length` header is removed: the body is sent chunked or framed by HTTP/2 and HTTP/3).
+    fn response_body(&self, x: &mut dyn Exchange, has_body: bool) -> Option<Box<dyn BodyFilter>> {
+        let _ = (x, has_body);
+        None
+    }
+}
+
+/// A filter over one complete response body (see [`Hooks::response_body`]).
+pub trait BodyFilter: Send + 'static {
+    /// Largest body the filter accepts. A longer body is passed on unchanged and [`BodyFilter::on_overflow`] is
+    /// called instead of [`BodyFilter::on_body`].
+    fn limit(&self) -> usize {
+        1 << 20
+    }
+
+    /// The complete body; may be changed in place.
+    fn on_body(&mut self, body: &mut Vec<u8>);
+
+    /// The body exceeded [`BodyFilter::limit`] and was passed on unchanged.
+    fn on_overflow(&mut self) {}
 }
 
 /// A DNS provider for ACME DNS-01 challenges: creates and deletes the `_acme-challenge` TXT records.

@@ -74,11 +74,18 @@ module).
 | Hook | Khi nào | Có thể |
 |---|---|---|
 | `on_access` | sau khi chọn location và các kiểm tra sẵn có đã qua (`allow`/`deny`, `auth_basic`, `limit_req`/`limit_conn`, tường lửa, WAF), trước nội dung (proxy, FastCGI, file tĩnh, cache) | trả lời thay (`Flow::Respond`), thêm header cho response |
+| `on_request_body` | sau `on_access`, chỉ khi một hook của phạm vi trả `Some(limit)` từ `request_body_limit`: toàn bộ body request (tối đa `limit` byte, lớn hơn thì trả 413) | sửa body tại chỗ (gửi upstream với `Content-Length` mới), trả lời thay |
 | `on_response_headers` | bước cuối của mọi response trong phạm vi: proxy, cache, tĩnh, trang lỗi, `return` | đọc mã trạng thái, đặt/thêm/xoá header |
+| `response_body` | ngay sau `on_response_headers` (`has_body` là false với `HEAD`, 1xx, 204, 304) | trả một `BodyFilter` nhận toàn bộ body response một lần (`on_body`, sửa tại chỗ) hoặc được báo body vượt `limit` (`on_overflow`, body gửi nguyên) |
 
-`return` và `rewrite … redirect` trả lời ở pha rewrite, trước `on_access` (giống như `allow`/`deny` không áp dụng cho
-chúng); `on_response_headers` vẫn chạy với chúng. Mã lỗi không có body do `on_access` trả về đi qua `error_page` như
-mọi lỗi khác.
+`return` và `rewrite … redirect` trả lời ở pha rewrite, nơi `allow`/`deny` không áp dụng. Từ 1.5.1 hook module của
+location vẫn chạy với chúng: `on_access` (có thể trả lời thay), rồi `on_response_headers` và `response_body`. Location
+không có hook module giữ nguyên hành vi cũ. Mã lỗi không có body do `on_access` trả về đi qua `error_page` như mọi lỗi
+khác.
+
+Khi có bộ lọc body response, edge bỏ `Content-Length` (body gửi chunked với HTTP/1.1, theo frame với HTTP/2 và HTTP/3)
+và đệm body tới giới hạn lớn nhất của các bộ lọc rồi mới chạy chúng, sau WAF và trước `sub_filter` và nén. Body đã
+được upstream nén được đưa nguyên như vậy.
 
 Hook nhìn request qua `Exchange`: phương thức, URI, query string, host, scheme, địa chỉ client (sau luật real IP),
 header của request, mọi biến cấu hình (`var("cookie_session")`) và đánh giá template
@@ -95,6 +102,9 @@ hiệu lực với biến, request tới upstream và FastCGI), và module có t
 `ResponseHeaders::all`, và các ngữ cảnh `STREAM`, `STREAM_SERVER`, `STREAM_UPSTREAM` cho directive trong khối
 [`stream`](stream.md). Host proxy-wasm (`http.middleware.wasm`, feature `wasm`, xem [Bộ lọc WebAssembly](wasm.md))
 là một module viết bằng API này.
+
+`edge-api` 0.1.3 (1.5.1) thêm các hook body, đều có cài đặt mặc định: `Hooks::request_body_limit`,
+`Hooks::on_request_body`, `Hooks::response_body` và trait `BodyFilter` (`limit`, `on_body`, `on_overflow`).
 
 **Lỗi được khoanh vùng.** Panic trong hook bị bắt lại: request nhận 500 (`on_access`) hoặc giữ các header đã đặt
 đến lúc đó (`on_response_headers`), log lỗi ghi tên module, và `hitechcloud_edge_module_panics_total` đếm lại. Tiến
@@ -174,14 +184,14 @@ Trong kho mã này, `cargo build --features example-module` biên dịch module 
 | Metric | Nhãn | Ý nghĩa |
 |---|---|---|
 | `hitechcloud_edge_module_info` | `module`, `version`, `crate`, `api` | mỗi module đã biên dịch vào một chuỗi |
-| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`) | số lần gọi hook |
+| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`, `request_body`) | số lần gọi hook |
 | `hitechcloud_edge_module_responses_total` | `module` | số request được hook access trả lời |
 | `hitechcloud_edge_module_panics_total` | `module` | số panic bị bắt trong hook |
 
 ## Giới hạn ở 1.5
 
-- Hook: `on_access` và `on_response_headers`. Hook cho body request/response, cho request/response upstream, hook
-  kết nối và tác vụ nền sẽ có ở các mốc sau của 1.5 và ở 1.6 (thêm vào kèm cài đặt mặc định).
+- Hook: `on_access`, `on_request_body`, `on_response_headers`, `response_body`. Body được đệm nguyên, không xử lý
+  từng chunk. Hook cho request/response upstream và tác vụ nền sẽ có sau (thêm vào kèm cài đặt mặc định).
 - Chưa hỗ trợ directive của module bên trong khối `if` (bước kiểm báo là đặt sai cấp).
 - Body do `on_access` trả về được gửi dạng văn bản (UTF-8 không hợp lệ bị thay thế).
 - Phiên stream (TCP/UDP) chưa có hook module; module khai báo được directive `stream` và nhận sự kiện.
