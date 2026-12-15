@@ -39,6 +39,38 @@ pub struct Target {
     pub sigalgs: Option<String>,
     /// `proxy_ssl_trusted_public_key`: RFC 7250 raw public keys accepted from TLS upstreams.
     pub raw_public_keys: Option<Arc<Vec<Vec<u8>>>>,
+    /// `proxy_ssl_verify on|off` (default on): verify the certificate chain and name of TLS upstreams.
+    pub ssl_verify: bool,
+    /// `proxy_ssl_trusted_certificate <file>`: CA certificates (PEM) for the verification instead of the
+    /// system trust store; with its path (connection pool identity).
+    pub ssl_ca: Option<(String, Arc<pingora::protocols::tls::CaType>)>,
+    /// `proxy_ssl_name <name>`: name sent as SNI and verified (default: the host of proxy_pass).
+    pub ssl_name: Option<String>,
+}
+
+/// CA certificates of `proxy_ssl_trusted_certificate` (cached per path).
+fn load_ca(path: &str) -> Result<Arc<pingora::protocols::tls::CaType>, String> {
+    use rustls_pki_types::pem::PemObject;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Ca = Arc<pingora::protocols::tls::CaType>;
+    static CACHE: OnceLock<Mutex<HashMap<String, Ca>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(c) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        return Ok(c.clone());
+    }
+    let full = crate::util::conf_path(path);
+    let mut list = Vec::new();
+    for c in rustls_pki_types::CertificateDer::pem_file_iter(&full).map_err(|e| format!("cannot load certificate \"{path}\": {e}"))? {
+        let c = c.map_err(|e| format!("cannot load certificate \"{path}\": {e}"))?;
+        list.push(pingora::utils::tls::WrappedX509::parse(c.as_ref().to_vec()).map_err(|e| format!("cannot load certificate \"{path}\": {e}"))?);
+    }
+    if list.is_empty() {
+        return Err(format!("no certificates in \"{path}\""));
+    }
+    let ca: Ca = Arc::from(list);
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), ca.clone());
+    Ok(ca)
 }
 
 /// Signature algorithm list of the scope (`proxy_ssl_sigalgs` wins over
@@ -96,6 +128,21 @@ pub fn validate(directives: &[crate::conf::parse::Directive]) -> Result<(), Stri
                     return Err(format!("proxy_ssl_conf_command {n} is not supported (only SignatureAlgorithms) in {}", d.at()));
                 }
                 pingora::connectors::tls_options::parse_sigalgs(v).map_err(|e| format!("{e} in {}", d.at()))?;
+            }
+            "proxy_ssl_verify" => {
+                if !matches!(d.arg(0), Some("on" | "off")) || d.args.len() != 1 {
+                    return Err(format!("invalid value in \"proxy_ssl_verify\" (on or off) in {}", d.at()));
+                }
+            }
+            "proxy_ssl_trusted_certificate" => {
+                let p = d.arg(0).ok_or_else(|| format!("proxy_ssl_trusted_certificate without file in {}", d.at()))?;
+                load_ca(p).map_err(|e| format!("{e} in {}", d.at()))?;
+            }
+            "proxy_ssl_name" => {
+                let n = d.arg(0).ok_or_else(|| format!("proxy_ssl_name without name in {}", d.at()))?;
+                if n.contains('$') {
+                    return Err(format!("variables are not supported in \"proxy_ssl_name\" in {}", d.at()));
+                }
             }
             "proxy_header_timeout" => {
                 d.arg(0).and_then(parse_time).ok_or_else(|| format!("invalid proxy_header_timeout in {}", d.at()))?;
@@ -195,6 +242,9 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         header_timeout: scope.first(ctx, "proxy_header_timeout").and_then(|d| d.arg(0)).and_then(parse_time).filter(|d| !d.is_zero()),
         sigalgs: sigalgs_of(scope, ctx),
         raw_public_keys: raw_keys_of(scope, ctx),
+        ssl_verify: !off("proxy_ssl_verify"),
+        ssl_ca: scope.first(ctx, "proxy_ssl_trusted_certificate").and_then(|d| d.arg(0)).and_then(|p| load_ca(p).ok().map(|c| (p.to_string(), c))),
+        ssl_name: scope.first(ctx, "proxy_ssl_name").and_then(|d| d.arg(0)).map(str::to_string),
     };
     let port = host.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| if tls { "443".into() } else { "80".into() });
     ctx.vars.insert("proxy_host".into(), host.to_string());

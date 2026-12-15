@@ -15,8 +15,10 @@ mod limit;
 mod log;
 mod metrics;
 mod proxy;
+mod proxyproto;
 mod server;
 mod subfilter;
+mod supervise;
 mod tls;
 mod util;
 mod waf;
@@ -112,7 +114,15 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
         if let Some(app) = svc.app_logic_mut() {
             let mut o = pingora::apps::HttpServerOptions::default();
             o.h2_windows = Some(h2_windows);
+            // classic keepalive_timeout (default 75s) also closes idle HTTP/2 connections (before, an HTTP/2
+            // connection without streams stayed open until the client closed it); keepalive_requests caps
+            // the requests of one connection when set.
+            o.h2_idle_timeout = Some(std::time::Duration::from_secs(server::keepalive_timeout(&rt).unwrap_or(75))).filter(|d| !d.is_zero());
+            o.keepalive_request_limit = server::keepalive_requests(&rt);
             app.server_options = Some(o);
+        }
+        if l.proxy_protocol {
+            svc.endpoints().set_pre_tls_callback(Arc::new(proxyproto::ProxyProtocol));
         }
         let mut so = TcpSocketOptions::default();
         if addr.is_ipv6() {
@@ -154,7 +164,7 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
     // Threads must be started after daemonize (fork keeps only the calling thread): a background service does that.
     server.add_service(pingora::services::background::background_service(
         "hitechcloud-edge startup",
-        Startup { rt: rt.clone(), xdp: opt(args, "--xdp").map(str::to_string) },
+        Startup { rt: rt.clone(), xdp: opt(args, "--xdp").map(str::to_string), phase: std::sync::Mutex::new(Some(server.watch_execution_phase())) },
     ));
     eprintln!("hitechcloud-edge: {n} listeners + {n_quic} quic, offset {offset}, threads {threads}");
     server.run_forever()
@@ -163,11 +173,14 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
 const USAGE: &str = "\
 usage: hitechcloud-edge -t [-c FILE]                    check the configuration and firewall rules
        hitechcloud-edge serve [-c FILE] [OPTIONS]        run the server
+       hitechcloud-edge run [-c FILE] [OPTIONS]          run the server under a supervisor that reloads it without
+                                                         downtime when the configuration changes (containers)
        hitechcloud-edge -v | --version
 
 serve options: -d (daemon), -u (take over the sockets of the running process), --threads N, --metrics ADDR,
   --xdp IFACE (Linux), --pid FILE, --upgrade-sock FILE, --error-log FILE, --log-timezone local|utc,
-  --grace S, --shutdown-timeout S, --port-offset N
+  --grace S, --shutdown-timeout S, --port-offset N, --log-format text|json
+run options: --watch-interval S (default 2), --watch PATH (more files or directories to watch; repeatable)
 default FILE: /etc/hitechcloud-edge/hitechcloud-edge.conf
 ";
 
@@ -184,7 +197,10 @@ fn main() {
         }
         _ => {}
     }
-    init_logger();
+    init_logger(&args);
+    if args.get(1).map(String::as_str) == Some("run") {
+        std::process::exit(supervise::run(&args));
+    }
     let conf_path =
         args.windows(2).find(|w| w[0] == "-c").map(|w| PathBuf::from(&w[1])).unwrap_or_else(|| "/etc/hitechcloud-edge/hitechcloud-edge.conf".into());
     let prefix = conf_path.parent().map(PathBuf::from).unwrap_or_else(|| "/etc/hitechcloud-edge".into());
@@ -254,13 +270,28 @@ fn main() {
 
 /// Daemon/error log (stderr, `daemon.log` when daemonized): `[2026-12-15T12:01:28.855+07:00 WARN  target] message`.
 /// The time zone is the host's local one unless `log_timezone utc` / `--log-timezone utc`.
-fn init_logger() {
+/// `--log-format json` (or `EDGE_LOG_FORMAT=json`): one JSON object per line
+/// (`{"time":"…","level":"WARN","target":"…","msg":"…"}`) for container log collectors.
+fn init_logger(args: &[String]) {
     use std::io::Write;
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
-        .format(|buf, record| {
+    let json = opt(args, "--log-format").map(str::to_string).or_else(|| std::env::var("EDGE_LOG_FORMAT").ok()).is_some_and(|f| f.eq_ignore_ascii_case("json"));
+    let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"));
+    if json {
+        b.format(|buf, record| {
+            let line = serde_json::json!({
+                "time": util::log_timestamp(std::time::SystemTime::now()),
+                "level": record.level().as_str(),
+                "target": record.target(),
+                "msg": record.args().to_string(),
+            });
+            writeln!(buf, "{line}")
+        });
+    } else {
+        b.format(|buf, record| {
             writeln!(buf, "[{} {:<5} {}] {}", util::log_timestamp(std::time::SystemTime::now()), record.level(), record.target(), record.args())
-        })
-        .init();
+        });
+    }
+    b.init();
 }
 
 /// `--log-timezone local|utc` overrides the main-context directive `log_timezone local|utc` (default `local`).
@@ -284,10 +315,11 @@ fn apply_log_timezone(args: &[String], http: &conf::model::Http) -> Result<(), S
 }
 
 /// Work that needs threads, run once the server is up (after daemonize): cache index load, upstream health
-/// checks, XDP attach.
+/// checks and DNS re-resolution, XDP attach, readiness.
 struct Startup {
     rt: std::sync::Arc<engine::Runtime>,
     xdp: Option<String>,
+    phase: std::sync::Mutex<Option<tokio::sync::broadcast::Receiver<pingora::server::ExecutionPhase>>>,
 }
 
 #[async_trait::async_trait]
@@ -297,10 +329,28 @@ impl pingora::services::background::BackgroundService for Startup {
         if let Some(iface) = &self.xdp {
             xdp::start(iface.clone());
         }
+        // Not ready any more once a graceful shutdown (SIGTERM) or a hand-over (SIGQUIT) begins.
+        if let Some(mut rx) = self.phase.lock().expect("lock").take() {
+            tokio::spawn(async move {
+                use pingora::server::ExecutionPhase as P;
+                loop {
+                    match rx.recv().await {
+                        Ok(P::GracefulTerminate | P::GracefulUpgradeTransferringFds | P::ShutdownStarted) => {
+                            metrics::READY.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+        metrics::READY.store(true, std::sync::atomic::Ordering::Relaxed);
         let ups = self.rt.upstreams.clone();
         tokio::select! {
-            _ = ups.health_loop(std::time::Duration::from_secs(5)) => {}
+            _ = ups.clone().health_loop(std::time::Duration::from_secs(5)) => {}
+            _ = ups.resolve_loop() => {}
             _ = shutdown.changed() => {}
         }
+        metrics::READY.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }

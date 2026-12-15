@@ -46,6 +46,8 @@ pub struct ReqInfo {
     pub started_wall: SystemTime,
     pub connection: u64,
     pub connection_requests: u64,
+    /// Client / destination announced by a PROXY protocol header (`listen ... proxy_protocol`).
+    pub proxy_protocol: Option<crate::proxyproto::ProxyAddr>,
 }
 
 impl ReqInfo {
@@ -247,6 +249,10 @@ impl Ctx {
                 IpAddr::V6(v) => String::from_utf8_lossy(&v.octets()).into_owned(),
             },
             "realip_remote_addr" => self.req.peer.ip().to_string(),
+            "proxy_protocol_addr" => self.req.proxy_protocol.map(|p| p.src.ip().to_string()).unwrap_or_default(),
+            "proxy_protocol_port" => self.req.proxy_protocol.map(|p| p.src.port().to_string()).unwrap_or_default(),
+            "proxy_protocol_server_addr" => self.req.proxy_protocol.map(|p| p.dst.ip().to_string()).unwrap_or_default(),
+            "proxy_protocol_server_port" => self.req.proxy_protocol.map(|p| p.dst.port().to_string()).unwrap_or_default(),
             // CDN lists (/etc/hitechcloud-edge/cdn-ips.d): TCP peer is a known CDN/WAF node.
             "edge_cdn" => {
                 if self.vars.contains_key("\0edge_cdn") {

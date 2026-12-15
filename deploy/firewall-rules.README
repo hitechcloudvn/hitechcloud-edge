@@ -9,4 +9,4 @@ Ví dụ:
   log       ip.src.country in {"CN" "RU"} and http.request.uri.path contains "/manage"
   block=444 http.request.uri.path matches "^/(wp-login|xmlrpc)\.php"
 Kiểm tra: hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf ; nạp tự động sau ≤5 s, không cần reload.
-Số lần khớp: curl -s 127.0.0.1:9180/metrics | grep hce_firewall
+Số lần khớp: curl -s 127.0.0.1:9180/metrics | grep hitechcloud_edge_firewall_

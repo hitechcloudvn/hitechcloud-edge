@@ -21,6 +21,11 @@ pub const BUCKETS: [u64; 16] = [1, 2, 5, 10, 20, 50, 100, 200, 300, 500, 1000, 2
 pub static LATENCY: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 pub static STATUS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
+/// Readiness (`/readyz`): set once the server runs (cache index loaded), cleared when a graceful shutdown or a
+/// hand-over to a new process starts, so a load balancer / Kubernetes stops sending new connections while the
+/// listeners keep accepting for the grace period.
+pub static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn observe(status: u16, ms: u64) {
     REQUESTS.fetch_add(1, Ordering::Relaxed);
     let i = BUCKETS.iter().position(|b| ms <= *b).unwrap_or(15);
@@ -147,7 +152,9 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     let mut ups: Vec<_> = rt.upstreams.named.values().collect();
     ups.sort_by(|a, b| a.name.cmp(&b.name));
     for u in ups {
-        for p in &u.peers {
+        let peers = u.peers();
+        let _ = writeln!(o, "hitechcloud_edge_upstream_peers{{upstream=\"{}\"}} {}", u.name, peers.len());
+        for p in peers.iter() {
             let lbl = format!("upstream=\"{}\",peer=\"{}\"", u.name, p.addr);
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_requests_total{{{lbl}}} {}", l(&p.requests));
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_errors_total{{{lbl}}} {}", l(&p.errors));
@@ -209,10 +216,13 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     let _ = writeln!(o, "# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total {cpu}");
     let _ = writeln!(o, "# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {rss}");
     let _ = writeln!(o, "# TYPE process_open_fds gauge\nprocess_open_fds {fds}");
+    let _ = writeln!(o, "# HELP hitechcloud_edge_ready 1 while the server accepts new traffic (see /readyz).");
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_ready gauge\nhitechcloud_edge_ready {}", READY.load(Ordering::Relaxed) as u8);
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_build_info gauge\nhitechcloud_edge_build_info{{version=\"{}\"}} 1", env!("CARGO_PKG_VERSION"));
     o
 }
 
-/// Admin listener app (local only): /metrics (Prometheus), /status, /xdp/top.
+/// Admin listener app: /metrics (Prometheus), /healthz (liveness), /readyz (readiness), /status, /xdp/top.
 pub struct Admin(pub std::sync::Arc<crate::engine::Runtime>);
 
 #[async_trait::async_trait]
@@ -221,6 +231,14 @@ impl pingora::apps::http_app::ServeHttp for Admin {
         let path = s.req_header().uri.path().to_string();
         let (code, ct, body) = match path.as_str() {
             "/metrics" => (200, "text/plain; version=0.0.4", prometheus(&self.0)),
+            "/healthz" | "/livez" => (200, "text/plain", "ok\n".into()),
+            "/readyz" => {
+                if READY.load(Ordering::Relaxed) {
+                    (200, "text/plain", "ready\n".into())
+                } else {
+                    (503, "text/plain", "not ready\n".into())
+                }
+            }
             "/xdp/top" => (200, "application/json", crate::xdp::top_json(50)),
             "/status" => {
                 let active = ACTIVE.load(Ordering::Relaxed);

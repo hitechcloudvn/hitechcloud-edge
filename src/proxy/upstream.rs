@@ -1,6 +1,11 @@
 //! `upstream` groups: peers, weights, backup/down, round-robin (smooth weighted) / least_conn / ip_hash, passive
 //! health (max_fails within fail_timeout marks a peer down for fail_timeout) and active health checks (TCP connect
-//! every few seconds; results shown on the dashboard and used for selection).
+//! every few seconds; results exported as metrics and used for selection).
+//!
+//! `server name:port resolve` keeps the name and re-resolves it every `resolver_interval` (http or upstream level,
+//! default 5s) through the system resolver — for Kubernetes headless Services (one address per ready pod) and other
+//! DNS-based discovery. Peers whose address stays keep their counters and health; a failed lookup keeps the previous
+//! addresses; a name that does not resolve at start gives an empty group (502 until it does).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -70,11 +75,56 @@ impl Peer {
     }
 }
 
+/// Parameters of one `server` line (shared by every address it resolves to).
+#[derive(Debug, Clone, PartialEq)]
+struct PeerParams {
+    weight: i64,
+    max_fails: u32,
+    fail_timeout: Duration,
+    backup: bool,
+    down: bool,
+}
+
+impl PeerParams {
+    fn peer(&self, addr: SocketAddr) -> Arc<Peer> {
+        Arc::new(Peer {
+            addr,
+            weight: self.weight,
+            max_fails: self.max_fails,
+            fail_timeout: self.fail_timeout,
+            backup: self.backup,
+            down: self.down,
+            current_weight: AtomicI64::new(0),
+            active: AtomicU64::new(0),
+            fails: AtomicU32::new(0),
+            fail_window_start: Mutex::new(None),
+            down_until: Mutex::new(None),
+            healthy: AtomicBool::new(true),
+            requests: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+        })
+    }
+}
+
+/// A `server ... resolve` line: the name and the addresses it currently has.
+#[derive(Debug)]
+struct Dynamic {
+    name: String,
+    params: PeerParams,
+    current: Mutex<Vec<SocketAddr>>,
+}
+
 #[derive(Debug)]
 pub struct Upstream {
     pub name: String,
     pub method: Method,
-    pub peers: Vec<Arc<Peer>>,
+    peers: std::sync::RwLock<Arc<Vec<Arc<Peer>>>>,
+    /// Peers of fixed addresses (resolved once at load).
+    fixed: Vec<Arc<Peer>>,
+    dynamic: Vec<Dynamic>,
+    pub resolve_interval: Duration,
+    /// `keepalive N` (the connection pool is global; kept for the configuration check and diagnostics).
+    #[allow(dead_code)]
     pub keepalive: usize,
     pub keepalive_timeout: Duration,
 }
@@ -96,106 +146,192 @@ pub fn parse_time(s: &str) -> Option<Duration> {
     parse_duration(s)
 }
 
+/// "host" → "host:80"; "[::1]" → "[::1]:80"; with a port unchanged.
+fn with_port(addr: &str) -> String {
+    if addr.starts_with('[') && !addr.contains("]:") || !addr.starts_with('[') && !addr.contains(':') {
+        format!("{addr}:80")
+    } else {
+        addr.to_string()
+    }
+}
+
 /// "127.0.0.1:8081", "[::1]:3200", "localhost:80" (resolved once at load, like the classic server).
 fn resolve(addr: &str) -> Result<Vec<SocketAddr>, String> {
     use std::net::ToSocketAddrs;
-    let with_port =
-        if addr.starts_with('[') && !addr.contains("]:") || !addr.starts_with('[') && !addr.contains(':') { format!("{addr}:80") } else { addr.to_string() };
-    with_port.to_socket_addrs().map(|i| i.collect()).map_err(|e| format!("host not found in upstream \"{addr}\": {e}"))
+    with_port(addr).to_socket_addrs().map(|i| i.collect()).map_err(|e| format!("host not found in upstream \"{addr}\": {e}"))
+}
+
+/// Sorted, deduplicated addresses (stable comparison between lookups).
+fn normalized(mut v: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    v.sort();
+    v.dedup();
+    v
 }
 
 impl Upstream {
+    #[cfg(test)]
     pub fn build(d: &Directive) -> Result<Upstream, String> {
+        Self::build_with(d, Duration::from_secs(5))
+    }
+
+    /// `default_interval`: `resolver_interval` of the http level (the upstream block may override it).
+    pub fn build_with(d: &Directive, default_interval: Duration) -> Result<Upstream, String> {
         let name = d.arg(0).ok_or_else(|| format!("upstream without name in {}", d.at()))?.to_string();
-        let mut u = Upstream { name, method: Method::RoundRobin, peers: Vec::new(), keepalive: 0, keepalive_timeout: Duration::from_secs(60) };
+        let mut method = Method::RoundRobin;
+        let (mut keepalive, mut keepalive_timeout, mut resolve_interval) = (0, Duration::from_secs(60), default_interval);
+        let mut fixed = Vec::new();
+        let mut dynamic = Vec::new();
         for c in d.children() {
             match c.name.as_str() {
                 "server" => {
                     let a = c.arg(0).ok_or_else(|| format!("invalid server in {}", c.at()))?;
-                    let (mut weight, mut max_fails, mut fail_timeout, mut backup, mut down) = (1, 1, Duration::from_secs(10), false, false);
+                    let mut p = PeerParams { weight: 1, max_fails: 1, fail_timeout: Duration::from_secs(10), backup: false, down: false };
+                    let mut dns = false;
                     for o in &c.args[1..] {
                         if let Some(v) = o.strip_prefix("weight=") {
-                            weight = v.parse().map_err(|_| format!("invalid weight in {}", c.at()))?;
+                            p.weight = v.parse().ok().filter(|w: &i64| *w > 0).ok_or_else(|| format!("invalid weight in {}", c.at()))?;
                         } else if let Some(v) = o.strip_prefix("max_fails=") {
-                            max_fails = v.parse().map_err(|_| format!("invalid max_fails in {}", c.at()))?;
+                            p.max_fails = v.parse().map_err(|_| format!("invalid max_fails in {}", c.at()))?;
                         } else if let Some(v) = o.strip_prefix("fail_timeout=") {
-                            fail_timeout = parse_duration(v).ok_or_else(|| format!("invalid fail_timeout in {}", c.at()))?;
+                            p.fail_timeout = parse_duration(v).ok_or_else(|| format!("invalid fail_timeout in {}", c.at()))?;
                         } else if o == "backup" {
-                            backup = true;
+                            p.backup = true;
                         } else if o == "down" {
-                            down = true;
+                            p.down = true;
+                        } else if o == "resolve" {
+                            dns = true;
                         } else {
                             return Err(format!("invalid parameter \"{o}\" in {}", c.at()));
                         }
                     }
-                    for addr in resolve(a).map_err(|e| format!("{e} in {}", c.at()))? {
-                        u.peers.push(Arc::new(Peer {
-                            addr,
-                            weight,
-                            max_fails,
-                            fail_timeout,
-                            backup,
-                            down,
-                            current_weight: AtomicI64::new(0),
-                            active: AtomicU64::new(0),
-                            fails: AtomicU32::new(0),
-                            fail_window_start: Mutex::new(None),
-                            down_until: Mutex::new(None),
-                            healthy: AtomicBool::new(true),
-                            requests: AtomicU64::new(0),
-                            errors: AtomicU64::new(0),
-                        }));
+                    if dns {
+                        if a.parse::<SocketAddr>().is_ok() || with_port(a).parse::<SocketAddr>().is_ok() {
+                            return Err(format!("\"resolve\" needs a host name, not an address, in {}", c.at()));
+                        }
+                        // A name that does not resolve yet is not an error: the group fills once DNS answers.
+                        let addrs = resolve(a).map(normalized).unwrap_or_else(|e| {
+                            log::warn!("{e} in {} (retried every {}s)", c.at(), resolve_interval.as_secs());
+                            Vec::new()
+                        });
+                        dynamic.push(Dynamic { name: with_port(a), params: p, current: Mutex::new(addrs) });
+                    } else {
+                        for addr in resolve(a).map_err(|e| format!("{e} in {}", c.at()))? {
+                            fixed.push(p.peer(addr));
+                        }
                     }
                 }
-                "least_conn" => u.method = Method::LeastConn,
-                "ip_hash" => u.method = Method::IpHash,
-                "keepalive" => u.keepalive = c.arg(0).and_then(|v| v.parse().ok()).unwrap_or(0),
-                "keepalive_timeout" => u.keepalive_timeout = c.arg(0).and_then(parse_duration).unwrap_or(Duration::from_secs(60)),
+                "least_conn" => method = Method::LeastConn,
+                "ip_hash" => method = Method::IpHash,
+                "keepalive" => keepalive = c.arg(0).and_then(|v| v.parse().ok()).unwrap_or(0),
+                "keepalive_timeout" => keepalive_timeout = c.arg(0).and_then(parse_duration).unwrap_or(Duration::from_secs(60)),
+                "resolver_interval" => {
+                    resolve_interval =
+                        c.arg(0).and_then(parse_duration).filter(|d| !d.is_zero()).ok_or_else(|| format!("invalid resolver_interval in {}", c.at()))?
+                }
                 "keepalive_requests" | "keepalive_time" | "zone" => {}
                 other => return Err(format!("\"{other}\" is not supported in upstream in {}", c.at())),
             }
         }
-        if u.peers.is_empty() {
+        if fixed.is_empty() && dynamic.is_empty() {
             return Err(format!("no servers are inside upstream in {}", d.at()));
         }
+        let u = Upstream { name, method, peers: Default::default(), fixed, dynamic, resolve_interval, keepalive, keepalive_timeout };
+        u.rebuild(&[]);
         Ok(u)
+    }
+
+    /// Current peers (a snapshot: `resolve` lines may change the set later).
+    pub fn peers(&self) -> Arc<Vec<Arc<Peer>>> {
+        self.peers.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether some `server` lines are re-resolved.
+    pub fn is_dynamic(&self) -> bool {
+        !self.dynamic.is_empty()
+    }
+
+    /// Rebuilds the peer list from the fixed peers and the current addresses of the dynamic lines, reusing
+    /// `previous` peers (same address and parameters) so counters, health and weights carry over.
+    fn rebuild(&self, previous: &[Arc<Peer>]) {
+        let mut v = self.fixed.clone();
+        for d in &self.dynamic {
+            for addr in d.current.lock().expect("lock").iter() {
+                let same = |p: &&Arc<Peer>| {
+                    p.addr == *addr
+                        && p.weight == d.params.weight
+                        && p.backup == d.params.backup
+                        && p.down == d.params.down
+                        && p.max_fails == d.params.max_fails
+                };
+                let reused = previous.iter().find(same).cloned();
+                v.push(reused.unwrap_or_else(|| d.params.peer(*addr)));
+            }
+        }
+        *self.peers.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(v);
+    }
+
+    /// Applies new lookup results (`results[i]` for the i-th dynamic line; None = lookup failed, keep the old
+    /// addresses). Returns true when the peer set changed.
+    fn apply(&self, results: Vec<Option<Vec<SocketAddr>>>) -> bool {
+        let mut changed = false;
+        for (d, r) in self.dynamic.iter().zip(results) {
+            let Some(addrs) = r.map(normalized) else { continue };
+            let mut cur = d.current.lock().expect("lock");
+            if *cur != addrs {
+                log::info!("upstream \"{}\": {} resolved to {:?} (was {:?})", self.name, d.name, addrs, *cur);
+                *cur = addrs;
+                changed = true;
+            }
+        }
+        if changed {
+            let previous = self.peers();
+            self.rebuild(&previous);
+        }
+        changed
+    }
+
+    /// Re-resolves the `resolve` lines once.
+    pub async fn refresh(&self) -> bool {
+        let mut results = Vec::with_capacity(self.dynamic.len());
+        for d in &self.dynamic {
+            let r = match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(d.name.clone())).await {
+                Ok(Ok(it)) => Some(it.collect::<Vec<_>>()),
+                Ok(Err(e)) => {
+                    log::warn!("upstream \"{}\": cannot resolve {}: {e}", self.name, d.name);
+                    None
+                }
+                Err(_) => {
+                    log::warn!("upstream \"{}\": resolving {} timed out", self.name, d.name);
+                    None
+                }
+            };
+            results.push(r);
+        }
+        self.apply(results)
     }
 
     /// A single-address pseudo upstream for `proxy_pass http://host:port` (classic creates an implicit upstream).
     pub fn implicit(name: &str, addrs: Vec<SocketAddr>) -> Upstream {
-        Upstream {
+        let p = PeerParams { weight: 1, max_fails: 1, fail_timeout: Duration::from_secs(10), backup: false, down: false };
+        let u = Upstream {
             name: name.to_string(),
             method: Method::RoundRobin,
-            peers: addrs
-                .into_iter()
-                .map(|addr| {
-                    Arc::new(Peer {
-                        addr,
-                        weight: 1,
-                        max_fails: 1,
-                        fail_timeout: Duration::from_secs(10),
-                        backup: false,
-                        down: false,
-                        current_weight: AtomicI64::new(0),
-                        active: AtomicU64::new(0),
-                        fails: AtomicU32::new(0),
-                        fail_window_start: Mutex::new(None),
-                        down_until: Mutex::new(None),
-                        healthy: AtomicBool::new(true),
-                        requests: AtomicU64::new(0),
-                        errors: AtomicU64::new(0),
-                    })
-                })
-                .collect(),
+            peers: Default::default(),
+            fixed: addrs.into_iter().map(|a| p.peer(a)).collect(),
+            dynamic: Vec::new(),
+            resolve_interval: Duration::from_secs(5),
             keepalive: 32,
             keepalive_timeout: Duration::from_secs(60),
-        }
+        };
+        u.rebuild(&[]);
+        u
     }
 
     /// Picks a peer for a request from `client`; `exclude` lists peers already tried (proxy_next_upstream).
     pub fn select(&self, client: IpAddr, exclude: &[SocketAddr]) -> Option<Arc<Peer>> {
+        let peers = self.peers();
         let pick = |backup: bool| -> Option<Arc<Peer>> {
-            let cands: Vec<&Arc<Peer>> = self.peers.iter().filter(|p| p.backup == backup && p.usable() && !exclude.contains(&p.addr)).collect();
+            let cands: Vec<&Arc<Peer>> = peers.iter().filter(|p| p.backup == backup && p.usable() && !exclude.contains(&p.addr)).collect();
             if cands.is_empty() {
                 return None;
             }
@@ -210,7 +346,7 @@ impl Upstream {
                     for b in key {
                         h = h.wrapping_mul(113).wrapping_add(b as u32) % 6271;
                     }
-                    let all: Vec<&Arc<Peer>> = self.peers.iter().filter(|p| !p.backup).collect();
+                    let all: Vec<&Arc<Peer>> = peers.iter().filter(|p| !p.backup).collect();
                     for i in 0..20u32 {
                         let p = all[((h.wrapping_add(i * 113)) as usize) % all.len()];
                         if cands.iter().any(|c| Arc::ptr_eq(c, p)) {
@@ -247,7 +383,7 @@ impl Upstream {
         pick(false).or_else(|| pick(true)).or_else(|| {
             // Every peer is marked failed (health check or fail_timeout): try one anyway instead of an instant 502,
             // so a backend that just restarted is served again without waiting for the next check.
-            self.peers.iter().filter(|p| !p.down && !exclude.contains(&p.addr)).min_by_key(|p| p.active.load(Ordering::Relaxed)).cloned()
+            peers.iter().filter(|p| !p.down && !exclude.contains(&p.addr)).min_by_key(|p| p.active.load(Ordering::Relaxed)).cloned()
         })
     }
 }
@@ -279,8 +415,12 @@ pub struct Upstreams {
 impl Upstreams {
     pub fn build(http: &[Directive]) -> Result<Upstreams, String> {
         let mut u = Upstreams::default();
+        let interval = match http.iter().rev().find(|d| d.name == "resolver_interval") {
+            Some(d) => d.arg(0).and_then(parse_duration).filter(|d| !d.is_zero()).ok_or_else(|| format!("invalid resolver_interval in {}", d.at()))?,
+            None => Duration::from_secs(5),
+        };
         for d in http.iter().filter(|d| d.name == "upstream") {
-            let g = Upstream::build(d)?;
+            let g = Upstream::build_with(d, interval)?;
             u.named.insert(g.name.clone(), Arc::new(g));
         }
         Ok(u)
@@ -311,7 +451,7 @@ impl Upstreams {
         let mut fails: HashMap<SocketAddr, u32> = HashMap::new();
         loop {
             for u in self.all() {
-                for p in &u.peers {
+                for p in u.peers().iter() {
                     let ok = matches!(tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(p.addr)).await, Ok(Ok(_)));
                     let f = fails.entry(p.addr).or_insert(0);
                     if ok {
@@ -326,6 +466,28 @@ impl Upstreams {
                 }
             }
             tokio::time::sleep(interval).await;
+        }
+    }
+}
+
+impl Upstreams {
+    /// Re-resolves the `resolve` lines of every group, each at its own interval.
+    pub async fn resolve_loop(self: Arc<Self>) {
+        let groups: Vec<Arc<Upstream>> = self.named.values().filter(|u| u.is_dynamic()).cloned().collect();
+        if groups.is_empty() {
+            return std::future::pending().await;
+        }
+        let mut next: Vec<tokio::time::Instant> = groups.iter().map(|u| tokio::time::Instant::now() + u.resolve_interval).collect();
+        loop {
+            let soonest = *next.iter().min().expect("non-empty");
+            tokio::time::sleep_until(soonest).await;
+            let now = tokio::time::Instant::now();
+            for (u, at) in groups.iter().zip(next.iter_mut()) {
+                if *at <= now {
+                    u.refresh().await;
+                    *at = tokio::time::Instant::now() + u.resolve_interval;
+                }
+            }
         }
     }
 }
@@ -353,7 +515,7 @@ mod tests {
     #[test]
     fn passive_failure_marks_down() {
         let u = up("upstream a { server 127.0.0.1:1 max_fails=2 fail_timeout=30s; server 127.0.0.1:2; }");
-        let p1 = u.peers[0].clone();
+        let p1 = u.peers()[0].clone();
         p1.report_failure();
         assert!(p1.usable());
         p1.report_failure();
@@ -374,14 +536,52 @@ mod tests {
         assert_eq!(seen.len(), 4, "{seen:?}");
         assert!(seen.values().all(|n| *n == 2), "{seen:?}");
         // A busy peer is avoided; the remaining idle ones still rotate.
-        u.peers[0].active.store(5, Ordering::Relaxed);
+        u.peers()[0].active.store(5, Ordering::Relaxed);
         let picks: Vec<u16> = (0..6).map(|_| u.select(ip, &[]).unwrap().addr.port()).collect();
         assert!(!picks.contains(&1), "{picks:?}");
         assert!([2, 3, 4].iter().all(|p| picks.contains(p)), "{picks:?}");
         // Weights: 1 active on weight 2 equals 0.5 per weight → the idle weight-1 peer wins.
         let w = up("upstream b { least_conn; server 127.0.0.1:1 weight=2; server 127.0.0.1:2; }");
-        w.peers[0].active.store(1, Ordering::Relaxed);
+        w.peers()[0].active.store(1, Ordering::Relaxed);
         assert_eq!(w.select(ip, &[]).unwrap().addr.port(), 2);
+    }
+
+    #[test]
+    fn resolve_lines_update_peers() {
+        let src = "upstream a { least_conn; server 127.0.0.1:1; server localhost:8080 resolve weight=3; resolver_interval 2s; }";
+        let u = Upstream::build(&parse_text(src, "t", std::path::Path::new("/tmp")).unwrap()[0]).unwrap();
+        assert!(u.is_dynamic());
+        assert_eq!(u.resolve_interval, Duration::from_secs(2));
+        let fixed = u.peers()[0].clone();
+        fixed.requests.store(7, Ordering::Relaxed);
+        // New addresses (a headless Service scaled to two pods).
+        let a: SocketAddr = "192.0.2.1:8080".parse().unwrap();
+        let b: SocketAddr = "192.0.2.2:8080".parse().unwrap();
+        assert!(u.apply(vec![Some(vec![b, a, a])]));
+        let peers = u.peers();
+        assert_eq!(peers.iter().map(|p| p.addr).collect::<Vec<_>>(), vec!["127.0.0.1:1".parse().unwrap(), a, b]);
+        assert!(peers[1].weight == 3 && Arc::ptr_eq(&peers[0], &fixed));
+        let pa = peers[1].clone();
+        // Same answer again: no change, same peer objects. Failed lookup: kept.
+        assert!(!u.apply(vec![Some(vec![a, b])]));
+        assert!(!u.apply(vec![None]));
+        // One pod gone: the remaining peer keeps its state.
+        assert!(u.apply(vec![Some(vec![a])]));
+        assert!(Arc::ptr_eq(&u.peers()[1], &pa) && u.peers().len() == 2);
+        // Scaled to zero: only the fixed peer is left.
+        assert!(u.apply(vec![Some(vec![])]));
+        assert_eq!(u.peers().len(), 1);
+    }
+
+    #[test]
+    fn resolve_rules() {
+        let parse = |src: &str| Upstream::build(&parse_text(src, "t", std::path::Path::new("/tmp")).unwrap()[0]);
+        assert!(parse("upstream a { server 127.0.0.1:80 resolve; }").unwrap_err().contains("host name"));
+        // Unresolvable at start: an empty group, not an error.
+        let u = parse("upstream a { server no-such-host.invalid:80 resolve; }").unwrap();
+        assert!(u.peers().is_empty());
+        assert!(u.select("192.0.2.9".parse().unwrap(), &[]).is_none());
+        assert!(parse("upstream a { server 127.0.0.1:80; resolver_interval 0s; }").is_err());
     }
 
     #[test]

@@ -126,6 +126,11 @@ impl Edge {
             started_wall: SystemTime::now(),
             connection: self.conn_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             connection_requests: 1,
+            proxy_protocol: session
+                .digest()
+                .and_then(|d| d.socket_digest.as_ref())
+                .and_then(|s| s.extensions.get::<crate::proxyproto::ProxyAddr>())
+                .map(|a| *a),
         }
     }
 
@@ -325,14 +330,28 @@ impl Edge {
     }
 
     fn make_peer(t: &Target, p: &Peer) -> HttpPeer {
-        let sni = t.proxy_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(&t.proxy_host).trim_matches(['[', ']']).to_string();
+        let sni = match &t.ssl_name {
+            Some(n) => n.clone(),
+            None => t.proxy_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(&t.proxy_host).trim_matches(['[', ']']).to_string(),
+        };
         let mut peer = HttpPeer::new(p.addr, t.tls, sni);
         peer.options.connection_timeout = Some(t.connect_timeout);
         peer.options.read_timeout = Some(t.read_timeout);
         peer.options.write_timeout = Some(t.send_timeout);
         peer.options.idle_timeout = Some(t.upstream.keepalive_timeout);
-        peer.options.verify_cert = false;
-        peer.options.verify_hostname = false;
+        // proxy_ssl_verify (default on): chain + name against the system trust store or
+        // proxy_ssl_trusted_certificate. Pinned raw public keys (proxy_ssl_trusted_public_key) replace it.
+        let verify = t.tls && t.ssl_verify && t.raw_public_keys.is_none();
+        peer.options.verify_cert = verify;
+        peer.options.verify_hostname = verify;
+        if let Some((path, ca)) = &t.ssl_ca {
+            peer.options.ca = Some(ca.clone());
+            // the CA is not part of Pingora's pool key (upstream issue #1056): keep pools apart per CA file
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut h);
+            peer.group_key = h.finish();
+        }
         peer.options.response_header_timeout = t.header_timeout;
         peer.options.sigalgs = t.sigalgs.clone().map(Into::into);
         peer.options.server_raw_public_keys = t.raw_public_keys.clone();
@@ -484,7 +503,7 @@ impl Edge {
                     }
                     p.report_failure();
                     log::error!("upstream {} failed: {e}", p.addr);
-                    if tried.len() >= t.upstream.peers.len() || timeout {
+                    if tried.len() >= t.upstream.peers().len() || timeout {
                         let code = if timeout { 504 } else { 502 };
                         ctx.resp.upstream_status = Some(code.to_string());
                         if let (Some(pol), Some(e)) = (&pol, &stale) {
@@ -814,7 +833,7 @@ impl ProxyHttp for Edge {
         if let Some(p) = &st.peer {
             p.report_failure();
         }
-        let total = st.target.as_ref().map(|t| t.upstream.peers.len()).unwrap_or(0);
+        let total = st.target.as_ref().map(|t| t.upstream.peers().len()).unwrap_or(0);
         if st.tried.len() < total {
             e.set_retry(true);
         }
@@ -896,6 +915,11 @@ impl ProxyHttp for Edge {
 
 pub fn keepalive_timeout(rt: &Runtime) -> Option<u64> {
     rt.http.directives.iter().find(|d| d.name == "keepalive_timeout").and_then(|d| d.arg(0)).and_then(parse_time).map(|d| d.as_secs())
+}
+
+/// `keepalive_requests` of the http level (None = no limit).
+pub fn keepalive_requests(rt: &Runtime) -> Option<u32> {
+    rt.http.directives.iter().rev().find(|d| d.name == "keepalive_requests").and_then(|d| d.arg(0)).and_then(|v| v.parse().ok()).filter(|n| *n > 0)
 }
 
 /// HTTP/2 receive windows for request bodies (http level):

@@ -175,6 +175,19 @@ fn ed25519_origin(dir: &Path) -> u16 {
     tls_origin(Arc::new(cfg))
 }
 
+/// Origin with the edge's own test certificate (CN/SAN edge.test, CA:FALSE) for proxy_ssl_verify.
+fn verified_origin(dir: &Path) -> u16 {
+    let certs: Vec<_> = CertificateDer::pem_file_iter(dir.join("cert.pem")).unwrap().map(|c| c.unwrap()).collect();
+    let key = PrivateKeyDer::from_pem_file(dir.join("key.pem")).unwrap();
+    let cfg = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    tls_origin(Arc::new(cfg))
+}
+
 /// Raw-public-key origin; writes the public key as PEM to `pub_pem`.
 fn rpk_origin(dir: &Path, pub_pem: &Path) -> u16 {
     let k = dir.join("rpk.key");
@@ -223,6 +236,7 @@ fn start() -> Edge {
     ]);
     let up = origin();
     let ed = ed25519_origin(&dir);
+    let vo = verified_origin(&dir);
     let rpk = rpk_origin(&dir, &dir.join("rpk.pub.pem"));
     let d = dir.display();
     let conf = format!(
@@ -230,6 +244,8 @@ fn start() -> Edge {
 events {{ }}
 http {{
     access_log off;
+    # self-signed test origins (proxy_ssl_verify is on by default since 1.4.0)
+    proxy_ssl_verify off;
     client_max_body_size 64m;
     client_body_timeout 2s;
     http2_initial_window_size 2m;
@@ -270,6 +286,23 @@ http {{
         location = /rpk {{
             proxy_ssl_trusted_public_key {d}/rpk.pub.pem;
             proxy_pass https://127.0.0.1:{rpk}/;
+        }}
+        location = /verify-ca {{
+            proxy_ssl_verify on;
+            proxy_ssl_trusted_certificate {d}/cert.pem;
+            proxy_ssl_name edge.test;
+            proxy_pass https://127.0.0.1:{vo}/;
+        }}
+        location = /verify-system-store {{
+            proxy_ssl_verify on;
+            proxy_ssl_name edge.test;
+            proxy_pass https://127.0.0.1:{vo}/;
+        }}
+        location = /verify-wrong-name {{
+            proxy_ssl_verify on;
+            proxy_ssl_trusted_certificate {d}/cert.pem;
+            proxy_ssl_name other.test;
+            proxy_pass https://127.0.0.1:{vo}/;
         }}
         location = /rpk-missing {{
             proxy_pass https://127.0.0.1:{rpk}/;
@@ -364,6 +397,11 @@ fn edge_upstream_features() {
     let (s, _, b) = curl(&e, false, "/rpk");
     assert_eq!((s, b.as_str()), (200, "tls-ok"));
     assert_eq!(curl(&e, false, "/rpk-missing").0, 502);
+    // --- proxy_ssl_verify: trusted CA + name, untrusted (system store), wrong name
+    let (s, _, b) = curl(&e, false, "/verify-ca");
+    assert_eq!((s, b.as_str()), (200, "tls-ok"));
+    assert_eq!(curl(&e, false, "/verify-system-store").0, 502, "self-signed origin not in the system store");
+    assert_eq!(curl(&e, false, "/verify-wrong-name").0, 502, "certificate name mismatch");
 
     // --- proxy_header_timeout: dripped header fails at the deadline, slow body is fine
     let t0 = Instant::now();
