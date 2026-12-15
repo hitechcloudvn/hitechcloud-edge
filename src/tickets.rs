@@ -73,11 +73,22 @@ enum Source {
     Shared(PathBuf),
 }
 
+/// Identity of a version of the shared key file: device, inode (each rotation renames a new file into place),
+/// modification time and size. The time alone is not enough: two writes within its granularity look the same.
+type Stamp = (u64, u64, SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.dev(), m.ino(), m.modified().ok()?, m.len()))
+}
+
 #[derive(Debug, Default)]
 struct Keys {
     /// Newest first: `keys[0]` encrypts.
     keys: Vec<Key>,
-    mtime: Option<SystemTime>,
+    /// The shared file version the keys were read from.
+    stamp: Option<Stamp>,
 }
 
 /// The ticket producer of a set of servers (one per key source).
@@ -106,7 +117,7 @@ impl Ticketer {
             source: Source::Files(files.to_vec()),
             lifetime,
             rotate: ROTATE,
-            keys: RwLock::new(Keys { keys, mtime: None }),
+            keys: RwLock::new(Keys { keys, stamp: None }),
             checked: AtomicU64::new(0),
             memory: AtomicBool::new(false),
             rng: SystemRandom::new(),
@@ -173,16 +184,16 @@ impl Ticketer {
 
     /// Loads the shared key file, rotating it (under its lock) when due.
     fn sync_file(&self, path: &Path, t: u64) -> Result<(), String> {
-        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let current = stamp(path);
         let due = |keys: &[(u64, Vec<u8>)]| keys.first().is_none_or(|(c, _)| c + self.rotate.as_secs() <= t);
-        if mtime.is_some() && mtime == self.keys.read().expect("ticket keys").mtime {
+        if current.is_some() && current == self.keys.read().expect("ticket keys").stamp {
             if self.keys.read().expect("ticket keys").keys.first().is_some_and(|k| k.created + self.rotate.as_secs() > t) {
                 return Ok(());
             }
-        } else if mtime.is_some() {
+        } else if current.is_some() {
             let recs = read_file(path)?;
             if !due(&recs) {
-                return self.install(&recs, mtime);
+                return self.install(&recs, current);
             }
         }
         // missing or due: rotate under the lock (another process may have done it meanwhile)
@@ -208,13 +219,12 @@ impl Ticketer {
             recs.truncate(2);
             write_file(path, &recs).map_err(|e| format!("cannot write \"{}\": {e}", path.display()))?;
         }
-        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        self.install(&recs, mtime)
+        self.install(&recs, stamp(path))
     }
 
-    fn install(&self, recs: &[(u64, Vec<u8>)], mtime: Option<SystemTime>) -> Result<(), String> {
+    fn install(&self, recs: &[(u64, Vec<u8>)], stamp: Option<Stamp>) -> Result<(), String> {
         let keys = recs.iter().map(|(c, m)| key(m, *c)).collect::<Result<Vec<_>, _>>()?;
-        *self.keys.write().expect("ticket keys") = Keys { keys, mtime };
+        *self.keys.write().expect("ticket keys") = Keys { keys, stamp };
         Ok(())
     }
 
