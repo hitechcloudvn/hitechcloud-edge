@@ -164,7 +164,7 @@ fn start_pebble(dir: &Path, procs: &mut Procs, bins: (&std::ffi::OsStr, &std::ff
     let (pebble, challtest) = bins;
     let (http, https, acme_port, acme_mgmt, dns, dns_mgmt) = ports;
     procs.0.push(
-        Command::new(&challtest)
+        Command::new(challtest)
             .args(["-dnsserver", &format!("127.0.0.1:{dns}"), "-management", &format!("127.0.0.1:{dns_mgmt}")])
             .args(["-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv4", "127.0.0.1", "-defaultIPv6", ""])
             .stdout(Stdio::null())
@@ -181,7 +181,7 @@ fn start_pebble(dir: &Path, procs: &mut Procs, bins: (&std::ffi::OsStr, &std::ff
     );
     std::fs::write(dir.join("pebble.json"), cfg).unwrap();
     procs.0.push(
-        Command::new(&pebble)
+        Command::new(pebble)
             .arg("-config")
             .arg(dir.join("pebble.json"))
             .args(["-dnsserver", &format!("127.0.0.1:{dns}")])
