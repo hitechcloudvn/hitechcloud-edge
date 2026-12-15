@@ -31,9 +31,11 @@ pub struct Compiled {
 
 /// The modules of this binary (first-party and from `edge-build`).
 pub fn compiled() -> Vec<Compiled> {
-    let first_party = [crate::mods::headers::module(), crate::mods::forward_auth::module(), crate::mods::jwt::module()]
-        .into_iter()
-        .map(|module| Compiled { module, krate: "hitechcloud-edge" });
+    #[allow(unused_mut)]
+    let mut list = vec![crate::mods::headers::module(), crate::mods::forward_auth::module(), crate::mods::jwt::module()];
+    #[cfg(feature = "wasm")]
+    list.push(crate::mods::wasm::module());
+    let first_party = list.into_iter().map(|module| Compiled { module, krate: "hitechcloud-edge" });
     first_party.chain(generated::modules().into_iter().map(|(module, krate)| Compiled { module, krate })).collect()
 }
 
@@ -154,6 +156,9 @@ impl Registry {
             if e.spec.block == Block::Directives {
                 let inner = match d.name.as_str() {
                     "http" => Contexts::HTTP,
+                    "stream" => Contexts::STREAM,
+                    "server" if ctx == Contexts::STREAM => Contexts::STREAM_SERVER,
+                    "upstream" if ctx == Contexts::STREAM => Contexts::STREAM_UPSTREAM,
                     "server" => Contexts::SERVER,
                     "location" => Contexts::LOCATION,
                     "if" => Contexts::IF,
@@ -279,6 +284,20 @@ impl Extensions {
         Ok(Extensions { info, stats, _instances: instances, pipelines })
     }
 
+    /// Hands an event of the bus to every module (`Instance::on_event`); a panic is caught and counted.
+    pub fn dispatch_event(&self, ev: &crate::events::Event) {
+        if self._instances.is_empty() {
+            return;
+        }
+        let api = edge_api::Event::new(ev.kind.name(), ev.id, ev.json().to_string());
+        for (i, inst) in self._instances.iter().enumerate() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.on_event(&api))).is_err() {
+                self.stats[i].panics.fetch_add(1, Ordering::Relaxed);
+                log::error!("module {}: panic in on_event", self.info[i].0);
+            }
+        }
+    }
+
     fn pipeline(&self, ctx: &Ctx, scope: &crate::engine::phase::Scope) -> Option<Arc<[Step]>> {
         if self.pipelines.is_empty() {
             return None;
@@ -387,6 +406,17 @@ impl edge_api::Exchange for Exch<'_> {
     fn set_var(&mut self, name: &str, value: &str) {
         self.0.vars.insert(name.trim_start_matches('$').to_string(), value.to_string());
     }
+    fn slot(&mut self, module: &'static str) -> Option<&mut Option<Box<dyn std::any::Any + Send + Sync>>> {
+        let slots = &mut self.0.module_slots;
+        let i = match slots.iter().position(|(m, _)| *m == module) {
+            Some(i) => i,
+            None => {
+                slots.push((module, None));
+                slots.len() - 1
+            }
+        };
+        Some(&mut slots[i].1)
+    }
 }
 
 /// [`edge_api::ResponseHeaders`] over a Pingora response header.
@@ -411,6 +441,9 @@ impl edge_api::ResponseHeaders for Resp<'_> {
     }
     fn remove(&mut self, name: &str) {
         self.0.remove_header(name);
+    }
+    fn all(&self) -> Vec<(String, String)> {
+        self.0.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect()
     }
 }
 

@@ -15,7 +15,7 @@ path = "src/main.rs"
 # The edge binary (this package), the module API, the custom-build tool and the example module. The ingress
 # controller is a separate package with its own lock file; vendored crates are path dependencies, not members.
 members = [".", "crates/edge-api", "crates/edge-build", "examples/modules/hello"]
-exclude = ["ingress", "vendor"]
+exclude = ["ingress", "vendor", "examples/wasm"]
 
 [dependencies]
 # Module API (crates/edge-api): modules built into custom binaries implement it (see docs/en/extensions.md).
@@ -66,6 +66,9 @@ hyper-rustls = { version = "0.27.7", default-features = false, features = ["http
 http-body-util = "0.1"
 aws-lc-rs = "1"
 
+# proxy-wasm host (feature `wasm`): Cranelift compiler + runtime, WebAssembly text accepted for tests and examples.
+wasmtime = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std", "wat"], optional = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # XDP count-only layer (Linux only).
 aya = { version = "0.13", default-features = false }
@@ -77,6 +80,8 @@ default = ["modsecurity"]
 modsecurity = []
 # Builds the example module of examples/modules/hello into the binary (tests of the module system).
 example-module = ["dep:edge-mod-hello"]
+# proxy-wasm filters (ABI 0.2.1, HTTP headers) on wasmtime: `wasm_plugin` / `wasm_filter` (src/mods/wasm).
+wasm = ["dep:wasmtime"]
 
 [patch.crates-io]
 # Module crates of custom builds depend on edge-api from crates.io; this makes them use the same crate as the edge.

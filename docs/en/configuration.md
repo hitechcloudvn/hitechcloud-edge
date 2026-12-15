@@ -26,6 +26,11 @@ GeoIP databases) and validates the custom firewall rules. It prints `… syntax 
 > directive; the configuration is still accepted unless `unknown_directives error;` (or `--unknown-directives
 > error`) is set. See [Modules and custom builds](extensions.md#the-directive-registry).
 
+**JSON form.** Since 1.5.0 a file whose name ends in `.json` (main file or `include`) is read as the JSON form of the
+same directive tree, and `hitechcloud-edge adapt --from conf --to json` / `--from json --to conf` converts between
+the two without changing the tree. See [Admin API and JSON configuration](admin-api.md#json-configuration).
+TCP/UDP proxying (`stream { }`) is described in [TCP and UDP proxy](stream.md).
+
 ## Syntax
 
 ```

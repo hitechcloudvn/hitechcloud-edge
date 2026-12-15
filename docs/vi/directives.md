@@ -283,3 +283,45 @@ Xem [Log](logging.md).
 | `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | CA ACME (lặp lại được, thử theo thứ tự). |
 | `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | xem [ACME](acme.md) | Liên hệ tài khoản, thư mục lưu trữ, khoảng gia hạn khi không có ARI, loại khoá, chương trình sự kiện. |
 | `acme_challenge`, `acme_dns <provider> key=value…`, `acme_dns_propagation` | http, server | `http-01 tls-alpn-01` | Loại challenge, nhà cung cấp DNS cho `dns-01` (cpanel, cloudflare, rfc2136, exec), thời gian chờ lan truyền. |
+
+## Điều khiển: admin API và sự kiện
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `admin_api unix:<đường dẫn> \| <địa chỉ loopback>:<cổng> token=file:<đường dẫn> \| token=env:<tên>;` | main | tắt | Admin API cục bộ. Từ 1.5.0. Xem [Admin API](admin-api.md). |
+| `admin_audit_log <file>;` | main | `/var/log/hitechcloud-edge/admin-audit.log` | Mỗi thay đổi qua API một dòng JSON. |
+| `admin_reload_command <chương trình> [tham số…];` | main | — | Lệnh `POST /reload` chạy (ví dụ lệnh reload của trình quản lý dịch vụ). |
+| `event_sink log \| exec <chương trình> \| webhook <url> [events=…] [timeout=…] [retries=…] [header=N:V] [secret=…];` | main | — | Chuyển sự kiện, lặp được. Từ 1.5.0. Xem [Event bus](events.md). |
+
+## WebAssembly (feature `wasm`)
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `wasm_plugin <tên> <file> sha256=<hex> [memory=] [timeout=] [fuel=] [vm_config=] [instances=];` | http | — | Nạp module proxy-wasm đã ghim. Từ 1.5.0. Xem [Bộ lọc WebAssembly](wasm.md). |
+| `wasm_filter <tên> [config=] [fail=closed\|open] [vars=…] \| off;` | http, server, loc | — | Chạy plugin trên request và response; lặp được. |
+
+## Stream (TCP/UDP)
+
+Ngữ cảnh `stream` = khối `stream`, `s-server` = server trong đó, `s-upstream` = upstream trong đó. Directive đặt được ở
+`stream` và `s-server` được kế thừa bởi server không tự đặt. Xem [Proxy TCP và UDP](stream.md). Từ 1.5.0.
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `stream { }` | main | — | Khối proxy TCP/UDP. |
+| `server { }`, `upstream <tên> { }` | stream | — | Một dịch vụ lắng nghe; một nhóm peer. |
+| `listen <địa chỉ> [udp] [ssl] [reuseport] [proxy_protocol];` | s-server | — | Socket lắng nghe (mỗi socket một server). |
+| `proxy_pass <nhóm \| host:cổng \| unix:đường dẫn \| $biến>;` | s-server | — | Đích đến. |
+| `return <chuỗi>;` | s-server | — | Gửi chuỗi rồi đóng. |
+| `proxy_connect_timeout`, `proxy_timeout` | stream, s-server | `60s`, `10m` | Thời gian chờ kết nối; thời gian rảnh của phiên. |
+| `proxy_next_upstream on \| off;`, `proxy_next_upstream_tries <n>;`, `proxy_next_upstream_timeout <thời gian>;` | stream, s-server | `on`, `0`, `0` | Thử peer kế tiếp khi kết nối lỗi. |
+| `proxy_protocol on \| off;`, `proxy_protocol_version 1 \| 2;` | stream, s-server | `off`, `1` | Gửi header PROXY protocol tới upstream. |
+| `proxy_responses <n>;` | stream, s-server | — | UDP: số câu trả lời rồi kết thúc phiên. |
+| `ssl_preread on \| off;`, `preread_timeout <thời gian>;` | stream, s-server | `off`, `30s` | Đọc ClientHello TLS (`$ssl_preread_*`). |
+| `limit_conn_zone <khoá> zone=<tên>:<cỡ>;`, `limit_conn <zone> <n>;` | stream; stream, s-server | — | Số phiên đồng thời mỗi khoá. |
+| `allow`, `deny` | stream, s-server | — | Luật truy cập theo địa chỉ. |
+| `log_format <tên> <chuỗi>…;`, `access_log <file> [định dạng] \| off;` | stream; stream, s-server | `basic`, không có | Access log của stream. |
+| `map <nguồn> $<biến> { }` | stream | — | Ánh xạ cho biến stream (`hostnames`, wildcard, regex). |
+| `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | stream, s-server | — | Kết thúc TLS cho `listen … ssl`. |
+| `server <địa chỉ> [tham số]`, `hash <khoá> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval` | s-upstream | — | Như upstream HTTP. |
+| `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `zone` | stream, s-server, s-upstream | — | Chấp nhận, không tác dụng. |
+| `proxy_download_rate`, `proxy_upload_rate`, `proxy_ssl*`, `proxy_bind`, `geo` | stream, s-server | — | Chưa hỗ trợ (cảnh báo). |

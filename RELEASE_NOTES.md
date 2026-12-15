@@ -1,11 +1,46 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
-# hitechcloud-edge v1.5.0-alpha.1 (pre-release of v1.5.0)
+# hitechcloud-edge v1.5.0
 
-Pre-release with the milestones M1–M3 of 1.5 (modules, ACME, headers, compression, authentication, OpenTelemetry).
-M4 (stream proxy, admin API, event bus, proxy-wasm) follows in v1.5.0. Not recommended for production yet.
+Milestones M1–M4 of 1.5: modules, ACME, headers, compression, authentication, OpenTelemetry (M1–M3, first shipped
+in v1.5.0-alpha.1) and, new in this release, the TCP/UDP proxy, the admin API, the JSON configuration, the event bus
+and proxy-wasm filters (M4).
 
-**Upgrade note:** retries to the next peer are now limited by default — see "Retries".
+**Upgrade note:** retries to the next peer are now limited by default since 1.5.0-alpha.1 — see "Retries". Nothing
+in M4 is enabled unless configured (no `stream`, `admin_api`, `event_sink` or `wasm_*` directive = 1.5.0-alpha.1
+behaviour).
+
+- **TCP/UDP proxy** (`stream { }`, [docs/en/stream.md](docs/en/stream.md)): `listen … [udp] [ssl] [reuseport]
+  [proxy_protocol]`, `proxy_pass` to a group, an address, a unix socket or a `map` variable, `return`; upstream
+  groups with the HTTP load balancer (`hash $remote_addr [consistent]`, `least_conn`, `random`, weights, backup,
+  `max_fails`, TCP/HTTP `health_check`, `resolve`); `ssl_preread` (`$ssl_preread_server_name`, ALPN, version) with
+  `map` (`hostnames`, wildcards, regex) for TLS passthrough by name; TLS termination; PROXY protocol received and
+  sent (v1, or v2 with `proxy_protocol_version 2`); `proxy_connect_timeout`, `proxy_timeout`, retries,
+  `proxy_responses`; `limit_conn`, `allow`/`deny`; stream access log with its own variables; metrics
+  `hitechcloud_edge_stream_*`. TCP sockets are handed over on reload like HTTP ones; UDP uses SO_REUSEPORT.
+- **Admin API** ([docs/en/admin-api.md](docs/en/admin-api.md)), off by default: `admin_api unix:… | 127.0.0.1:…
+  token=file:…|env:…` (loopback or unix socket only, token required). `GET /config`, `POST /config/validate`,
+  `POST /reload`, `GET /upstreams`, `PATCH /upstreams/<name>/peers` (drain, down, up, weight), `POST /cache/purge`
+  (key, prefix, all), `GET /acme`, `GET /events`, `GET /metrics`. Every change and refused token is written to an
+  audit log (`admin_audit_log`, JSON lines, the token never appears).
+- **JSON configuration**: files ending in `.json` (main file or `include`) are read as the JSON form of the
+  directive tree; `hitechcloud-edge adapt --from conf --to json` and back convert without changing the tree
+  (round trip tested).
+- **Event bus** ([docs/en/events.md](docs/en/events.md)): `cert.issued`, `cert.renewed`, `cert.failed`,
+  `upstream.peer_up`, `upstream.peer_down`, `config.reloaded`, `config.failed`; sinks `event_sink log`,
+  `exec PROGRAM` (JSON on stdin) and `webhook URL` (JSON POST, retries with back-off, optional HMAC-SHA256
+  signature `X-Edge-Signature`); modules receive events through `edge-api`; metrics `hitechcloud_edge_events_total`,
+  `_event_deliveries_total`.
+- **proxy-wasm filters** ([docs/en/wasm.md](docs/en/wasm.md)), Cargo feature `wasm` (not in the release packages):
+  proxy-wasm ABI 0.2.1 on wasmtime — request and response headers, local responses, plugin/VM configuration,
+  properties, shared data, metrics; `wasm_plugin` requires a `sha256=` pin and sets memory, fuel and per-call deadline
+  limits; `wasm_filter … fail=closed|open`. Example plugin in Rust: `examples/wasm/add-header`. Without the feature,
+  `wasm_plugin`/`wasm_filter` are refused at load time.
+- **Upstream peers**: run-time state (drain/down/up, weight override) used by the admin API; `available()`
+  recovery after `fail_timeout`, health checks and `max_fails` now emit peer events.
+- **Cache**: purge by key, prefix or all (admin API); metric `hitechcloud_edge_cache_purged_total{zone}`.
+- **edge-api 0.1.2**: `Instance::on_event`, `Exchange::slot`, `ResponseHeaders::all`, contexts `STREAM`,
+  `STREAM_SERVER`, `STREAM_UPSTREAM` (all with default implementations; modules built against 0.1.x keep working).
 
 - **XDP program license**: `xdp/hitechcloud_xdp.c` is now dual-licensed MIT or GPL-2.0 (`SPDX: GPL-2.0 OR MIT`,
   license section `Dual MIT/GPL`, which the kernel accepts as GPL-compatible); a test checks the section and, where

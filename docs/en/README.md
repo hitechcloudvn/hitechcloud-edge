@@ -26,6 +26,10 @@ used in examples. It describes version **1.4.0**.
 | compress responses (gzip, brotli, zstd), serve precompressed files, list directories | [Compression and directory listings](compression.md) |
 | protect locations with a sub-request, an external auth service or JWT | [Authentication](auth.md) |
 | trace requests with OpenTelemetry (W3C Trace Context, OTLP export) | [OpenTelemetry](opentelemetry.md) |
+| proxy TCP/UDP services (databases, DNS, TLS passthrough by server name, PROXY protocol) | [TCP and UDP proxy](stream.md) |
+| drain peers, purge the cache, validate or reload over a local API; write the configuration as JSON | [Admin API and JSON configuration](admin-api.md) |
+| run a program or call a webhook when a certificate is renewed, a peer goes down, a reload fails | [Event bus](events.md) |
+| run proxy-wasm filters (WebAssembly) | [WebAssembly filters](wasm.md) |
 | build the binary or the packages myself | [Building from source](building.md) |
 | understand the CI checks and how a release is published | [CI/CD and releases](ci-release.md) |
 | fix an error message or an unexpected behaviour | [Troubleshooting / FAQ](troubleshooting.md) |

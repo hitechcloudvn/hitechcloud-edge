@@ -151,6 +151,11 @@ fn writer() -> &'static Sender<Msg> {
     })
 }
 
+/// Appends one line to a log file through the log writer thread (stream access log, admin audit log).
+pub fn write_line(path: &str, line: String) {
+    let _ = writer().send(Msg::Line(path.to_string(), line));
+}
+
 /// Writes the request's access log lines (access_log of the innermost level that has it).
 pub fn write(ctx: &mut Ctx, scope: &Scope) {
     let ds: Vec<Directive> = scope.get(ctx, "access_log").into_iter().cloned().collect();

@@ -151,6 +151,51 @@ fn parse_v2(buf: &[u8]) -> Result<Parsed> {
     Ok(Parsed::Header { len, addr })
 }
 
+/// PROXY protocol header announcing `src` → `dst` to an upstream (`proxy_protocol on` in a stream server):
+/// version 1 (text) or 2 (binary); `udp` selects the datagram family of v2. Mixed IPv4/IPv6 pairs are sent as IPv6
+/// (IPv4-mapped).
+pub fn header(version: u8, src: SocketAddr, dst: SocketAddr, udp: bool) -> Vec<u8> {
+    let (src, dst) = match (src, dst) {
+        (SocketAddr::V4(_), SocketAddr::V4(_)) | (SocketAddr::V6(_), SocketAddr::V6(_)) => (src, dst),
+        _ => (v6(src), v6(dst)),
+    };
+    if version == 1 {
+        let fam = if src.is_ipv4() { "TCP4" } else { "TCP6" };
+        return format!("PROXY {fam} {} {} {} {}\r\n", src.ip(), dst.ip(), src.port(), dst.port()).into_bytes();
+    }
+    let mut h = V2_SIG.to_vec();
+    h.push(0x21); // version 2, PROXY command
+    let mut addr = Vec::with_capacity(36);
+    match (src.ip(), dst.ip()) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            h.push(if udp { 0x12 } else { 0x11 });
+            addr.extend_from_slice(&a.octets());
+            addr.extend_from_slice(&b.octets());
+        }
+        (a, b) => {
+            h.push(if udp { 0x22 } else { 0x21 });
+            addr.extend_from_slice(&to6(a).octets());
+            addr.extend_from_slice(&to6(b).octets());
+        }
+    }
+    addr.extend_from_slice(&src.port().to_be_bytes());
+    addr.extend_from_slice(&dst.port().to_be_bytes());
+    h.extend_from_slice(&(addr.len() as u16).to_be_bytes());
+    h.extend_from_slice(&addr);
+    h
+}
+
+fn to6(ip: IpAddr) -> Ipv6Addr {
+    match ip {
+        IpAddr::V4(v) => v.to_ipv6_mapped(),
+        IpAddr::V6(v) => v,
+    }
+}
+
+fn v6(a: SocketAddr) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(to6(a.ip())), a.port())
+}
+
 /// Pre-TLS callback of a `proxy_protocol` listener.
 pub struct ProxyProtocol;
 
@@ -263,5 +308,21 @@ mod tests {
         let mut wrong_version = v2(1, 0x11, &block);
         wrong_version[12] = 0x11;
         assert!(parse(&wrong_version).is_err());
+    }
+
+    #[test]
+    fn sends_v1_and_v2() {
+        let src: SocketAddr = "192.0.2.1:5000".parse().unwrap();
+        let dst: SocketAddr = "198.51.100.2:443".parse().unwrap();
+        let v1 = header(1, src, dst, false);
+        assert_eq!(v1, b"PROXY TCP4 192.0.2.1 198.51.100.2 5000 443\r\n");
+        assert_eq!(parse(&v1).unwrap(), Parsed::Header { len: v1.len(), addr: Some(ProxyAddr { src, dst }) });
+        let v2 = header(2, src, dst, false);
+        assert_eq!(parse(&v2).unwrap(), Parsed::Header { len: v2.len(), addr: Some(ProxyAddr { src, dst }) });
+        let s6: SocketAddr = "[2001:db8::1]:7000".parse().unwrap();
+        let v2 = header(2, s6, dst, false);
+        let Parsed::Header { addr: Some(a), .. } = parse(&v2).unwrap() else { panic!() };
+        assert_eq!(a.src, s6);
+        assert!(String::from_utf8(header(1, s6, dst, false)).unwrap().starts_with("PROXY TCP6 2001:db8::1 ::ffff:198.51.100.2 "));
     }
 }

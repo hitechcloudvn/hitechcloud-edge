@@ -26,6 +26,11 @@ dòng `[emerg]` kèm tên file và số dòng rồi thoát với mã 1.
 > được chấp nhận trừ khi đặt `unknown_directives error;` (hoặc `--unknown-directives error`). Xem
 > [Module và bản build tuỳ biến](extensions.md#sổ-đăng-ký-directive).
 
+**Dạng JSON.** Từ 1.5.0, file có tên kết thúc `.json` (file chính hoặc `include`) được đọc như dạng JSON của cùng cây
+directive, và `hitechcloud-edge adapt --from conf --to json` / `--from json --to conf` chuyển đổi qua lại mà không đổi
+cây. Xem [Admin API và cấu hình JSON](admin-api.md#cấu-hình-json). Proxy TCP/UDP (`stream { }`) mô tả ở
+[Proxy TCP và UDP](stream.md).
+
 ## Cú pháp
 
 ```

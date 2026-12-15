@@ -101,6 +101,14 @@ jobs:
         run: |
           cargo test --release --locked --features example-module --test extensions
           cargo test --release --locked -p edge-api -p edge-build -p edge-mod-hello
+      - name: proxy-wasm host (feature wasm) with the example plugin built for wasm32-wasip1
+        run: |
+          rustup target add wasm32-wasip1
+          (cd examples/wasm/add-header && cargo build --release --locked --target wasm32-wasip1)
+          cargo clippy --release --locked --all-targets --features wasm -- -D warnings
+          EDGE_WASM_EXAMPLE="$PWD/examples/wasm/add-header/target/wasm32-wasip1/release/edge_wasm_add_header.wasm" \
+            cargo test --release --locked --features wasm --test wasm -- --nocapture
+          cargo test --release --locked --features wasm --bin hitechcloud-edge -- mods::wasm
       - name: ACME against Pebble (HTTP-01, TLS-ALPN-01, DNS-01, shared storage)
         env:
           PEBBLE_VERSION: v2.10.3

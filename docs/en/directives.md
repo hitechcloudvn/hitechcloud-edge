@@ -283,3 +283,46 @@ See [Logging](logging.md).
 | `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | ACME CA (repeatable, tried in order). |
 | `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | see [ACME](acme.md) | Account contact, storage directory, renewal margin without ARI, key type, event program. |
 | `acme_challenge`, `acme_dns <provider> key=value…`, `acme_dns_propagation` | http, server | `http-01 tls-alpn-01` | Challenge types, DNS provider for `dns-01` (cpanel, cloudflare, rfc2136, exec), propagation wait. |
+
+## Control: admin API and events
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `admin_api unix:<path> \| <loopback addr>:<port> token=file:<path> \| token=env:<name>;` | main | off | Local admin API. Since 1.5.0. See [Admin API](admin-api.md). |
+| `admin_audit_log <file>;` | main | `/var/log/hitechcloud-edge/admin-audit.log` | JSON line per change made through the API. |
+| `admin_reload_command <program> [args…];` | main | — | Command run by `POST /reload` (e.g. the service manager's reload). |
+| `event_sink log \| exec <program> \| webhook <url> [events=…] [timeout=…] [retries=…] [header=N:V] [secret=…];` | main | — | Event delivery, repeatable. Since 1.5.0. See [Event bus](events.md). |
+
+## WebAssembly (feature `wasm`)
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `wasm_plugin <name> <file> sha256=<hex> [memory=] [timeout=] [fuel=] [vm_config=] [instances=];` | http | — | Loads a pinned proxy-wasm module. Since 1.5.0. See [WebAssembly filters](wasm.md). |
+| `wasm_filter <name> [config=] [fail=closed\|open] [vars=…] \| off;` | http, server, loc | — | Runs the plugin on requests and responses; repeatable. |
+
+## Stream (TCP/UDP)
+
+Context `stream` = the `stream` block, `s-server` = a server in it, `s-upstream` = an upstream in it. Directives
+allowed in `stream` and `s-server` are inherited by servers that do not set them. See [TCP and UDP proxy](stream.md).
+Since 1.5.0.
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `stream { }` | main | — | TCP/UDP proxy block. |
+| `server { }`, `upstream <name> { }` | stream | — | A listening service; a group of peers. |
+| `listen <addr> [udp] [ssl] [reuseport] [proxy_protocol];` | s-server | — | Listening socket (one server per socket). |
+| `proxy_pass <group \| host:port \| unix:path \| $var>;` | s-server | — | Destination. |
+| `return <text>;` | s-server | — | Sends the text and closes. |
+| `proxy_connect_timeout`, `proxy_timeout` | stream, s-server | `60s`, `10m` | Connection timeout; idle timeout of a session. |
+| `proxy_next_upstream on \| off;`, `proxy_next_upstream_tries <n>;`, `proxy_next_upstream_timeout <time>;` | stream, s-server | `on`, `0`, `0` | Retries to the next peer when a connection fails. |
+| `proxy_protocol on \| off;`, `proxy_protocol_version 1 \| 2;` | stream, s-server | `off`, `1` | Sends a PROXY protocol header to the upstream. |
+| `proxy_responses <n>;` | stream, s-server | — | UDP: answers after which the session ends. |
+| `ssl_preread on \| off;`, `preread_timeout <time>;` | stream, s-server | `off`, `30s` | Reads the TLS ClientHello (`$ssl_preread_*`). |
+| `limit_conn_zone <key> zone=<name>:<size>;`, `limit_conn <zone> <n>;` | stream; stream, s-server | — | Concurrent sessions per key. |
+| `allow`, `deny` | stream, s-server | — | Address access rules. |
+| `log_format <name> <text>…;`, `access_log <file> [format] \| off;` | stream; stream, s-server | `basic`, none | Stream access log. |
+| `map <source> $<var> { }` | stream | — | Mapping for stream variables (`hostnames`, wildcards, regex). |
+| `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | stream, s-server | — | TLS termination for `listen … ssl`. |
+| `server <addr> [params]`, `hash <key> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval` | s-upstream | — | As in HTTP upstreams. |
+| `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `zone` | stream, s-server, s-upstream | — | Accepted, no effect. |
+| `proxy_download_rate`, `proxy_upload_rate`, `proxy_ssl*`, `proxy_bind`, `geo` | stream, s-server | — | Not implemented (warning). |

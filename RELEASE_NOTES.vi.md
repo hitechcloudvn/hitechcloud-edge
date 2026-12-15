@@ -1,11 +1,44 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
-# hitechcloud-edge v1.5.0-alpha.1 (bản thử trước v1.5.0)
+# hitechcloud-edge v1.5.0
 
-Bản thử gồm các mốc M1–M3 của 1.5 (module, ACME, header, nén, xác thực, OpenTelemetry). M4 (proxy stream, admin API,
-event bus, proxy-wasm) sẽ có trong v1.5.0. Chưa khuyến nghị dùng cho production.
+Các mốc M1–M4 của 1.5: module, ACME, header, nén, xác thực, OpenTelemetry (M1–M3, đã có từ v1.5.0-alpha.1) và, mới
+trong bản này, proxy TCP/UDP, admin API, cấu hình JSON, event bus và bộ lọc proxy-wasm (M4).
 
-**Lưu ý nâng cấp:** việc thử lại sang peer kế tiếp nay có giới hạn mặc định — xem "Thử lại".
+**Lưu ý nâng cấp:** việc thử lại sang peer kế tiếp có giới hạn mặc định từ 1.5.0-alpha.1 — xem "Thử lại". Phần M4
+không bật gì nếu không cấu hình (không có directive `stream`, `admin_api`, `event_sink`, `wasm_*` = hành vi
+1.5.0-alpha.1).
+
+- **Proxy TCP/UDP** (`stream { }`, [docs/vi/stream.md](docs/vi/stream.md)): `listen … [udp] [ssl] [reuseport]
+  [proxy_protocol]`, `proxy_pass` tới nhóm, địa chỉ, unix socket hoặc biến `map`, `return`; nhóm upstream dùng bộ cân
+  bằng tải của HTTP (`hash $remote_addr [consistent]`, `least_conn`, `random`, trọng số, backup, `max_fails`,
+  `health_check` TCP/HTTP, `resolve`); `ssl_preread` (`$ssl_preread_server_name`, ALPN, phiên bản) cùng `map`
+  (`hostnames`, wildcard, regex) để TLS passthrough theo tên; kết thúc TLS; nhận và gửi PROXY protocol (v1, hoặc v2
+  với `proxy_protocol_version 2`); `proxy_connect_timeout`, `proxy_timeout`, thử lại, `proxy_responses`;
+  `limit_conn`, `allow`/`deny`; access log stream với biến riêng; metrics `hitechcloud_edge_stream_*`. Socket TCP
+  được bàn giao khi reload như HTTP; UDP dùng SO_REUSEPORT.
+- **Admin API** ([docs/vi/admin-api.md](docs/vi/admin-api.md)), mặc định tắt: `admin_api unix:… | 127.0.0.1:…
+  token=file:…|env:…` (chỉ loopback hoặc unix socket, bắt buộc token). `GET /config`, `POST /config/validate`,
+  `POST /reload`, `GET /upstreams`, `PATCH /upstreams/<tên>/peers` (drain, down, up, weight), `POST /cache/purge`
+  (key, prefix, all), `GET /acme`, `GET /events`, `GET /metrics`. Mọi thay đổi và token bị từ chối được ghi audit log
+  (`admin_audit_log`, dòng JSON, không bao giờ có token).
+- **Cấu hình JSON**: file kết thúc `.json` (file chính hoặc `include`) được đọc như dạng JSON của cây directive;
+  `hitechcloud-edge adapt --from conf --to json` và chiều ngược lại chuyển đổi không đổi cây (có test khứ hồi).
+- **Event bus** ([docs/vi/events.md](docs/vi/events.md)): `cert.issued`, `cert.renewed`, `cert.failed`,
+  `upstream.peer_up`, `upstream.peer_down`, `config.reloaded`, `config.failed`; sink `event_sink log`,
+  `exec CHƯƠNG_TRÌNH` (JSON qua stdin) và `webhook URL` (POST JSON, thử lại có giãn cách, chữ ký HMAC-SHA256
+  `X-Edge-Signature` tuỳ chọn); module nhận sự kiện qua `edge-api`; metrics `hitechcloud_edge_events_total`,
+  `_event_deliveries_total`.
+- **Bộ lọc proxy-wasm** ([docs/vi/wasm.md](docs/vi/wasm.md)), Cargo feature `wasm` (không có trong gói phát hành):
+  ABI proxy-wasm 0.2.1 trên wasmtime — header request và response, local response, cấu hình plugin/VM, property,
+  shared data, metrics; `wasm_plugin` bắt buộc ghim `sha256=` và đặt giới hạn bộ nhớ, fuel, hạn chót mỗi lần gọi;
+  `wasm_filter … fail=closed|open`. Plugin mẫu bằng Rust: `examples/wasm/add-header`. Không có feature thì
+  `wasm_plugin`/`wasm_filter` bị từ chối khi nạp.
+- **Peer upstream**: trạng thái lúc chạy (drain/down/up, ghi đè trọng số) cho admin API; phục hồi sau `fail_timeout`,
+  health check và `max_fails` nay phát sự kiện peer.
+- **Cache**: xoá theo key, prefix hoặc toàn bộ (admin API); metric `hitechcloud_edge_cache_purged_total{zone}`.
+- **edge-api 0.1.2**: `Instance::on_event`, `Exchange::slot`, `ResponseHeaders::all`, ngữ cảnh `STREAM`,
+  `STREAM_SERVER`, `STREAM_UPSTREAM` (đều có cài đặt mặc định; module build với 0.1.x vẫn chạy).
 
 - **Giấy phép chương trình XDP**: `xdp/hitechcloud_xdp.c` nay theo giấy phép kép MIT hoặc GPL-2.0
   (`SPDX: GPL-2.0 OR MIT`, section license `Dual MIT/GPL`, kernel coi là tương thích GPL); có test kiểm tra section

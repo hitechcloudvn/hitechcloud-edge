@@ -126,6 +126,8 @@ pub async fn run(acme: Arc<Acme>, mut shutdown: pingora::server::ShutdownWatch) 
                         let exp = m.slot.info().map(|i| i.not_after).unwrap_or(0);
                         let event = if reason == Reason::Missing { "certificate_obtained" } else { "certificate_renewed" };
                         log::warn!("acme: {event} \"{}\" from {ca} (expires {})", m.id, fmt_time(exp));
+                        let kind = if reason == Reason::Missing { crate::events::Kind::CertIssued } else { crate::events::Kind::CertRenewed };
+                        crate::events::emit(kind, serde_json::json!({"certificate": m.id, "names": m.names, "ca": ca, "not_after": exp}));
                         hook(&acme, event, m, &ca, "").await;
                     }
                     Err(e) => {
@@ -134,6 +136,10 @@ pub async fn run(acme: Arc<Acme>, mut shutdown: pingora::server::ShutdownWatch) 
                         st.failures += 1;
                         st.retry_at = Some(Instant::now() + Duration::from_secs(delay));
                         log::error!("acme: certificate_failed \"{}\": {e}; next attempt in {delay}s", m.id);
+                        crate::events::emit(
+                            crate::events::Kind::CertFailed,
+                            serde_json::json!({"certificate": m.id, "names": m.names, "error": e, "retry_in_s": delay}),
+                        );
                         hook(&acme, "certificate_failed", m, "", &e).await;
                     }
                 }

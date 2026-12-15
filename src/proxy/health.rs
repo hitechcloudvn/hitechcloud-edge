@@ -169,6 +169,7 @@ pub fn record(u: &Upstream, p: &Peer, ok: bool) {
             p.healthy.store(true, Ordering::Relaxed);
             p.mark_recovered();
             log::info!("upstream \"{}\": peer {} is healthy again", u.name, p.label());
+            crate::events::emit(crate::events::Kind::PeerUp, serde_json::json!({"upstream": u.name, "peer": p.label(), "reason": "health_check"}));
         }
     } else {
         p.checks_failed.fetch_add(1, Ordering::Relaxed);
@@ -177,6 +178,10 @@ pub fn record(u: &Upstream, p: &Peer, ok: bool) {
         if p.healthy.load(Ordering::Relaxed) && n >= h.fails {
             p.healthy.store(false, Ordering::Relaxed);
             log::warn!("upstream \"{}\": peer {} failed {n} health checks: marked unhealthy", u.name, p.label());
+            crate::events::emit(
+                crate::events::Kind::PeerDown,
+                serde_json::json!({"upstream": u.name, "peer": p.label(), "reason": "health_check", "fails": n}),
+            );
         }
     }
 }
@@ -184,7 +189,7 @@ pub fn record(u: &Upstream, p: &Peer, ok: bool) {
 /// Checks every peer of `u` concurrently.
 pub async fn check_group(u: &Arc<Upstream>) {
     let mut set = tokio::task::JoinSet::new();
-    for p in u.peers().iter().filter(|p| !p.down) {
+    for p in u.peers().iter().filter(|p| !p.is_down()) {
         let (u, p) = (u.clone(), p.clone());
         set.spawn(async move {
             let ok = u.health.probe(p.addr).await;
