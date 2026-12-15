@@ -1,0 +1,11 @@
+# Build context of Dockerfile (from source). Dockerfile.release uses Dockerfile.release.dockerignore.
+.git
+.github
+target
+ingress/target
+dist
+build
+charts
+deploy/kubernetes
+Dockerfile*
+.dockerignore

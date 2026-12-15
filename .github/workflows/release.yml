@@ -138,12 +138,113 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  image:
+    # Container image from the glibc release binaries (ModSecurity): ghcr.io/<owner>/hitechcloud-edge:<version>,
+    # :<major>.<minor> and :latest (not for pre-releases), multi-arch, cosign keyless signature, build provenance and
+    # SBOM. workflow_dispatch builds and tests the image without pushing.
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*-gnu
+          path: dist
+          merge-multiple: true
+      - name: Image context and tags
+        id: meta
+        run: |
+          set -eu
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          for pair in x86_64:amd64 aarch64:arm64; do
+            arch=${pair%%:*}; platform=${pair#*:}
+            mkdir -p "/tmp/img-$arch" "build/image/$platform"
+            tar -xzf "dist/hitechcloud-edge-v$V-$arch-linux-gnu.tar.gz" -C "/tmp/img-$arch" --strip-components=1
+            install -m 0755 "/tmp/img-$arch/hitechcloud-edge" "build/image/$platform/"
+            if [ -f "/tmp/img-$arch/hitechcloud-edge-ingress" ]; then
+              install -m 0755 "/tmp/img-$arch/hitechcloud-edge-ingress" "build/image/$platform/"
+            else
+              echo "::warning::release tarball $arch has no hitechcloud-edge-ingress; the image ships without the ingress controller"
+            fi
+          done
+          ls -lR build/image
+          OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          IMAGE="ghcr.io/$OWNER/hitechcloud-edge"
+          TAGS="$IMAGE:$V"
+          case "$V" in
+            *-*) ;;  # pre-release: version tag only
+            *) TAGS="$TAGS,$IMAGE:$(echo "$V" | cut -d. -f1-2),$IMAGE:latest" ;;
+          esac
+          {
+            echo "version=$V"
+            echo "image=$IMAGE"
+            echo "tags=$TAGS"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Smoke test (both architectures)
+        run: |
+          set -eu
+          for platform in amd64 arm64; do
+            docker buildx build -f Dockerfile.release --platform "linux/$platform" --load -t "edge-smoke:$platform" .
+            docker run --rm --platform "linux/$platform" --entrypoint /usr/local/bin/hitechcloud-edge "edge-smoke:$platform" --version
+            docker run --rm --platform "linux/$platform" --entrypoint /usr/local/bin/hitechcloud-edge "edge-smoke:$platform" \
+              -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf
+          done
+      - uses: docker/login-action@v3
+        if: github.ref_type == 'tag'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build (and push on tags)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.ref_type == 'tag' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+      - uses: sigstore/cosign-installer@v3
+        if: github.ref_type == 'tag'
+      - name: Sign (cosign keyless)
+        if: github.ref_type == 'tag'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - uses: actions/attest-build-provenance@v2
+        if: github.ref_type == 'tag'
+        with:
+          subject-name: ${{ steps.meta.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
   publish:
-    needs: [linux, macos, freebsd]
+    needs: [linux, macos, freebsd, image]
     if: ${{ !cancelled() && github.ref_type == 'tag' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      packages: write
       id-token: write
       attestations: write
     steps:
@@ -152,6 +253,14 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.22.2
+      - name: Helm chart
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          helm lint charts/hitechcloud-edge
+          helm package charts/hitechcloud-edge --version "$V" --app-version "$V" --destination dist
       - name: Checksums
         run: |
           cd dist
@@ -168,9 +277,24 @@ jobs:
           {
             echo
             echo "Kiểm tra tải về: \`sha256sum -c SHA256SUMS\`; nguồn gốc build: \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`."
+            if [ "${{ needs.image.result }}" = success ]; then
+              OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+              echo
+              echo "Container image: \`ghcr.io/$OWNER/hitechcloud-edge:$V\` (linux/amd64, linux/arm64; \`cosign verify\` keyless, \`gh attestation verify oci://ghcr.io/$OWNER/hitechcloud-edge:$V -R ${GITHUB_REPOSITORY}\`). Helm chart: \`hitechcloud-edge-$V.tgz\` (also \`oci://ghcr.io/$OWNER/charts/hitechcloud-edge\`)."
+            fi
           } >> /tmp/notes.md
           cat /tmp/notes.md
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --title "hitechcloud-edge $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag
+      - name: Helm chart to the OCI registry
+        # only when the image it references was published
+        if: needs.image.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+          helm push "dist/hitechcloud-edge-$V.tgz" "oci://ghcr.io/$OWNER/charts"

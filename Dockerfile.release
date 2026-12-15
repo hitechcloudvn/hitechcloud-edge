@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1.7
+# hitechcloud-edge release image (.github/workflows/release.yml, job `image`).
+#
+# Packs the prebuilt glibc binaries of the release Linux jobs (AlmaLinux 8 build, ModSecurity linked statically,
+# glibc >= 2.28 + the system libstdc++/libgcc_s) — nothing is compiled here, so the multi-arch build needs no QEMU.
+# Build context: build/image/<TARGETARCH>/ holds hitechcloud-edge (and hitechcloud-edge-ingress when the release
+# tarball has it) for amd64 and arm64, prepared by the workflow:
+#
+#   docker buildx build -f Dockerfile.release --platform linux/amd64,linux/arm64 -t IMAGE .
+#
+# Base: gcr.io/distroless/cc-debian12 = distroless static + glibc 2.36, libgcc_s and libstdc++6 (GCC 12), which is
+# exactly what the binary links dynamically (checked by packaging/build-linux.sh: only libc/libm/libdl/librt/
+# libpthread/libstdc++/libgcc_s). Non-root (65532), no shell.
+
+FROM --platform=$BUILDPLATFORM busybox:1.37 AS fs
+COPY packaging/container/hitechcloud-edge.conf packaging/container/default.conf /in/
+RUN set -eu; \
+    mkdir -p /rootfs/etc/hitechcloud-edge/conf /rootfs/etc/hitechcloud-edge/tls /rootfs/etc/hitechcloud-edge/generated; \
+    install -m 0644 /in/hitechcloud-edge.conf /rootfs/etc/hitechcloud-edge/hitechcloud-edge.conf; \
+    install -m 0644 /in/default.conf /rootfs/etc/hitechcloud-edge/conf/hitechcloud-edge.conf; \
+    chown 65532:65532 /rootfs/etc/hitechcloud-edge/generated
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+ARG TARGETARCH
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="hitechcloud-edge" \
+      org.opencontainers.image.description="Web server and reverse proxy on Pingora (glibc build with ModSecurity v3)" \
+      org.opencontainers.image.source="https://github.com/hitechcloudvn/hitechcloud-edge" \
+      org.opencontainers.image.url="https://github.com/hitechcloudvn/hitechcloud-edge" \
+      org.opencontainers.image.documentation="https://github.com/hitechcloudvn/hitechcloud-edge/blob/main/docs/en/kubernetes.md" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+COPY --from=fs /rootfs/ /
+COPY --chmod=0755 build/image/${TARGETARCH}/ /usr/local/bin/
+USER 65532:65532
+# 8080 HTTP, 8443 HTTPS (+ UDP for HTTP/3), 9180 admin (/metrics, /healthz, /readyz, /status)
+EXPOSE 8080 8443 8443/udp 9180
+ENTRYPOINT ["/usr/local/bin/hitechcloud-edge", "run"]
+CMD ["-c", "/etc/hitechcloud-edge/hitechcloud-edge.conf", "--metrics", "0.0.0.0:9180", \
+     "--pid", "/tmp/hitechcloud-edge.pid", "--upgrade-sock", "/tmp/hitechcloud-edge-upgrade.sock"]

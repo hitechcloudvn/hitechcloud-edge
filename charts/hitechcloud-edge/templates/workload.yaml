@@ -1,0 +1,285 @@
+{{- if not (has .Values.kind (list "Deployment" "DaemonSet")) }}
+{{- fail "kind must be Deployment or DaemonSet" }}
+{{- end }}
+{{- $preStop := 0 }}
+{{- if semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version }}
+{{- $preStop = int .Values.shutdown.preStopSleepSeconds }}
+{{- end }}
+{{- $needed := add $preStop (int .Values.shutdown.grace) (int .Values.shutdown.shutdownTimeout) }}
+{{- if le (int .Values.terminationGracePeriodSeconds) $needed }}
+{{- fail (printf "terminationGracePeriodSeconds (%d) must exceed preStop sleep + shutdown.grace + shutdown.shutdownTimeout (%d)" (int .Values.terminationGracePeriodSeconds) $needed) }}
+{{- end }}
+apiVersion: apps/v1
+kind: {{ .Values.kind }}
+metadata:
+  name: {{ include "hitechcloud-edge.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "hitechcloud-edge.labels" . | nindent 4 }}
+spec:
+  {{- if eq .Values.kind "Deployment" }}
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  {{- with .Values.updateStrategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- else }}
+  {{- with .Values.daemonSetUpdateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "hitechcloud-edge.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hitechcloud-edge.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: edge
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        kubectl.kubernetes.io/default-container: edge
+        {{- if .Values.configChecksum }}
+        checksum/config: {{ include "hitechcloud-edge.config" . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "hitechcloud-edge.serviceAccountName" . }}
+      automountServiceAccountToken: {{ or .Values.serviceAccount.automountServiceAccountToken .Values.ingressController.enabled }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- if .Values.hostNetwork }}
+      hostNetwork: true
+      {{- end }}
+      {{- if .Values.dnsPolicy }}
+      dnsPolicy: {{ .Values.dnsPolicy }}
+      {{- else if .Values.hostNetwork }}
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      {{- with .Values.dnsConfig }}
+      dnsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.initContainers }}
+      initContainers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: edge
+          image: {{ include "hitechcloud-edge.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - -c
+            - /etc/hitechcloud-edge/hitechcloud-edge.conf
+            - --metrics
+            - "0.0.0.0:{{ .Values.containerPorts.admin }}"
+            - --pid
+            - /tmp/hitechcloud-edge.pid
+            - --upgrade-sock
+            - /tmp/hitechcloud-edge-upgrade.sock
+            - --watch-interval
+            - {{ .Values.watchInterval | quote }}
+            - --grace
+            - {{ .Values.shutdown.grace | quote }}
+            - --shutdown-timeout
+            - {{ .Values.shutdown.shutdownTimeout | quote }}
+            - --log-format
+            - {{ .Values.logFormat | quote }}
+            - --log-timezone
+            - {{ .Values.logTimezone | quote }}
+            {{- if .Values.threads }}
+            - --threads
+            - {{ .Values.threads | quote }}
+            {{- end }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.containerPorts.http }}
+              protocol: TCP
+            {{- if .Values.tls.enabled }}
+            - name: https
+              containerPort: {{ .Values.containerPorts.https }}
+              protocol: TCP
+            {{- if .Values.tls.http3 }}
+            - name: http3
+              containerPort: {{ .Values.containerPorts.https }}
+              protocol: UDP
+            {{- end }}
+            {{- end }}
+            - name: admin
+              containerPort: {{ .Values.containerPorts.admin }}
+              protocol: TCP
+          {{- with .Values.probes.startup }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.probes.liveness }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.probes.readiness }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if gt $preStop 0 }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ $preStop }}
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/hitechcloud-edge/conf
+              readOnly: true
+            {{- if .Values.tls.enabled }}
+            - name: tls-default
+              mountPath: /etc/hitechcloud-edge/tls/default
+              readOnly: true
+            {{- end }}
+            {{- range .Values.tls.extraSecrets }}
+            - name: tls-{{ .name }}
+              mountPath: /etc/hitechcloud-edge/tls/{{ .name }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.ingressController.enabled }}
+            - name: generated
+              mountPath: /etc/hitechcloud-edge/generated
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        {{- if .Values.ingressController.enabled }}
+        {{- $ic := .Values.ingressController }}
+        - name: ingress-controller
+          image: {{ include "hitechcloud-edge.ingressImage" . | quote }}
+          imagePullPolicy: {{ default .Values.image.pullPolicy $ic.image.pullPolicy }}
+          command: ["/usr/local/bin/hitechcloud-edge-ingress"]
+          args:
+            - --ingress-class
+            - {{ $ic.ingressClass.name | quote }}
+            - --output-dir
+            - /etc/hitechcloud-edge/generated
+            {{- with $ic.watchNamespace }}
+            - --namespace
+            - {{ . | quote }}
+            {{- end }}
+            - --resync
+            - {{ $ic.resync | quote }}
+            {{- if $ic.publishService }}
+            - --publish-service
+            - "{{ .Release.Namespace }}/{{ include "hitechcloud-edge.fullname" . }}"
+            {{- end }}
+            - --health-addr
+            - "0.0.0.0:{{ $ic.healthPort }}"
+            {{- with $ic.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with $ic.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: ingress-health
+              containerPort: {{ $ic.healthPort }}
+              protocol: TCP
+          {{- with $ic.probes.liveness }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $ic.probes.readiness }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $ic.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: generated
+              mountPath: /etc/hitechcloud-edge/generated
+            - name: tmp
+              mountPath: /tmp
+        {{- end }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "hitechcloud-edge.fullname" . }}
+        {{- if .Values.tls.enabled }}
+        - name: tls-default
+          secret:
+            secretName: {{ include "hitechcloud-edge.tlsSecretName" . }}
+        {{- end }}
+        {{- range .Values.tls.extraSecrets }}
+        - name: tls-{{ .name }}
+          secret:
+            secretName: {{ .secretName }}
+        {{- end }}
+        {{- if .Values.ingressController.enabled }}
+        - name: generated
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            {{- with .Values.tmpVolume.sizeLimit }}
+            sizeLimit: {{ . }}
+            {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

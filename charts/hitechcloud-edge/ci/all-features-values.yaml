@@ -1,0 +1,89 @@
+# Every optional feature on (CI: helm lint / helm template / kubeconform). Not a production example.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+tls:
+  enabled: true
+  # placeholders: templating only (a real deployment uses a valid PEM pair or existingSecret)
+  cert: placeholder-certificate
+  key: placeholder-key
+  http3: true
+  extraSecrets:
+    - name: example-org
+      secretName: example-org-tls
+proxyProtocol:
+  enabled: true
+realIP:
+  trustedCIDRs: [10.0.0.0/8, 2001:db8::/32]
+configSnippets:
+  http: |
+    upstream app {
+        server app-headless.default.svc.cluster.local:8080 resolve;
+    }
+  server: |
+    add_header X-Edge example always;
+  defaultLocation: |
+    proxy_pass http://app;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+extraConfigFiles:
+  maps.conf: |
+    map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+threads: 4
+extraEnv:
+  - name: RUST_LOG
+    value: info
+extraVolumes:
+  - name: geoip
+    emptyDir: {}
+extraVolumeMounts:
+  - name: geoip
+    mountPath: /var/lib/geoip
+    readOnly: true
+service:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  annotations:
+    service.beta.kubernetes.io/example-proxy-protocol: "v2"
+  loadBalancerSourceRanges: [192.0.2.0/24, 198.51.100.0/24]
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: prometheus
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 12
+  targetMemoryUtilizationPercentage: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+podDisruptionBudget:
+  minAvailable: 2
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  adminFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  egress:
+    - to:
+        - namespaceSelector: {}
+configChecksum: true
+podAnnotations:
+  example.com/team: edge
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: hitechcloud-edge
+ingressController:
+  enabled: true
+  watchNamespace: ""
+  ingressClass:
+    default: true

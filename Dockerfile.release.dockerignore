@@ -1,0 +1,6 @@
+# Build context of Dockerfile.release: only the prebuilt binaries and the container configuration.
+*
+!build/image
+!build/image/**
+!packaging/container
+!packaging/container/**

@@ -1,0 +1,306 @@
+# Default values for the hitechcloud-edge chart. See README.md in this directory and docs/en/kubernetes.md.
+
+# -- Deployment (default) or DaemonSet (one pod per selected node; no HPA, no replicaCount).
+kind: Deployment
+
+# -- Number of pods (Deployment only, ignored when autoscaling.enabled).
+replicaCount: 2
+
+# -- Kept ReplicaSets (Deployment only).
+revisionHistoryLimit: 5
+
+# -- Deployment strategy.
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+
+# -- DaemonSet updateStrategy (maxSurge needs hostNetwork: false: two pods cannot share host ports).
+daemonSetUpdateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/hitechcloudvn/hitechcloud-edge
+  # -- Defaults to the chart appVersion.
+  tag: ""
+  # -- Pin by digest (sha256:...); takes precedence over tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# -- Edge configuration file (hitechcloud-edge.conf, mounted at /etc/hitechcloud-edge/conf). Empty = generated
+# from the values below (listeners, TLS, PROXY protocol, real IP, JSON access log on stdout). Raw text: the
+# configuration is not passed through the template engine.
+config: ""
+
+# -- Extra files in the configuration ConfigMap (file name -> content), e.g. snippets for `include`:
+# include /etc/hitechcloud-edge/conf/upstreams.conf;
+extraConfigFiles: {}
+
+# Pieces inserted into the generated configuration (ignored when `config` is set).
+configSnippets:
+  # -- Main (top-level) context.
+  main: ""
+  # -- http block (upstreams, maps, log formats...).
+  http: ""
+  # -- Default server block, before the default location.
+  server: ""
+  # -- Body of the default `location /` (default: a fixed 200 response).
+  defaultLocation: |
+    return 200 "hitechcloud-edge is running\n";
+
+# -- Interval of DNS re-resolution of `server ... resolve;` upstreams (generated configuration).
+resolverInterval: 5s
+
+# Ports inside the pod (unprivileged; the Service maps 80/443 to them).
+containerPorts:
+  http: 8080
+  https: 8443
+  admin: 9180
+
+# -- Daemon/error log format on stderr: text or json.
+logFormat: json
+# -- Time zone of the daemon/error log: utc or local.
+logTimezone: utc
+# -- Access log (generated configuration): JSON lines on stdout. Set false to disable.
+accessLog: true
+
+# -- Worker threads (0 = binary default). Match it to the CPU limit.
+threads: 0
+
+# -- Poll interval (seconds) of the configuration watcher of `hitechcloud-edge run` (hot reload).
+watchInterval: 2
+
+# Graceful shutdown. On SIGTERM `/readyz` turns 503 (endpoints are removed) while the server keeps accepting for
+# `grace` seconds, then it stops accepting and drains for up to `shutdownTimeout` seconds.
+# terminationGracePeriodSeconds must exceed preStop sleep + grace + shutdownTimeout (checked by the template).
+shutdown:
+  grace: 10
+  shutdownTimeout: 30
+  # -- lifecycle.preStop.sleep (Kubernetes >= 1.30; skipped on older clusters). 0 disables.
+  preStopSleepSeconds: 5
+terminationGracePeriodSeconds: 60
+
+# -- Extra arguments of `hitechcloud-edge run`.
+extraArgs: []
+# -- Extra environment variables of the edge container.
+extraEnv: []
+extraEnvFrom: []
+# -- Extra volumes of the pod and mounts of the edge container (e.g. ModSecurity rules, GeoIP databases).
+extraVolumes: []
+extraVolumeMounts: []
+# -- Extra containers / init containers of the pod.
+extraContainers: []
+initContainers: []
+
+tls:
+  # -- Enable the HTTPS listener (8443) with the certificate at /etc/hitechcloud-edge/tls/default/.
+  enabled: false
+  # -- Existing Secret of type kubernetes.io/tls (tls.crt + tls.key). Takes precedence over cert/key.
+  existingSecret: ""
+  # -- Create the Secret from these PEM values when existingSecret is empty.
+  cert: ""
+  key: ""
+  # -- More certificates: [{name: example-org, secretName: example-org-tls}] mounted at
+  # /etc/hitechcloud-edge/tls/<name>/ (use them in `config` / configSnippets.http for other server names).
+  extraSecrets: []
+  # -- HTTP/3: `listen 8443 quic;` + UDP port on the Service (the load balancer must support UDP).
+  http3: false
+
+# -- Listeners expect the PROXY protocol (v1/v2) header, e.g. behind a cloud load balancer configured for it.
+# The client address then comes from the header ($proxy_protocol_addr, real_ip_header proxy_protocol).
+proxyProtocol:
+  enabled: false
+
+realIP:
+  # -- Trust the client address sent by these peers (set_real_ip_from).
+  trustedCIDRs: []
+  # -- Header with the client address (real_ip_header), when trustedCIDRs is set and PROXY protocol is off.
+  header: X-Forwarded-For
+
+service:
+  # -- LoadBalancer, NodePort or ClusterIP.
+  type: LoadBalancer
+  annotations: {}
+  labels: {}
+  # -- Cluster (default) or Local (keeps the client source address, traffic only to nodes running a pod).
+  externalTrafficPolicy: ""
+  loadBalancerClass: ""
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+  ipFamilyPolicy: ""
+  ipFamilies: []
+  sessionAffinity: ""
+  ports:
+    http: 80
+    https: 443
+  nodePorts:
+    http: ""
+    https: ""
+    http3: ""
+
+# Admin listener (--metrics): /metrics (Prometheus), /healthz, /readyz, /status. Not exposed by the main Service.
+metrics:
+  service:
+    # -- ClusterIP Service for the admin port (needed by the ServiceMonitor).
+    enabled: true
+    port: 9180
+    annotations: {}
+  serviceMonitor:
+    # -- Create a ServiceMonitor (monitoring.coreos.com/v1, needs the Prometheus Operator CRDs).
+    enabled: false
+    namespace: ""
+    labels: {}
+    interval: 30s
+    scrapeTimeout: 10s
+    relabelings: []
+    metricRelabelings: []
+
+probes:
+  startup:
+    httpGet:
+      path: /healthz
+      port: admin
+    periodSeconds: 2
+    failureThreshold: 30
+  liveness:
+    httpGet:
+      path: /healthz
+      port: admin
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    httpGet:
+      path: /readyz
+      port: admin
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 1
+    successThreshold: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 512Mi
+
+# -- /tmp (pid file, upgrade socket for hot reload).
+tmpVolume:
+  sizeLimit: 64Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop: ["ALL"]
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false
+
+# -- Roll the pods when the ConfigMap changes. Off by default: `hitechcloud-edge run` hot reloads the
+# configuration without restarting (ConfigMap volumes are updated by the kubelet within about a minute).
+configChecksum: false
+
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+hostNetwork: false
+dnsPolicy: ""
+dnsConfig: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+
+podDisruptionBudget:
+  enabled: true
+  # -- Use either maxUnavailable or minAvailable.
+  maxUnavailable: 1
+  minAvailable: ""
+
+autoscaling:
+  # -- HorizontalPodAutoscaler (autoscaling/v2), Deployment only.
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: ""
+  behavior: {}
+
+networkPolicy:
+  enabled: false
+  # -- Allowed sources of HTTP/HTTPS traffic (NetworkPolicyPeer list); empty = everyone.
+  ingressFrom: []
+  # -- Allowed sources of the admin port; default = pods of the release namespace. Add your Prometheus here.
+  adminFrom:
+    - podSelector: {}
+  # -- Egress rules (NetworkPolicyEgressRule list). Empty = egress not restricted. When set, DNS (53) is added.
+  egress: []
+
+# Phase 2: ingress controller sidecar (hitechcloud-edge-ingress). Watches networking.k8s.io/v1 Ingress objects of
+# its class and writes /etc/hitechcloud-edge/generated/ingress.conf + generated/tls/<namespace>_<secret>.crt|.key, which the edge config
+# includes (`include generated/*.conf;`) and hot reloads.
+ingressController:
+  enabled: false
+  image:
+    # -- Defaults to the edge image (the binary ships in the same image).
+    repository: ""
+    tag: ""
+    digest: ""
+    pullPolicy: ""
+  ingressClass:
+    name: hitechcloud-edge
+    create: true
+    default: false
+    controllerValue: hitechcloud-edge.io/ingress-controller
+  # -- Watch one namespace only (empty = all namespaces).
+  watchNamespace: ""
+  # -- Full resync period in seconds.
+  resync: 60
+  # -- Publish the address of the main Service in Ingress status.
+  publishService: true
+  # -- --health-addr port of the sidecar (probes below).
+  healthPort: 9181
+  probes:
+    liveness:
+      httpGet:
+        path: /healthz
+        port: ingress-health
+      periodSeconds: 10
+      failureThreshold: 3
+    readiness:
+      httpGet:
+        path: /healthz
+        port: ingress-health
+      periodSeconds: 5
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  rbac:
+    create: true
