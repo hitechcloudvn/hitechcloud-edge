@@ -27,6 +27,7 @@ used in examples. It describes version **1.5.0**.
 | protect locations with a sub-request, an external auth service or JWT | [Authentication](auth.md) |
 | trace requests with OpenTelemetry (W3C Trace Context, OTLP export) | [OpenTelemetry](opentelemetry.md) |
 | proxy TCP/UDP services (databases, DNS, TLS passthrough by server name, PROXY protocol) | [TCP and UDP proxy](stream.md) |
+| proxy gRPC services (h2c / TLS upstreams, streaming, gRPC-Web for browsers) | [gRPC](grpc.md) |
 | drain peers, purge the cache, validate or reload over a local API; write the configuration as JSON | [Admin API and JSON configuration](admin-api.md) |
 | run a program or call a webhook when a certificate is renewed, a peer goes down, a reload fails | [Event bus](events.md) |
 | run proxy-wasm filters (WebAssembly) | [WebAssembly filters](wasm.md) |

@@ -48,6 +48,9 @@ pub struct Target {
     pub ssl_name: Option<String>,
     /// `proxy_next_upstream` / `_tries` / `_timeout`.
     pub next: NextUpstream,
+    /// `grpc_pass`: HTTP/2 to the upstream (prior knowledge for `grpc://`, ALPN h2 for `grpcs://`), the
+    /// `grpc_*` directives instead of `proxy_*`, gRPC errors instead of error pages.
+    pub grpc: bool,
 }
 
 /// When a request is passed to the next peer (`proxy_next_upstream`, default `error timeout`).
@@ -137,10 +140,10 @@ impl NextUpstream {
 
     /// `read_timeout`: the `proxy_read_timeout` of the scope, default of `proxy_next_upstream_timeout` (an explicit
     /// `0` means unlimited).
-    fn of(scope: &Scope, ctx: &Ctx, read_timeout: Duration) -> NextUpstream {
-        let mut n = scope.first(ctx, "proxy_next_upstream").and_then(|d| Self::parse(&d.args).ok()).unwrap_or_default();
-        n.tries = scope.first(ctx, "proxy_next_upstream_tries").and_then(|d| d.arg(0)).and_then(|v| v.parse().ok());
-        n.time = match scope.first(ctx, "proxy_next_upstream_timeout").and_then(|d| d.arg(0)).and_then(parse_time) {
+    fn of(scope: &Scope, ctx: &Ctx, read_timeout: Duration, p: &str) -> NextUpstream {
+        let mut n = scope.first(ctx, &format!("{p}next_upstream")).and_then(|d| Self::parse(&d.args).ok()).unwrap_or_default();
+        n.tries = scope.first(ctx, &format!("{p}next_upstream_tries")).and_then(|d| d.arg(0)).and_then(|v| v.parse().ok());
+        n.time = match scope.first(ctx, &format!("{p}next_upstream_timeout")).and_then(|d| d.arg(0)).and_then(parse_time) {
             Some(t) => Some(t).filter(|d| !d.is_zero()),
             None => Some(read_timeout).filter(|d| !d.is_zero()),
         };
@@ -254,7 +257,25 @@ fn raw_keys_of(scope: &Scope, ctx: &Ctx) -> Option<Arc<Vec<Vec<u8>>>> {
 /// Startup check of the upstream TLS / timeout directives added in 1.3.0 (so `-t` reports them).
 pub fn validate(directives: &[crate::conf::parse::Directive]) -> Result<(), String> {
     for d in directives {
-        match d.name.as_str() {
+        // the grpc_ upstream directives share the syntax of their proxy_ counterparts
+        let name = match d.name.strip_prefix("grpc_") {
+            Some(r @ ("ssl_verify" | "ssl_trusted_certificate" | "ssl_name" | "next_upstream" | "next_upstream_tries" | "next_upstream_timeout")) => {
+                format!("proxy_{r}")
+            }
+            Some("pass") => {
+                grpc_url(d.arg(0).unwrap_or("")).map_err(|e| format!("{e} in {}", d.at()))?;
+                String::new()
+            }
+            Some("web") if !matches!(d.arg(0), Some("on" | "off")) || d.args.len() != 1 => {
+                return Err(format!("invalid value in \"grpc_web\" (on or off) in {}", d.at()));
+            }
+            Some(r @ ("connect_timeout" | "read_timeout" | "send_timeout")) => {
+                d.arg(0).and_then(parse_time).ok_or_else(|| format!("invalid grpc_{r} in {}", d.at()))?;
+                String::new()
+            }
+            _ => d.name.clone(),
+        };
+        match name.as_str() {
             "proxy_ssl_sigalgs" => {
                 let v = d.arg(0).ok_or_else(|| format!("proxy_ssl_sigalgs without value in {}", d.at()))?;
                 pingora::connectors::tls_options::parse_sigalgs(v).map_err(|e| format!("{e} in {}", d.at()))?;
@@ -339,22 +360,48 @@ fn time_of(scope: &Scope, ctx: &Ctx, name: &str, default: u64) -> Duration {
     scope.first(ctx, name).and_then(|d| d.arg(0)).and_then(parse_time).unwrap_or(Duration::from_secs(default))
 }
 
-/// Resolves the `proxy_pass` of the scope. Err = 500 with the reason (logged).
+/// `grpc_pass` address: `grpc://host[:port]`, `grpcs://host[:port]` or `host[:port]` (= grpc://; an upstream
+/// group name too). No URI part: the request URI is passed as is. → (tls, host).
+pub fn grpc_url(url: &str) -> Result<(bool, &str), String> {
+    let (tls, rest) = if let Some(r) = url.strip_prefix("grpc://") {
+        (false, r)
+    } else if let Some(r) = url.strip_prefix("grpcs://") {
+        (true, r)
+    } else if url.contains("://") {
+        return Err(format!("invalid URL prefix in grpc_pass \"{url}\" (grpc:// or grpcs://)"));
+    } else {
+        (false, url)
+    };
+    if rest.is_empty() {
+        return Err("grpc_pass without address".into());
+    }
+    if rest.contains('/') && !rest.starts_with("unix:") {
+        return Err(format!("grpc_pass \"{url}\" must not have a URI part"));
+    }
+    Ok((tls, rest))
+}
+
+/// Resolves the `proxy_pass` / `grpc_pass` of the scope. Err = 500 with the reason (logged).
 pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
+    let is_pass = |d: &&crate::conf::parse::Directive| d.name == "proxy_pass" || d.name == "grpc_pass";
     let Some(d) = scope
         .chain
         .last()
-        .and_then(|l| l.directives.iter().find(|d| d.name == "proxy_pass"))
+        .and_then(|l| l.directives.iter().find(is_pass))
         .cloned()
-        .or_else(|| scope.if_block.as_ref().and_then(|i| i.children().iter().find(|d| d.name == "proxy_pass").cloned()))
+        .or_else(|| scope.if_block.as_ref().and_then(|i| i.children().iter().find(is_pass).cloned()))
     else {
         return Ok(None);
     };
-    let raw = d.arg(0).ok_or("proxy_pass without URL")?.to_string();
+    let grpc = d.name == "grpc_pass";
+    let p = if grpc { "grpc_" } else { "proxy_" };
+    let raw = d.arg(0).ok_or_else(|| format!("{} without URL", d.name))?.to_string();
     let tpl = Template::new(&raw);
     let has_vars = !tpl.is_static();
     let url = tpl.eval(ctx);
-    let (tls, rest) = if let Some(r) = url.strip_prefix("http://") {
+    let (tls, rest) = if grpc {
+        grpc_url(&url)?
+    } else if let Some(r) = url.strip_prefix("http://") {
         (false, r)
     } else if let Some(r) = url.strip_prefix("https://") {
         (true, r)
@@ -392,28 +439,36 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         let tail = ctx.uri.strip_prefix(prefix).unwrap_or(&ctx.uri);
         format!("{uri_part}{}{args_q}", escape_uri(tail))
     };
-    let off = |n: &str| scope.first(ctx, n).and_then(|d| d.arg(0)) == Some("off");
-    let on = |n: &str| scope.first(ctx, n).and_then(|d| d.arg(0)) == Some("on");
-    let read_timeout = time_of(scope, ctx, "proxy_read_timeout", 60);
+    let off = |n: &str| scope.first(ctx, &format!("{p}{n}")).and_then(|d| d.arg(0)) == Some("off");
+    let on = |n: &str| !grpc && scope.first(ctx, &format!("{p}{n}")).and_then(|d| d.arg(0)) == Some("on");
+    let arg = |n: &str| scope.first(ctx, &format!("{p}{n}")).and_then(|d| d.arg(0));
+    let read_timeout = time_of(scope, ctx, &format!("{p}read_timeout"), 60);
+    let scheme = match (grpc, tls) {
+        (false, false) => "http",
+        (false, true) => "https",
+        (true, false) => "grpc",
+        (true, true) => "grpcs",
+    };
     let t = Target {
         upstream,
         tls,
         proxy_host: host.to_string(),
-        url_prefix: format!("{}://{host}", if tls { "https" } else { "http" }),
+        url_prefix: format!("{scheme}://{host}"),
         uri_part: uri_part.to_string(),
         request_uri,
-        connect_timeout: time_of(scope, ctx, "proxy_connect_timeout", 60),
+        connect_timeout: time_of(scope, ctx, &format!("{p}connect_timeout"), 60),
         read_timeout,
-        send_timeout: time_of(scope, ctx, "proxy_send_timeout", 60),
-        intercept_errors: on("proxy_intercept_errors"),
-        buffering: !off("proxy_buffering"),
+        send_timeout: time_of(scope, ctx, &format!("{p}send_timeout"), 60),
+        intercept_errors: on("intercept_errors"),
+        buffering: !grpc && !off("buffering"),
         header_timeout: scope.first(ctx, "proxy_header_timeout").and_then(|d| d.arg(0)).and_then(parse_time).filter(|d| !d.is_zero()),
         sigalgs: sigalgs_of(scope, ctx),
         raw_public_keys: raw_keys_of(scope, ctx),
-        ssl_verify: !off("proxy_ssl_verify"),
-        ssl_ca: scope.first(ctx, "proxy_ssl_trusted_certificate").and_then(|d| d.arg(0)).and_then(|p| load_ca(p).ok().map(|c| (p.to_string(), c))),
-        ssl_name: scope.first(ctx, "proxy_ssl_name").and_then(|d| d.arg(0)).map(str::to_string),
-        next: NextUpstream::of(scope, ctx, read_timeout),
+        ssl_verify: !off("ssl_verify"),
+        ssl_ca: arg("ssl_trusted_certificate").and_then(|f| load_ca(f).ok().map(|c| (f.to_string(), c))),
+        ssl_name: arg("ssl_name").map(str::to_string),
+        next: NextUpstream::of(scope, ctx, read_timeout, p),
+        grpc,
     };
     let port = if host.starts_with("unix:") {
         String::new()
@@ -450,20 +505,22 @@ fn connection_nominated(client: &RequestHeader) -> Vec<String> {
 /// Builds the upstream request from the client request header.
 pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &RequestHeader) -> Result<RequestHeader, String> {
     let mut req = RequestHeader::build(ctx.method.as_str(), t.request_uri.as_bytes(), None).map_err(|e| e.to_string())?;
+    let p = if t.grpc { "grpc_" } else { "proxy_" };
     // proxy_set_header: configured list (innermost level) + defaults Host/Connection unless overridden.
+    // grpc_set_header: the default :authority is the client's host; no Connection (HTTP/2).
     let mut sets: Vec<(String, String)> = Vec::new();
-    for d in scope.get(ctx, "proxy_set_header") {
+    for d in scope.get(ctx, &format!("{p}set_header")) {
         if let (Some(n), Some(v)) = (d.arg(0), d.arg(1)) {
             sets.push((n.to_string(), v.to_string()));
         }
     }
     if !sets.iter().any(|(n, _)| n.eq_ignore_ascii_case("host")) {
-        sets.insert(0, ("Host".into(), "$proxy_host".into()));
+        sets.insert(0, ("Host".into(), if t.grpc { "$host" } else { "$proxy_host" }.into()));
     }
-    if !sets.iter().any(|(n, _)| n.eq_ignore_ascii_case("connection")) {
+    if !t.grpc && !sets.iter().any(|(n, _)| n.eq_ignore_ascii_case("connection")) {
         sets.push(("Connection".into(), "close".into()));
     }
-    let pass_headers = scope.first(ctx, "proxy_pass_request_headers").and_then(|d| d.arg(0)) != Some("off");
+    let pass_headers = scope.first(ctx, &format!("{p}pass_request_headers")).and_then(|d| d.arg(0)) != Some("off");
     let mut evaluated = Vec::with_capacity(sets.len());
     for (n, v) in &sets {
         evaluated.push((n.clone(), Template::new(v).eval(ctx)));
@@ -521,8 +578,12 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
     }
     if let Some(cl) = client.headers.get("content-length") {
         req.insert_header("Content-Length", cl.clone()).map_err(|e| e.to_string())?;
-    } else if client.headers.get("transfer-encoding").is_some() {
+    } else if client.headers.get("transfer-encoding").is_some() && !t.grpc {
         req.insert_header("Transfer-Encoding", "chunked").map_err(|e| e.to_string())?;
+    }
+    if t.grpc {
+        // gRPC over HTTP/2 needs `TE: trailers` (a hop-by-hop field otherwise dropped)
+        req.insert_header("TE", "trailers").map_err(|e| e.to_string())?;
     }
     Ok(req)
 }
@@ -558,13 +619,14 @@ pub fn upstream_response(ctx: &mut Ctx, scope: &Scope, t: &Target, resp: &mut Re
         let _ = resp.append_header("Set-Cookie", c);
     }
     ctx.resp.upstream_headers = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+    let p = if t.grpc { "grpc_" } else { "proxy_" };
     let mut hide: Vec<String> = DEFAULT_HIDE.iter().map(|s| s.to_string()).collect();
-    for d in scope.get(ctx, "proxy_hide_header") {
+    for d in scope.get(ctx, &format!("{p}hide_header")) {
         if let Some(h) = d.arg(0) {
             hide.push(h.to_ascii_lowercase());
         }
     }
-    for d in scope.get(ctx, "proxy_pass_header") {
+    for d in scope.get(ctx, &format!("{p}pass_header")) {
         if let Some(h) = d.arg(0) {
             hide.retain(|x| !x.eq_ignore_ascii_case(h));
         }

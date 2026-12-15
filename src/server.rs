@@ -9,7 +9,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -17,6 +17,7 @@ use pingora::connectors::http::Connector;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::prelude::*;
 use pingora::protocols::http::client::HttpSession as ClientSession;
+use pingora::protocols::http::HttpTask;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorSource, ErrorType};
@@ -58,6 +59,8 @@ pub struct State {
     pub counted: bool,
     /// custom firewall rules ran (once per main request).
     pub fw_done: bool,
+    /// `grpc_pass` request: gRPC-Web bridge and the call's status.
+    pub grpc: Option<crate::proxy::grpc::Call>,
 }
 
 /// the classic server's built-in error page (server_tokens off).
@@ -294,7 +297,12 @@ impl Edge {
                             let cached = st.scope.first(ctx, "proxy_cache").and_then(|d| d.arg(0)).is_some_and(|z| z != "off");
                             // proxy_next_upstream http_*: the status is seen before anything is sent to the client
                             let next_status = !t.next.statuses.is_empty() && session.req_header().headers.get("upgrade").is_none();
-                            let buffered = t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some() || cached || next_status;
+                            let buffered = if t.grpc {
+                                // gRPC streams both ways with trailers: only a body already read (WAF) is buffered
+                                ctx.prebody.is_some()
+                            } else {
+                                t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some() || cached || next_status
+                            };
                             st.target = Some(t);
                             if !buffered {
                                 return Ok(false);
@@ -349,6 +357,52 @@ impl Edge {
         }
     }
 
+    /// A `grpc_pass` request whose upstream failed before the response started: HTTP 200 with
+    /// `grpc-status` 14 (UNAVAILABLE) or 4 (DEADLINE_EXCEEDED) in the trailers (gRPC-Web: in the trailer frame).
+    /// None = not applicable (the response already started, or not a gRPC request).
+    async fn grpc_fail(&self, session: &mut Session, e: &Error, st: &mut State) -> Option<FailToProxy> {
+        use crate::proxy::grpc;
+        if session.response_written().is_some() || !st.target.as_ref().is_some_and(|t| t.grpc) {
+            return None;
+        }
+        let http = match e.etype() {
+            ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout => 504,
+            _ => 502,
+        };
+        if let Some(p) = &st.peer {
+            p.report_failure();
+        }
+        let (code, msg) = grpc::status_for(http);
+        let call = st.grpc.get_or_insert_with(|| {
+            // the upstream request was never built: detect gRPC-Web from the client request
+            let ct = session.req_header().headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+            let on = st.ctx.as_ref().and_then(|c| st.scope.first(c, "grpc_web")).and_then(|d| d.arg(0)) == Some("on");
+            grpc::Call { web: grpc::web_kind(ct).filter(|_| on).map(grpc::Web::new), status: None }
+        });
+        call.status = Some(code);
+        let trailers = grpc::error_trailers(code, msg);
+        let mut resp = ResponseHeader::build(200, None).ok()?;
+        let tasks = match &call.web {
+            Some(w) => {
+                let frame = w.trailer_frame(&trailers);
+                let _ = resp.insert_header("Content-Type", w.client_type.clone());
+                let _ = resp.insert_header("Content-Length", frame.len().to_string());
+                vec![HttpTask::Header(Box::new(resp), false), HttpTask::Body(Some(frame), true)]
+            }
+            None => {
+                let _ = resp.insert_header("Content-Type", "application/grpc");
+                vec![HttpTask::Header(Box::new(resp), false), HttpTask::Trailer(Some(Box::new(trailers)))]
+            }
+        };
+        if let Some(ctx) = st.ctx.as_mut() {
+            ctx.resp.upstream_status = Some(http.to_string());
+        }
+        if let Err(e2) = session.write_response_tasks(tasks).await {
+            log::error!("gRPC error answer failed: {e2}");
+        }
+        Some(FailToProxy { error_code: 200, can_reuse_downstream: false })
+    }
+
     fn make_peer(t: &Target, p: &Peer) -> HttpPeer {
         let sni = match &t.ssl_name {
             Some(n) => n.clone(),
@@ -382,6 +436,11 @@ impl Edge {
         peer.options.response_header_timeout = t.header_timeout;
         peer.options.sigalgs = t.sigalgs.clone().map(Into::into);
         peer.options.server_raw_public_keys = t.raw_public_keys.clone();
+        if t.grpc {
+            // HTTP/2 only: prior knowledge (h2c) for grpc://, ALPN h2 for grpcs://; streams share connections
+            peer.options.alpn = pingora::protocols::ALPN::H2;
+            peer.options.max_h2_streams = 100;
+        }
         peer
     }
 
@@ -1031,10 +1090,57 @@ impl ProxyHttp for Edge {
         let t = st.target.clone().ok_or_else(|| err(500, "no target"))?;
         let ctx = st.ctx.as_mut().expect("ctx");
         *upstream_request = pass::upstream_request(ctx, &st.scope, &t, session.req_header()).map_err(|e| err(500, e))?;
+        if t.grpc {
+            // the HTTP/2 upstream path expects an HTTP/2 request header (Pingora set it before this filter)
+            upstream_request.set_version(http::Version::HTTP_2);
+            let web_on = st.scope.first(ctx, "grpc_web").and_then(|d| d.arg(0)) == Some("on");
+            let mut call = crate::proxy::grpc::Call::default();
+            let ct = upstream_request.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            if let Some(text) = crate::proxy::grpc::web_kind(&ct).filter(|_| web_on) {
+                let _ = upstream_request.insert_header("Content-Type", crate::proxy::grpc::to_grpc_type(&ct));
+                if text {
+                    // the decoded body is shorter
+                    upstream_request.remove_header("content-length");
+                }
+                // END_STREAM on an empty DATA frame when the body is empty (gRPC framing)
+                upstream_request.set_send_end_stream(false);
+                call.web = Some(crate::proxy::grpc::Web::new(text));
+            }
+            st.grpc = Some(call);
+            return Ok(());
+        }
         if std::mem::take(&mut st.last_use) {
             close_upstream(upstream_request);
         }
         Ok(())
+    }
+
+    async fn request_body_filter(&self, _session: &mut Session, body: &mut Option<Bytes>, end: bool, st: &mut State) -> Result<()> {
+        if let Some(w) = st.grpc.as_mut().and_then(|c| c.web.as_mut()).filter(|w| w.text) {
+            let data = body.take().unwrap_or_default();
+            let out = w.request_chunk(&data, end).map_err(|e| {
+                let mut e = Error::explain(ErrorType::InvalidHTTPHeader, e);
+                e.esource = ErrorSource::Downstream;
+                e
+            })?;
+            *body = Some(out);
+        }
+        Ok(())
+    }
+
+    fn response_body_filter(&self, _session: &mut Session, body: &mut Option<Bytes>, _end: bool, st: &mut State) -> Result<Option<Duration>> {
+        if let (Some(w), Some(b)) = (st.grpc.as_ref().and_then(|c| c.web.as_ref()).filter(|w| w.text), body.as_mut()) {
+            *b = w.response_chunk(b);
+        }
+        Ok(None)
+    }
+
+    async fn response_trailer_filter(&self, _session: &mut Session, trailers: &mut http::HeaderMap, st: &mut State) -> Result<Option<Bytes>> {
+        let Some(call) = st.grpc.as_mut() else { return Ok(None) };
+        if let Some(s) = crate::proxy::grpc::status_of(trailers) {
+            call.status = Some(s);
+        }
+        Ok(call.web.as_ref().map(|w| w.trailer_frame(trailers)))
     }
 
     async fn connected_to_upstream(
@@ -1070,6 +1176,23 @@ impl ProxyHttp for Edge {
         }
         let t = st.target.clone().expect("target");
         pass::upstream_response(ctx, &st.scope, &t, resp);
+        if let Some(call) = st.grpc.as_mut() {
+            // Trailers-Only responses carry the status in the header
+            if let Some(s) = crate::proxy::grpc::status_of(&resp.headers) {
+                call.status = Some(s);
+            }
+            let ct = resp.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            if let Some(w) = call.web.as_mut() {
+                if ct.starts_with("application/grpc") {
+                    w.client_type = crate::proxy::grpc::to_web_type(&ct, w.text);
+                    let _ = resp.insert_header("Content-Type", w.client_type.clone());
+                    resp.remove_header("content-length");
+                } else {
+                    // not a gRPC answer: passed as is
+                    call.web = None;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1113,6 +1236,11 @@ impl ProxyHttp for Edge {
     async fn fail_to_proxy(&self, session: &mut Session, e: &Error, st: &mut State) -> FailToProxy {
         if st.close {
             return FailToProxy { error_code: 0, can_reuse_downstream: false };
+        }
+        if st.target.as_ref().is_some_and(|t| t.grpc) && e.esource() == &ErrorSource::Upstream {
+            if let Some(r) = self.grpc_fail(session, e, st).await {
+                return r;
+            }
         }
         let code = match e.etype() {
             ErrorType::HTTPStatus(c) => *c,
@@ -1176,6 +1304,9 @@ impl ProxyHttp for Edge {
                 }
                 if _e.is_some() {
                     crate::metrics::UPSTREAM_ERRORS.fetch_add(1, Relaxed);
+                }
+                if let Some(c) = st.grpc.as_ref() {
+                    crate::metrics::grpc_request(c.status);
                 }
             }
             if let Some(w) = ctx.waf.take() {
