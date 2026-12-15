@@ -328,7 +328,15 @@ fn compression_static_files_unix_cookies() {
     // the cache never serves an encoded body to a client that does not accept it (key without Accept-Encoding)
     let first = get(port, "/cached/gz", "Accept-Encoding: gzip\r\n");
     assert_eq!(first.header("content-encoding").as_deref(), Some("gzip"));
-    let hit = get(port, "/cached/gz", "Accept-Encoding: gzip\r\n");
+    // the entry is stored once the first response is complete: ask until it is a hit
+    let t0 = Instant::now();
+    let hit = loop {
+        let r = get(port, "/cached/gz", "Accept-Encoding: gzip\r\n");
+        if r.header("x-cache").as_deref() == Some("hit") || t0.elapsed() > Duration::from_secs(10) {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_eq!((hit.header("x-cache").as_deref(), hit.header("content-encoding").as_deref()), (Some("hit"), Some("gzip")));
     let other = get(port, "/cached/gz", "");
     assert!(other.header("content-encoding").is_none(), "{}", other.head);
