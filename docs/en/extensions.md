@@ -74,11 +74,18 @@ features move into modules progressively).
 | Hook | When | Can |
 |---|---|---|
 | `on_access` | after the location is chosen and the built-in checks passed (`allow`/`deny`, `auth_basic`, `limit_req`/`limit_conn`, firewall, WAF), before the content (proxy, FastCGI, static files, cache) | answer instead (`Flow::Respond`), add response headers |
+| `on_request_body` | after `on_access`, only when a hook of the scope returns `Some(limit)` from `request_body_limit`: the whole request body (at most `limit` bytes, a larger body gets 413) | change the body in place (passed upstream with a new `Content-Length`), answer instead |
 | `on_response_headers` | last step of every response of the scope: proxied, cached, static, error pages, `return` | read the status, set/append/remove header fields |
+| `response_body` | right after `on_response_headers` (`has_body` is false for `HEAD`, 1xx, 204, 304) | return a `BodyFilter` that receives the complete response body once (`on_body`, change in place) or is told it exceeded its `limit` (`on_overflow`, body passed unchanged) |
 
-`return` and `rewrite … redirect` answer in the rewrite phase, before `on_access` (as `allow`/`deny` do not apply
-to them either); `on_response_headers` still runs for them. A bodiless error status returned by `on_access` goes
-through `error_page` like any other error.
+`return` and `rewrite … redirect` answer in the rewrite phase, where `allow`/`deny` do not apply. Since 1.5.1 the
+module hooks of the location still run for them: `on_access` (it may answer instead), then `on_response_headers`
+and `response_body`. Locations without module hooks behave as before. A bodiless error status returned by
+`on_access` goes through `error_page` like any other error.
+
+With a response body filter the edge removes `Content-Length` (the body goes out chunked over HTTP/1.1, framed by
+HTTP/2 and HTTP/3) and buffers the body up to the largest filter limit before running the filters, after the WAF
+and before `sub_filter` and compression. Bodies already compressed by the upstream are passed as they are.
 
 A hook sees the request through `Exchange`: method, URI, query string, host, scheme, client address (after the
 real IP rules), request headers, every configuration variable (`var("cookie_session")`) and template evaluation
@@ -107,6 +114,9 @@ is asked once per `stream` `server` block (scope = the server's directives, then
 | `on_stream_close` | the session ended | read its status and byte counts (accounting, audit) |
 
 The example module shows both (`hello_stream_set`, `hello_stream_reject`).
+
+`edge-api` 0.1.3 (1.5.1) adds the body hooks, all with default implementations: `Hooks::request_body_limit`,
+`Hooks::on_request_body`, `Hooks::response_body` and the trait `BodyFilter` (`limit`, `on_body`, `on_overflow`).
 
 **Failures are contained.** A panic in a hook is caught: the request gets 500 (`on_access`) or keeps the headers
 set so far (`on_response_headers`), the error log names the module, and `hitechcloud_edge_module_panics_total`
@@ -188,15 +198,15 @@ Inside this repository, `cargo build --features example-module` compiles the exa
 | Metric | Labels | Meaning |
 |---|---|---|
 | `hitechcloud_edge_module_info` | `module`, `version`, `crate`, `api` | one series per compiled-in module |
-| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`, `stream_connect`) | hook calls |
+| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`, `stream_connect`, `request_body`) | hook calls |
 | `hitechcloud_edge_module_stream_rejects_total` | `module` | stream sessions closed by `on_stream_connect` |
 | `hitechcloud_edge_module_responses_total` | `module` | requests answered by an access hook |
 | `hitechcloud_edge_module_panics_total` | `module` | panics caught in hooks |
 
 ## Limits in 1.5
 
-- Hooks: `on_access` and `on_response_headers`. Request and response body hooks, upstream request/response hooks,
-  connection hooks and background tasks follow in later 1.5 milestones and 1.6 (added with default
+- Hooks: `on_access`, `on_request_body`, `on_response_headers`, `response_body`. Bodies are whole (buffered), not
+  streamed per chunk. Upstream request/response hooks and background tasks follow (added with default
   implementations).
 - Module directives inside `if` blocks are not supported (the check reports them as being at the wrong level).
 - A body returned by `on_access` is sent as text (invalid UTF-8 is replaced).
