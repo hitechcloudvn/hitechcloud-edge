@@ -34,7 +34,9 @@ To see more detail temporarily, run a test instance with `RUST_LOG=info` (or `de
 | `"modsecurity on": this build of hitechcloud-edge has no ModSecurity support` | musl/macOS/FreeBSD binary or a build with `--no-default-features`; use a glibc package or remove `modsecurity on` |
 | `invalid value "…" in "log_timezone"` | only `local` and `utc` |
 | `firewall rules: <file>:<line>: …` | syntax error in a `.rules` file |
-| a typo in a directive name is not reported | unknown directives are ignored — compare with the reference, use `-t --stats` |
+| `[warn] unknown directive "…" (did you mean "…"?); ignored` | a typo or a directive the edge does not have: fix the name or remove it; `unknown_directives error;` makes it fatal |
+| `[warn] directive "…" is not implemented …; ignored` | a classic directive whose behaviour is not available (for example `proxy_cookie_flags`): reach the goal another way (e.g. let the application set the cookie flags) |
+| `"…" directive is not allowed in … context` | the directive is at a wrong level; for a module directive this is an error |
 
 ## Behaviour questions
 

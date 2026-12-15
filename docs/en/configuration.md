@@ -21,9 +21,10 @@ sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf
 GeoIP databases) and validates the custom firewall rules. It prints `… syntax is ok` and exits 0, or prints an
 `[emerg]` line with the file and line number and exits 1.
 
-> **Note** Directives the program does not know are **accepted and ignored**, so a typo in a directive name is
-> not reported. Use the [Directive reference](directives.md) and, when migrating, the `--stats` listing described
-> in [Migration](migration.md).
+> **Note** Since 1.5.0 every directive is checked against the directive registry: an unknown name (a typo) or a
+> classic directive that is not implemented gives a `[warn]` line naming the file, the line and the closest known
+> directive; the configuration is still accepted unless `unknown_directives error;` (or `--unknown-directives
+> error`) is set. See [Modules and custom builds](extensions.md#the-directive-registry).
 
 ## Syntax
 

@@ -9,9 +9,15 @@ upstream, cache, proxy, log…) giữ nguyên tiếng Anh, lần đầu xuất h
 | Tiếng Việt | English | Nghĩa |
 |---|---|---|
 | access log (log truy cập) | access log | mỗi request một dòng |
+| chuẩn bị (provisioning) | provisioning | biến các directive của module thành trạng thái đã biên dịch khi nạp cấu hình |
+| edge-api | edge-api | crate mà module cài đặt: định danh, directive, provisioning, hook |
+| edge-build | edge-build | công cụ build edge kèm các crate module bổ sung |
+| hook (điểm móc) | hook | hàm của module được gọi tại một điểm cố định khi xử lý request (`on_access`, `on_response_headers`) |
 | kiểm tra sức khoẻ chủ động | active health check | định kỳ thử kết nối TCP tới từng peer của upstream |
 | cổng quản trị | admin listener | địa chỉ `--metrics`, phục vụ `/metrics`, `/status`, `/xdp/top` |
 | khối | block | `tên { … }` trong file cấu hình |
+| module | module | crate biên dịch vào binary, sở hữu directive và chạy hook |
+| sổ đăng ký directive | directive registry | bảng mọi directive đã biết (lõi và module), dùng để kiểm cấu hình |
 | đường proxy có đệm | buffered proxy path | đọc hết body request trước khi chuyển tiếp (WAF, cache, chặn lỗi upstream) |
 | burst (độ vượt) | burst | số request được phép vượt tốc độ trong `limit_req` |
 | khoá cache | cache key | chuỗi xác định một mục cache |

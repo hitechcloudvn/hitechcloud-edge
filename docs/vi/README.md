@@ -20,6 +20,7 @@ mô tả phiên bản **1.4.0**.
 | cấu hình access log, log daemon, múi giờ của log | [Log](logging.md) |
 | kiểm tra, nạp lại, nâng cấp hoặc quay lui; đọc metrics và endpoint health | [Vận hành](operations.md) |
 | chạy trong container hoặc trên Kubernetes (image, Helm chart, Kustomize, probe, nạp nóng, ingress controller) | [Kubernetes](kubernetes.md) |
+| thêm tính năng bằng module, build binary tuỳ biến (`edge-build`), hiểu các cảnh báo directive | [Module và bản build tuỳ biến](extensions.md) |
 | tự build binary hoặc các gói | [Build từ mã nguồn](building.md) |
 | hiểu các bước kiểm tra CI và cách một bản phát hành được công bố | [CI/CD và phát hành](ci-release.md) |
 | sửa một thông báo lỗi hoặc một hành vi không mong đợi | [Xử lý sự cố / FAQ](troubleshooting.md) |

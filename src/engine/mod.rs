@@ -50,10 +50,20 @@ pub struct Runtime {
     pub waf: crate::waf::Rules,
     pub log_formats: std::collections::HashMap<String, crate::log::Format>,
     pub hostname: String,
+    /// Provisioned modules and their per-location hook pipelines.
+    pub ext: crate::ext::Extensions,
 }
 
 impl Runtime {
+    /// Runtime with the compiled-in modules (tests).
+    #[cfg(test)]
     pub fn build(http: Http) -> Result<Runtime, String> {
+        Self::build_with(http, crate::ext::Registry::new(crate::ext::compiled())?, false)
+    }
+
+    /// `reg`: the directive registry with the modules to provision; `check_only`: `-t` (modules must not start
+    /// background work or touch external systems).
+    pub fn build_with(http: Http, reg: crate::ext::Registry, check_only: bool) -> Result<Runtime, String> {
         crate::proxy::pass::validate(&http.directives)?;
         crate::server::h2_windows(&http.directives)?;
         for s in &http.servers {
@@ -69,6 +79,7 @@ impl Runtime {
         let cache_zones = crate::cache::Zones::build(&http.directives)?;
         let limits = crate::limit::Zones::build(&http.directives)?;
         let waf = crate::waf::Rules::build(&http.directives, &http.servers)?;
-        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname })
+        let ext = crate::ext::Extensions::build(reg, &http, &crate::util::conf_dir(), check_only)?;
+        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext })
     }
 }

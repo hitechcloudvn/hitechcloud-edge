@@ -44,6 +44,12 @@ wirefilter-engine trong `vendor/` (xem `vendor/PATCHES.md`); không cần tải 
 | `MODSECURITY_STATIC=1` | liên kết tĩnh `libmodsecurity.a` và các phụ thuộc của nó từ `MODSECURITY_LIB`; khi đó binary chỉ cần runtime C/C++ |
 | `MODSECURITY_STATIC_DEPS="pcre2-8 yajl"` | các thư viện tĩnh được liên kết khi có `MODSECURITY_STATIC=1` (phân tách bằng khoảng trắng) |
 | `CLANG`, `LLVM_STRIP` | trình biên dịch và công cụ strip cho chương trình XDP |
+| feature `example-module` | biên dịch module ví dụ `examples/modules/hello` vào binary (test hệ thống module) |
+| `EDGE_MODULES="crate-a,crate-b"` | các crate module đưa vào bảng module được sinh ra (do `edge-build` đặt; các crate này cũng phải là dependency) — xem [Module và bản build tuỳ biến](extensions.md#build-tuỳ-biến-với-edge-build) |
+
+Kho mã là một Cargo workspace: edge (package gốc), `crates/edge-api`, `crates/edge-build` và `examples/modules/hello`.
+`cargo build --release` ở thư mục gốc chỉ build edge; `cargo test --workspace` test toàn bộ (ingress controller trong
+`ingress/` vẫn là package riêng).
 
 Trên các target không phải Linux, chương trình XDP không được build và `--xdp` chỉ ghi một cảnh báo.
 

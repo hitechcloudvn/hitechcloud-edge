@@ -34,7 +34,9 @@
 | `"modsecurity on": this build of hitechcloud-edge has no ModSecurity support` | binary musl/macOS/FreeBSD hoặc bản build với `--no-default-features`; dùng gói glibc hoặc bỏ `modsecurity on` |
 | `invalid value "…" in "log_timezone"` | chỉ nhận `local` và `utc` |
 | `firewall rules: <file>:<line>: …` | lỗi cú pháp trong một file `.rules` |
-| lỗi gõ sai tên directive không được báo | directive không xác định bị bỏ qua — đối chiếu với tài liệu tham chiếu, dùng `-t --stats` |
+| `[warn] unknown directive "…" (did you mean "…"?); ignored` | gõ sai tên hoặc edge không có directive đó: sửa tên hoặc bỏ đi; `unknown_directives error;` biến cảnh báo thành lỗi |
+| `[warn] directive "…" is not implemented …; ignored` | directive cổ điển mà hành vi chưa có (ví dụ `proxy_cookie_flags`): đạt mục tiêu bằng cách khác (ví dụ để ứng dụng tự đặt cờ cookie) |
+| `"…" directive is not allowed in … context` | directive đặt sai cấp; với directive của module đây là lỗi |
 
 ## Câu hỏi về hành vi
 

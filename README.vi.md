@@ -24,6 +24,7 @@ Dự án do HiTechCloud phát triển và đang chạy production trên cổng 8
 | Mạng | Bộ đếm gói **XDP** (eBPF) chỉ đếm, danh sách IP CDN tin cậy kèm khôi phục IP thật của client, PROXY protocol v1/v2 |
 | Vận hành | Kiểm tra cấu hình (`-t`), nạp lại/nâng cấp nóng không rớt kết nối, metrics Prometheus, endpoint health/readiness, log JSON, unit systemd đã gia cố, gói phát hành cho Linux/macOS/FreeBSD |
 | Kubernetes | Image container (đa kiến trúc, distroless, không chạy root), Helm chart, manifest Kustomize, tiến trình giám sát (`run`) nạp nóng ConfigMap và Secret, Ingress controller tối giản |
+| Mở rộng | Sổ đăng ký directive (`-t` báo directive gõ sai và chưa triển khai), module liên kết tĩnh qua crate `edge-api` (hook access và header response, cấu hình có kiểu), build tuỳ biến bằng `edge-build` |
 
 ## Nền tảng hỗ trợ
 
@@ -99,7 +100,7 @@ Tài liệu nằm trong [`docs/`](docs/README.md), bằng tiếng Anh ([docs/en]
 
 - [Bắt đầu nhanh](docs/vi/getting-started.md) · [Cài đặt](docs/vi/installation.md) · [Cấu hình](docs/vi/configuration.md) · [Tra cứu directive](docs/vi/directives.md) · [Biến](docs/vi/variables.md)
 - [Cache](docs/vi/caching.md) · [Giới hạn tốc độ](docs/vi/rate-limiting.md) · [WAF và luật tường lửa](docs/vi/waf.md) · [Log](docs/vi/logging.md)
-- [Vận hành](docs/vi/operations.md) · [Kubernetes](docs/vi/kubernetes.md) · [Build từ mã nguồn](docs/vi/building.md) · [CI/CD và phát hành](docs/vi/ci-release.md)
+- [Vận hành](docs/vi/operations.md) · [Kubernetes](docs/vi/kubernetes.md) · [Module và bản build tuỳ biến](docs/vi/extensions.md) · [Build từ mã nguồn](docs/vi/building.md) · [CI/CD và phát hành](docs/vi/ci-release.md)
 - [Xử lý sự cố / FAQ](docs/vi/troubleshooting.md) · [Chuyển đổi cấu hình](docs/vi/migration.md) · [Bảng thuật ngữ](docs/vi/glossary.md)
 
 Lịch sử phát hành: [RELEASE_NOTES.vi.md](RELEASE_NOTES.vi.md). Đóng góp: [CONTRIBUTING.vi.md](CONTRIBUTING.vi.md).

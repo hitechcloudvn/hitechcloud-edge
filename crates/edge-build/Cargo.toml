@@ -1,0 +1,12 @@
+[package]
+name = "edge-build"
+version = "0.1.0"
+edition = "2021"
+description = "Builds hitechcloud-edge with extra module crates (custom builds)"
+license = "Apache-2.0"
+repository = "https://github.com/hitechcloudvn/hitechcloud-edge"
+publish = false
+
+[[bin]]
+name = "edge-build"
+path = "src/main.rs"

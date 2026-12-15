@@ -748,6 +748,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "edge-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+]
+
+[[package]]
+name = "edge-build"
+version = "0.1.0"
+
+[[package]]
+name = "edge-mod-hello"
+version = "0.1.0"
+dependencies = [
+ "edge-api",
+]
+
+[[package]]
 name = "env_filter"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1119,6 +1137,8 @@ dependencies = [
  "bcrypt",
  "bytes",
  "chrono",
+ "edge-api",
+ "edge-mod-hello",
  "env_logger",
  "fancy-regex",
  "futures-util",

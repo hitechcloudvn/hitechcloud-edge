@@ -17,6 +17,23 @@
   - metrics `hitechcloud_edge_upstream_retries_total{upstream,reason}` (`error`, `timeout`, `invalid_header`,
     `status`, `stale_connection`) and `hitechcloud_edge_upstream_retries_limited_total{upstream,limit}` (`tries`,
     `timeout`, `peers`).
+- **Modules and the directive registry** (milestone M1 of the 1.5 roadmap; [docs/en/extensions.md](docs/en/extensions.md)):
+  - Every directive is now checked against a registry (the core table plus the directives of compiled-in modules).
+    Unknown names give `[warn] unknown directive "…" in file:line (did you mean "…"?); ignored`; classic directives
+    that change behaviour but are not implemented (`proxy_cookie_flags`, `auth_request`, `mirror`…) give
+    `[warn] directive "…" is not implemented`; tuning directives without effect (`sendfile`, `proxy_buffers`…) are
+    accepted silently and listed by `-t --stats`. Policy: `unknown_directives warn|error|ignore;` (main level) or
+    `--unknown-directives` (default `warn`; `ignore` = 1.4 behaviour). The configuration is accepted as before.
+  - Module API crate `edge-api` 0.1 (`crates/edge-api`, Apache-2.0, no Pingora types): module identity, directive
+    specifications (levels, arguments, block kind), provisioning into typed state at load time, hooks
+    `on_access` (may answer) and `on_response_headers`, a request view with variables and template evaluation.
+    Hooks are compiled per location at load time; locations without module hooks cost nothing. Panics in hooks are
+    caught (500 for the request, the process continues).
+  - `hitechcloud-edge list-modules`; metrics `hitechcloud_edge_module_info`, `_module_calls_total{phase}`,
+    `_module_responses_total`, `_module_panics_total`.
+  - `edge-build` (`crates/edge-build`): custom binaries with extra module crates (`--with crate[@version]`,
+    `crate=path:DIR`, `crate=git:URL[#REF]`; sources from a release tag, a Git URL or a directory).
+  - Example module `examples/modules/hello` (`--features example-module`); the repository is now a Cargo workspace.
 
 # hitechcloud-edge v1.4.1
 

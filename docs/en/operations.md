@@ -32,7 +32,9 @@ The default `FILE` is `/etc/hitechcloud-edge/hitechcloud-edge.conf`. Any first a
 | `--port-offset N` | `0` | add `N` to every listening port (run a second instance next to production for tests) |
 
 Diagnostic options for `-t`: `--sockets` prints the listening sockets and the number of servers on each;
-`--stats` prints counters (maps, geo, GeoIP) and how many times each directive appears. `--plain-tls` (with
+`--stats` prints counters (maps, geo, GeoIP), how many times each directive appears and the directives accepted
+without effect; `--unknown-directives warn|error|ignore` sets how unknown directives are reported (see
+[Modules](extensions.md)). `hitechcloud-edge list-modules` lists the modules compiled into the binary. `--plain-tls` (with
 `serve`) serves TLS listeners as plain HTTP and is meant only for tests.
 
 Environment variables:

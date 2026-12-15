@@ -86,10 +86,16 @@ jobs:
         run: cargo clippy --release --locked --all-targets -- -D warnings
       - name: Clippy without ModSecurity (static/portable builds)
         run: cargo clippy --release --locked --no-default-features --all-targets -- -D warnings
+      - name: Clippy (workspace with the example module, edge-api, edge-build)
+        run: cargo clippy --release --locked --workspace --all-targets --features hitechcloud-edge/example-module -- -D warnings
       - name: Build
         run: cargo build --release --locked
       - name: Test
         run: cargo test --release --locked
+      - name: Test the module system (example module, edge-api, edge-build)
+        run: |
+          cargo test --release --locked --features example-module --test extensions
+          cargo test --release --locked -p edge-api -p edge-build -p edge-mod-hello
       - name: Smoke test (config check + serve + request)
         run: |
           ./target/release/hitechcloud-edge --version
@@ -97,4 +103,35 @@ jobs:
           ./target/release/hitechcloud-edge serve -c deploy/ci/minimal.conf --threads 2 --pid /tmp/e.pid --upgrade-sock /tmp/e.sock 2>/tmp/e.err &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:18080/ && break; sleep 1; done
           test "$(curl -s http://127.0.0.1:18080/)" = "ok"
+          kill -INT $!
+
+  edge-build:
+    # Custom build with an out-of-tree module crate that depends on edge-api from crates.io (resolved to the
+    # in-tree copy through [patch.crates-io]); the result must list the module and run it.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: System dependencies (clang/libbpf for the XDP program)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Out-of-tree module
+        run: |
+          mkdir -p /tmp/mods/edge-mod-greet/src
+          sed 's/^name = "edge-mod-hello"/name = "edge-mod-greet"/; s|^edge-api = .*|edge-api = "0.1"|' \
+            examples/modules/hello/Cargo.toml > /tmp/mods/edge-mod-greet/Cargo.toml
+          cp examples/modules/hello/src/lib.rs /tmp/mods/edge-mod-greet/src/
+      - name: edge-build
+        run: |
+          cargo build --release --locked -p edge-build
+          ./target/release/edge-build --source . --with edge-mod-greet=path:/tmp/mods/edge-mod-greet \
+            --no-default-features -o /tmp/edge-custom --work /tmp/edge-build-work
+          /tmp/edge-custom list-modules | grep -P '^http\.middleware\.hello\t.*\tcrate edge-mod-greet\t'
+          printf 'http { server { listen 127.0.0.1:18081; location / { hello_respond 200 custom; } } }\n' > /tmp/custom.conf
+          /tmp/edge-custom -t -c /tmp/custom.conf --unknown-directives error
+          /tmp/edge-custom serve -c /tmp/custom.conf --threads 1 --pid /tmp/c.pid --upgrade-sock /tmp/c.sock &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18081/ && break; sleep 1; done
+          test "$(curl -s http://127.0.0.1:18081/)" = "custom"
           kill -INT $!

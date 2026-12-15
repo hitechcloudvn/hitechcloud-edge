@@ -188,6 +188,16 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
             );
         }
     }
+    // modules (edge-api): identity, hook calls, direct responses of access hooks, caught panics
+    for (i, (id, version, krate, api)) in rt.ext.info.iter().enumerate() {
+        let st = &rt.ext.stats[i];
+        let m = format!("module=\"{id}\"");
+        let _ = writeln!(o, "hitechcloud_edge_module_info{{{m},version=\"{version}\",crate=\"{krate}\",api=\"{api}\"}} 1");
+        let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"access\"}} {}", l(&st.access_calls));
+        let _ = writeln!(o, "hitechcloud_edge_module_calls_total{{{m},phase=\"response_headers\"}} {}", l(&st.header_calls));
+        let _ = writeln!(o, "hitechcloud_edge_module_responses_total{{{m}}} {}", l(&st.access_responses));
+        let _ = writeln!(o, "hitechcloud_edge_module_panics_total{{{m}}} {}", l(&st.panics));
+    }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_cache_requests_total counter");
     let mut zs: Vec<_> = rt.cache_zones.0.values().collect();
     zs.sort_by(|a, b| a.name.cmp(&b.name));

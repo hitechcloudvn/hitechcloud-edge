@@ -44,6 +44,12 @@ wirefilter-engine in `vendor/` (see `vendor/PATCHES.md`); no extra download is n
 | `MODSECURITY_STATIC=1` | link `libmodsecurity.a` and its dependencies statically from `MODSECURITY_LIB`; the binary then needs only the C/C++ runtime |
 | `MODSECURITY_STATIC_DEPS="pcre2-8 yajl"` | static libraries linked with `MODSECURITY_STATIC=1` (space separated) |
 | `CLANG`, `LLVM_STRIP` | compiler and strip tool for the XDP program |
+| feature `example-module` | compile the example module `examples/modules/hello` into the binary (tests of the module system) |
+| `EDGE_MODULES="crate-a,crate-b"` | module crates to put in the generated module table (set by `edge-build`; the crates must also be dependencies) — see [Modules and custom builds](extensions.md#custom-builds-with-edge-build) |
+
+The repository is a Cargo workspace: the edge (root package), `crates/edge-api`, `crates/edge-build` and
+`examples/modules/hello`. `cargo build --release` at the root builds the edge only; `cargo test --workspace` tests
+everything (the ingress controller in `ingress/` stays a separate package).
 
 On non-Linux targets the XDP program is not built and `--xdp` only logs a warning.
 

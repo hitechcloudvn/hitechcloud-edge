@@ -18,6 +18,23 @@
   - metrics `hitechcloud_edge_upstream_retries_total{upstream,reason}` (`error`, `timeout`, `invalid_header`,
     `status`, `stale_connection`) và `hitechcloud_edge_upstream_retries_limited_total{upstream,limit}` (`tries`,
     `timeout`, `peers`).
+- **Module và sổ đăng ký directive** (mốc M1 của lộ trình 1.5; [docs/vi/extensions.md](docs/vi/extensions.md)):
+  - Mọi directive nay được đối chiếu với sổ đăng ký (bảng của lõi cùng directive của các module đã biên dịch vào).
+    Tên không biết sinh `[warn] unknown directive "…" in file:line (did you mean "…"?); ignored`; directive cổ điển
+    có thay đổi hành vi nhưng chưa triển khai (`proxy_cookie_flags`, `auth_request`, `mirror`…) sinh
+    `[warn] directive "…" is not implemented`; directive tinh chỉnh không có tác dụng (`sendfile`, `proxy_buffers`…)
+    được chấp nhận im lặng và `-t --stats` liệt kê. Chính sách: `unknown_directives warn|error|ignore;` (cấp main)
+    hoặc `--unknown-directives` (mặc định `warn`; `ignore` = hành vi 1.4). Cấu hình vẫn được chấp nhận như trước.
+  - Crate API module `edge-api` 0.1 (`crates/edge-api`, Apache-2.0, không lộ kiểu Pingora): định danh module, đặc tả
+    directive (cấp, tham số, loại khối), provisioning thành trạng thái có kiểu lúc nạp cấu hình, hook `on_access`
+    (có thể trả lời thay) và `on_response_headers`, góc nhìn request có biến và đánh giá template. Hook được biên
+    dịch theo từng location lúc nạp; location không có hook của module không tốn thêm gì. Panic trong hook bị bắt
+    (request đó nhận 500, tiến trình vẫn chạy).
+  - `hitechcloud-edge list-modules`; metrics `hitechcloud_edge_module_info`, `_module_calls_total{phase}`,
+    `_module_responses_total`, `_module_panics_total`.
+  - `edge-build` (`crates/edge-build`): build binary tuỳ biến kèm crate module bổ sung (`--with crate[@version]`,
+    `crate=path:DIR`, `crate=git:URL[#REF]`; mã nguồn từ tag phát hành, URL Git hoặc thư mục).
+  - Module ví dụ `examples/modules/hello` (`--features example-module`); kho mã nay là một Cargo workspace.
 
 # hitechcloud-edge v1.4.1
 

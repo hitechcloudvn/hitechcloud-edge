@@ -31,8 +31,9 @@ sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf --stats
 - các directive **được liệt kê** ở đó hoạt động như mô tả;
 - các directive ghi là **được chấp nhận, không có tác dụng** không cần sửa, nhưng hành vi chúng cấu hình hoặc đã được
   tích hợp sẵn (chính sách TLS) hoặc không có;
-- các directive **không được liệt kê** bị bỏ qua mà không báo — hãy quyết định với từng directive xem hành vi của nó
-  có quan trọng không.
+- các directive **không được liệt kê** được `-t` báo ra (`unknown directive …` hoặc `… is not implemented`) và bị bỏ
+  qua — hãy quyết định với từng directive xem hành vi của nó có quan trọng không; `--stats` còn in các directive được
+  chấp nhận nhưng không có tác dụng. Khi đã xử lý hết cảnh báo, `unknown_directives error;` chặn các directive lạ mới.
 
 Những điểm cần đặc biệt lưu ý:
 

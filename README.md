@@ -24,6 +24,7 @@ It is developed by HiTechCloud and runs in production on ports 80/443.
 | Network | Count-only **XDP** (eBPF) packet counters, trusted CDN address lists with real client IP recovery, PROXY protocol v1/v2 |
 | Operations | Configuration check (`-t`), hot reload/upgrade without dropping connections, Prometheus metrics, health/readiness endpoints, JSON logs, hardened systemd unit, release packages for Linux/macOS/FreeBSD |
 | Kubernetes | Container image (multi-arch, distroless, non-root), Helm chart, Kustomize manifests, a supervisor (`run`) that hot reloads ConfigMaps and Secrets, a minimal Ingress controller |
+| Extensibility | Directive registry (typos and unimplemented directives reported by `-t`), statically linked modules through the `edge-api` crate (access and response-header hooks, typed configuration), custom builds with `edge-build` |
 
 ## Supported platforms
 
@@ -99,7 +100,7 @@ The documentation lives in [`docs/`](docs/README.md), in English ([docs/en](docs
 
 - [Getting started](docs/en/getting-started.md) · [Installation](docs/en/installation.md) · [Configuration](docs/en/configuration.md) · [Directive reference](docs/en/directives.md) · [Variables](docs/en/variables.md)
 - [Caching](docs/en/caching.md) · [Rate limiting](docs/en/rate-limiting.md) · [WAF and firewall rules](docs/en/waf.md) · [Logging](docs/en/logging.md)
-- [Operations](docs/en/operations.md) · [Kubernetes](docs/en/kubernetes.md) · [Building from source](docs/en/building.md) · [CI/CD and releases](docs/en/ci-release.md)
+- [Operations](docs/en/operations.md) · [Kubernetes](docs/en/kubernetes.md) · [Modules and custom builds](docs/en/extensions.md) · [Building from source](docs/en/building.md) · [CI/CD and releases](docs/en/ci-release.md)
 - [Troubleshooting / FAQ](docs/en/troubleshooting.md) · [Migration](docs/en/migration.md) · [Glossary](docs/en/glossary.md)
 
 Release history: [RELEASE_NOTES.md](RELEASE_NOTES.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
