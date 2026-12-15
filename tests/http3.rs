@@ -2,13 +2,16 @@
 //! on the same port) and talks to it with a quinn/h3 client. Needs the `openssl` command for a test certificate.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::{Buf, Bytes};
+
+mod support;
+use support::free_port;
 
 struct Edge {
     child: Child,
@@ -23,17 +26,6 @@ impl Drop for Edge {
         }
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn free_port() -> u16 {
-    // A port free for both TCP and UDP on 127.0.0.1.
-    loop {
-        let t = TcpListener::bind("127.0.0.1:0").unwrap();
-        let p = t.local_addr().unwrap().port();
-        if UdpSocket::bind(("127.0.0.1", p)).is_ok() {
-            return p;
-        }
     }
 }
 

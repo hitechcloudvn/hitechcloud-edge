@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod support;
+use support::free_port;
+
 const BIN: &str = env!("CARGO_BIN_EXE_hitechcloud-edge");
 const BIG: usize = 3 << 20;
 
@@ -31,10 +34,6 @@ impl Drop for Edge {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 struct Resp {
@@ -283,7 +282,7 @@ http {{
             proxy_cache_key "$scheme|$host|$request_uri|ae=$mc_ae|lang=$cookie_lang";
             proxy_cache_bypass $mc_skip;
             proxy_no_cache $mc_skip;
-            proxy_cache_valid 200 1s;
+            proxy_cache_valid 200 2s;
             proxy_ignore_headers Cache-Control Expires X-Accel-Expires;
             proxy_cache_lock on;
             proxy_cache_lock_timeout 3s;
@@ -304,7 +303,7 @@ http {{
             fastcgi_param REQUEST_URI $request_uri;
             fastcgi_cache PROBE;
             fastcgi_cache_key "probe|$request_method|$request_uri";
-            fastcgi_cache_valid 200 1s;
+            fastcgi_cache_valid 200 2s;
             fastcgi_cache_bypass $probe_skip;
             fastcgi_no_cache $probe_skip;
             fastcgi_ignore_headers Set-Cookie Cache-Control Expires Vary;
@@ -430,7 +429,9 @@ fn scenario(bin: &str, tag: &str, v16: bool) -> Run {
     // expiry without validators (what the production app sends): a full fetch, then HIT
     step("etag miss", &request(port, "/mc/etag", gz, None));
     step("etag hit", &request(port, "/mc/etag", gz, None));
-    std::thread::sleep(Duration::from_millis(1300));
+    // cache times have a resolution of one second (an entry stored at x.9 s with `valid 1s` could expire 0.1 s
+    // later): entries live 2 s, so a HIT right after a store is certain and 2.3 s later every entry has expired
+    std::thread::sleep(Duration::from_millis(2300));
     step("page expired", &request(port, "/mc/page", gz, None));
     step("page hit again", &request(port, "/mc/page", gz, None));
     // expiry with a validator: 1.6 revalidates (304 from the origin), same body
@@ -476,7 +477,7 @@ fn scenario(bin: &str, tag: &str, v16: bool) -> Run {
     step("fcgi miss", &get(port, "/probe/x"));
     step("fcgi hit", &get(port, "/probe/x"));
     step("fcgi cookie bypass", &request(port, "/probe/x", "Cookie: a=1\r\n", None));
-    std::thread::sleep(Duration::from_millis(1300));
+    std::thread::sleep(Duration::from_millis(2300));
     step("fcgi expired", &get(port, "/probe/x"));
     step("fcgi hit again", &get(port, "/probe/x"));
 

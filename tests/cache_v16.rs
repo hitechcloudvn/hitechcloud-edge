@@ -11,6 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod support;
+use support::free_port;
+
 const BIN: &str = env!("CARGO_BIN_EXE_hitechcloud-edge");
 
 struct Edge {
@@ -24,10 +27,6 @@ impl Drop for Edge {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 fn tmpdir(tag: &str) -> PathBuf {
@@ -207,14 +206,14 @@ http {{
             proxy_pass http://127.0.0.1:{backend};
             proxy_cache C;
             proxy_cache_key "$scheme$host$uri";
-            proxy_cache_valid 200 1s;
+            proxy_cache_valid 200 2s;
             proxy_cache_purge $purge;
         }}
         location /p/ {{
             proxy_pass http://127.0.0.1:{backend};
             proxy_cache C;
             proxy_cache_key "$scheme$request_method$host$request_uri";
-            proxy_cache_valid 200 1s;
+            proxy_cache_valid 200 2s;
             proxy_cache_use_stale updating error timeout http_500;
             proxy_cache_background_update on;
             proxy_cache_lock on;
@@ -223,7 +222,7 @@ http {{
         location /n/ {{
             proxy_pass http://127.0.0.1:{backend};
             proxy_cache C;
-            proxy_cache_valid 200 1s;
+            proxy_cache_valid 200 2s;
             proxy_cache_revalidate off;
         }}
     }}
@@ -241,8 +240,10 @@ http {{
     assert_eq!((r.status, r.header("x-cache").as_deref()), (200, Some("hit")));
     assert_eq!(count(&seen, "/c/page"), 1);
 
+    // cache times have a resolution of one second: entries live 2 s, so a HIT right after a store is certain
+    // (with 1 s, an entry stored at x.9 s expires 0.1 s later) and 3.1 s later the entry has expired
     // expired: conditional request with the entry's validators only (not the client's), 304 → REVALIDATED
-    std::thread::sleep(Duration::from_millis(2100));
+    std::thread::sleep(Duration::from_millis(3100));
     let r = request(port, "GET", "/c/page", "If-None-Match: \"client-tag\"\r\nIf-Modified-Since: Tue, 01 Dec 2026 00:00:00 GMT\r\n");
     assert_eq!((r.status, r.header("x-cache").as_deref(), r.text().as_str()), (200, Some("revalidated"), "page body v1"));
     let h = last(&seen, "/c/page");
@@ -257,7 +258,7 @@ http {{
 
     // expired and changed: 200 replaces the entry
     assert_eq!(get(port, "/c/changed").text(), "changed body one");
-    std::thread::sleep(Duration::from_millis(2100));
+    std::thread::sleep(Duration::from_millis(3100));
     let r = get(port, "/c/changed");
     assert_eq!((r.header("x-cache").as_deref(), r.text().as_str()), (Some("expired"), "changed body two"));
     assert!(last(&seen, "/c/changed").contains("if-none-match: \"a\""));
@@ -266,14 +267,14 @@ http {{
 
     // no validator: a plain request
     assert_eq!(get(port, "/c/noval").header("x-cache").as_deref(), Some("miss"));
-    std::thread::sleep(Duration::from_millis(2100));
+    std::thread::sleep(Duration::from_millis(3100));
     assert_eq!(get(port, "/c/noval").header("x-cache").as_deref(), Some("expired"));
     assert!(!last(&seen, "/c/noval").contains("if-"));
 
     // revalidate with use_stale updating + background_update + lock (the micro-cache setup)
     assert_eq!(get(port, "/p/page").header("x-cache").as_deref(), Some("miss"));
     assert_eq!(get(port, "/p/page").header("x-cache").as_deref(), Some("hit"));
-    std::thread::sleep(Duration::from_millis(2100));
+    std::thread::sleep(Duration::from_millis(3100));
     let r = get(port, "/p/page");
     assert_eq!((r.header("x-cache").as_deref(), r.text().as_str()), (Some("revalidated"), "page body v1"));
     assert_eq!(get(port, "/p/page").header("x-cache").as_deref(), Some("hit"));
@@ -281,7 +282,7 @@ http {{
 
     // revalidate off: no conditional request
     get(port, "/n/page");
-    std::thread::sleep(Duration::from_millis(2100));
+    std::thread::sleep(Duration::from_millis(3100));
     assert_eq!(get(port, "/n/page").header("x-cache").as_deref(), Some("expired"));
     assert!(!last(&seen, "/n/page").contains("if-none-match"));
 
@@ -290,7 +291,7 @@ http {{
     assert_eq!(request(port, "PURGE", "/c/page", "").status, 404);
     assert_eq!(get(port, "/c/page").header("x-cache").as_deref(), Some("miss"));
     // purge by prefix ("*" at the end of the key)
-    // (the 1 s entry has expired by now: fetch it again so it is in the cache, possibly stale)
+    // (the 2 s entry may have expired by now: fetch it again so it is in the cache, possibly stale)
     get(port, "/c/changed");
     assert_eq!(request(port, "PURGE", "/c/*", "").status, 204);
     assert_eq!(get(port, "/c/changed").header("x-cache").as_deref(), Some("miss"));

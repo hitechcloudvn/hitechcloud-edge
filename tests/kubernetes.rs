@@ -8,6 +8,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod support;
+use support::free_port;
+
 struct Sup {
     child: Child,
     dir: PathBuf,
@@ -29,10 +32,6 @@ impl Drop for Sup {
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// HTTP/1.1 origin answering "origin" to everything, on 127.0.0.1 and (when available) [::1], since

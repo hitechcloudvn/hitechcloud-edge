@@ -369,7 +369,8 @@ async fn connection(
                             }
                         };
                         REQUESTS.fetch_add(1, Relaxed);
-                        let s = session::H3Session::new(header, stream, digest, remote, local);
+                        let mut s = session::H3Session::new(header, stream, digest, remote, local);
+                        s.settle().await;
                         app.process_new_http(ServerSession::new_custom(Box::new(s)), &shutdown).await;
                     });
                 }
