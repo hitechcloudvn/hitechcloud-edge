@@ -32,3 +32,9 @@ OpenSSL/BoringSSL-only: #1118 #1027.
   SocketDigest extensions for PreTlsProcess (#1188), HTTP/2 request body read timeout (#1029).
 - TinyUFO 0.9.1 vendored (`vendor/tinyufo`) + open PRs #823 (#768), #1089, #1172 (#1171).
 - wirefilter-engine 0.6.1 vendored (`vendor/wirefilter-engine`): `failure` replaced by `thiserror` (RUSTSEC-2019-0036).
+
+## v1.4.0 (15/12/2026, see docs/UPSTREAM-PINGORA.md "v1.4.0")
+- PR #1209 (issue #1208): keep reading a fragmented request line before rejecting an unescaped URI (v1/server.rs).
+- Commit 10a8345 (issue #935): skip empty chunks in the chunked body writer (v1/body.rs).
+- PR #1003 (core part, by hand): the pre-TLS callback also runs on cleartext listeners (listeners/mod.rs) —
+  used by the edge's PROXY protocol listeners.
