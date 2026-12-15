@@ -23,7 +23,7 @@ OpenSSL/BoringSSL-only: #1118 #1027.
 - pingora-core (protocols/tls/digest.rs): `SslDigestExtension::set` is public, so the HTTP/3 session (QUIC, outside
   pingora-core) can attach the negotiated key exchange group like the TCP rustls stream does.
 
-## v1.3.0 (see docs/UPSTREAM-PINGORA.md)
+## v1.3.0 (see docs/en/upstream-pingora.md)
 - Backports from main: 80b68c3 + 56965c3 (pool hand-off race, PR #1005 / issue #998), a554e71 (#1023),
   47613cc, 2578e3a + 9c7b63c (`WrappedX509::parse`, no panic on non-X.509 credentials).
 - PR #1150 doc sync (ext not part of the reuse hash).

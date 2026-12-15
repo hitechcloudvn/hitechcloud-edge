@@ -1,0 +1,160 @@
+# Operations
+
+> Tiếng Việt: [../vi/operations.md](../vi/operations.md)
+
+## Command line
+
+```
+hitechcloud-edge -t [-c FILE]                 check the configuration and firewall rules
+hitechcloud-edge serve [-c FILE] [OPTIONS]    run the server
+hitechcloud-edge -v | --version
+hitechcloud-edge -h | --help
+```
+
+The default `FILE` is `/etc/hitechcloud-edge/hitechcloud-edge.conf`. Any first argument other than `serve`,
+`--version` or `--help` runs the check (by convention, `-t`).
+
+| `serve` option | Default | Meaning |
+|---|---|---|
+| `-d`, `--daemon` | off | run in the background (systemd `Type=forking`) |
+| `-u`, `--upgrade` | off | take over the listening sockets of the running process (hot upgrade) |
+| `--threads N` | number of CPUs | worker threads per listening service |
+| `--metrics ADDR` | off | admin listener, e.g. `127.0.0.1:9180` (keep it on loopback) |
+| `--xdp IFACE` | off | attach the count-only XDP program to `IFACE` (Linux) |
+| `--pid FILE` | `/run/hitechcloud-edge.pid` | PID file |
+| `--upgrade-sock FILE` | `/run/hitechcloud-edge-upgrade.sock` | socket used to hand over listeners |
+| `--error-log FILE` | `/var/log/hitechcloud-edge/daemon.log` | daemon log when `-d` |
+| `--log-timezone local\|utc` | `local` | time zone of the daemon log |
+| `--grace S` | `30` | seconds the old process keeps serving after an upgrade/stop signal |
+| `--shutdown-timeout S` | `30` | maximum seconds for a graceful shutdown |
+| `--port-offset N` | `0` | add `N` to every listening port (run a second instance next to production for tests) |
+
+Diagnostic options for `-t`: `--sockets` prints the listening sockets and the number of servers on each;
+`--stats` prints counters (maps, geo, GeoIP) and how many times each directive appears. `--plain-tls` (with
+`serve`) serves TLS listeners as plain HTTP and is meant only for tests.
+
+Environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `RUST_LOG` | daemon log level (default `warn`) |
+| `HITECHCLOUD_EDGE_RULES_DIR` | firewall rules directory (default `/etc/hitechcloud-edge/rules.d`) |
+| `HITECHCLOUD_EDGE_CDN_DIR` | CDN address lists directory (default `/etc/hitechcloud-edge/cdn-ips.d`) |
+| `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG` | overrides ModSecurity's `SecAuditLog` path |
+
+## Checking a configuration
+
+```sh
+sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf
+```
+
+Run it after every change. It loads everything a start would load (upstreams, maps, zones, ModSecurity rules,
+GeoIP databases, firewall rules) **except** listening sockets and TLS certificates/keys, which are read only when
+the server starts. Check new certificate files before a reload, for example with
+`openssl x509 -noout -subject -enddate -in ssl/example.com.crt`, and look at `systemctl status hitechcloud-edge` and
+the daemon log after it.
+
+## Reload and upgrade
+
+`systemctl reload hitechcloud-edge` runs `hitechcloud-edge-reload`, which:
+
+1. checks the configuration with `-t` (stops on error, nothing changes);
+2. starts a new process with `serve … -d -u`; it receives the listening sockets (TCP and UDP) from the running process
+   through the upgrade socket;
+3. sends `SIGQUIT` to the old process, which stops accepting, finishes in-flight requests (up to `--grace`) and
+   exits;
+4. waits until the PID file names the new process (up to 30 s), otherwise reports failure.
+
+No listening socket is closed, so clients never see a refused connection. Long-lived connections (websocket, SSE)
+stay on the old process until they end or the grace period expires. Open QUIC (HTTP/3) connections are closed and
+clients reconnect.
+
+The same mechanism replaces the **binary**: install the new binary, then reload.
+
+Avoid reloading while heavy scheduled jobs run on the host (backups, database dumps): the old and new processes
+coexist for a short time and need memory for both.
+
+## Upgrade and rollback
+
+```sh
+sudo cp /usr/sbin/hitechcloud-edge /usr/sbin/hitechcloud-edge.prev     # keep the running version
+sudo dnf install ./hitechcloud-edge-<new>-1.x86_64.rpm                  # or apt install ./….deb
+sudo hitechcloud-edge -t && sudo systemctl reload hitechcloud-edge
+hitechcloud-edge --version
+```
+
+Rollback:
+
+```sh
+sudo cp /usr/sbin/hitechcloud-edge.prev /usr/sbin/hitechcloud-edge
+sudo systemctl reload hitechcloud-edge
+```
+
+Check [RELEASE_NOTES.md](../../RELEASE_NOTES.md) before upgrading: configuration changes, if any, are listed there.
+
+## Signals
+
+| Signal | Effect |
+|---|---|
+| `SIGQUIT` | graceful upgrade: hand listening sockets to a process started with `-u`, drain, exit |
+| `SIGTERM` | graceful shutdown (stop accepting, finish requests within the timeouts) |
+| `SIGINT` | fast shutdown (used by the systemd unit to stop) |
+
+## Metrics and status
+
+With `--metrics 127.0.0.1:9180` an admin listener serves:
+
+| Path | Content |
+|---|---|
+| `/metrics` | Prometheus text format |
+| `/status` | active requests, total requests, p50/p99 latency (ms) |
+| `/xdp/top` | JSON: heaviest source addresses seen by XDP (when `--xdp` is used) |
+
+The admin listener has no authentication: bind it to loopback or a private address only.
+
+Main metrics (prefix `hitechcloud_edge_`):
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `requests_total` | | completed requests |
+| `responses_total` | `class` (`1xx`…`5xx`) | responses by status class |
+| `request_duration_seconds` | `le` | latency histogram |
+| `request_duration_p99_seconds` | | p99 estimate |
+| `requests_in_flight` | | requests being processed |
+| `bytes_sent_total` | | bytes sent |
+| `tls_requests_total` | `kx` (`post-quantum`, `classical`) | TLS requests by key exchange |
+| `upstream_errors_total` | | upstream failures |
+| `upstream_peer_requests_total`, `upstream_peer_errors_total`, `upstream_peer_active`, `upstream_peer_healthy` | `upstream`, `peer` | per peer of named upstreams |
+| `cache_requests_total` / `cache_stores_total` / `cache_bytes` | `zone`, `result` | cache |
+| `limit_req_total` | `zone`, `result` (`passed`, `delayed`, `rejected`) | request limits |
+| `limit_conn_rejected_total` | `zone` | connection limits |
+| `waf_transactions_total` | `result` (`inspected`, `blocked`) | ModSecurity |
+| `firewall_evaluated_total`, `firewall_reload_errors_total`, `firewall_rule_hits_total` | `rule`, `action` | custom firewall rules |
+| `gzip_variant_total` | `result` (`hit`, `miss`) | cached gzip variants of static files |
+| `http3_listeners`, `http3_connections_total`, `http3_connections_active`, `http3_handshake_failures_total`, `http3_retries_total`, `http3_requests_total`, `http3_stream_errors_total` | | HTTP/3 |
+| `xdp_packets_total`, `xdp_bytes_total` | `class` | XDP counters |
+
+Standard process metrics are included: `process_cpu_seconds_total`, `process_resident_memory_bytes`,
+`process_open_fds`.
+
+`stub_status;` in a location serves a short plain-text summary on the public listeners if you need one there
+(protect it with `allow`/`deny`).
+
+## XDP
+
+`serve --xdp eth0` attaches a small eBPF program in **generic (SKB) mode**. It only **counts** packets and bytes
+(IPv4/IPv6, TCP/UDP/ICMP, SYN, fragments) and the top source addresses; it always passes the packet (`XDP_PASS`), so
+it cannot drop traffic, and generic mode never resets the network card. It is detached automatically when the
+process exits. The systemd unit's capability set includes what XDP needs (`CAP_BPF`, `CAP_NET_ADMIN`,
+`CAP_PERFMON`). On non-Linux systems the option logs a warning and is ignored.
+
+## Running a test instance next to production
+
+```sh
+sudo hitechcloud-edge serve -c /etc/hitechcloud-edge/hitechcloud-edge.conf --port-offset 10000 \
+     --pid /run/hitechcloud-edge-test.pid --upgrade-sock /run/hitechcloud-edge-test.sock --metrics 127.0.0.1:19180
+curl -k --resolve example.com:10443:127.0.0.1 https://example.com:10443/
+```
+
+Use a separate PID file and upgrade socket so the test instance never interferes with the production one, and set
+`HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG` to a different file if ModSecurity is enabled.

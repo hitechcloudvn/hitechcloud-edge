@@ -1,88 +1,102 @@
 # hitechcloud-edge
 
-Webserver/reverse proxy của HiTechCloud, viết bằng Rust trên nền [Pingora](https://github.com/cloudflare/pingora). Chạy production trên cổng 80/443 từ ngày 14/12/2026. Cấu hình nằm ở `/etc/hitechcloud-edge/hitechcloud-edge.conf` (cú pháp khối `http { server { location … } }`).
+> **English** | [Tiếng Việt](README.vi.md)
 
-## Tính năng
+**hitechcloud-edge** is a web server and reverse proxy written in Rust on top of
+[Pingora](https://github.com/cloudflare/pingora). It reads a familiar block/directive configuration
+(`http { server { location … } }`) and adds what a modern edge needs: post-quantum TLS, HTTP/3, a ModSecurity v3
+web application firewall, micro-caching, rate limiting, hot-reloadable firewall rules and CDN address lists, and
+zero-downtime upgrades.
 
-| Nhóm | Chi tiết |
+It is developed by HiTechCloud and runs in production on ports 80/443.
+
+## Highlights
+
+| Area | What you get |
 |---|---|
-| Cấu hình | server/location, rewrite, if, return, error_page, map, geo, geoip2, proxy_pass, FastCGI, file tĩnh, upstream (có health check chủ động), auth_basic, limit_req/limit_conn, gzip, sub_filter, realip, charset, underscores_in_headers, log_format/access_log, fastcgi_cache/proxy_cache (TinyUFO) |
-| TLS | rustls + aws-lc-rs; trao đổi khoá **hậu lượng tử X25519MLKEM768** ưu tiên; chỉ AEAD; TLS 1.2/1.3; chọn chứng chỉ theo SNI; mTLS; HTTP/2 |
-| HTTP/3 | QUIC (quinn + h3) trên `listen … quic`, TLS 1.3, cùng engine xử lý request; Alt-Svc chỉ theo `add_header` |
-| WAF | ModSecurity v3 (OWASP CRS) qua FFI |
-| Firewall tuỳ biến | Luật Cloudflare **wirefilter** trong `/etc/hitechcloud-edge/rules.d/*.rules`, nạp nóng (xem `deploy/firewall-rules.README`) |
-| XDP | Lớp eBPF **chỉ đếm** (luôn XDP_PASS, chế độ generic): gói/byte theo giao thức, top nguồn |
-| CDN | Danh sách IP CDN tin cậy `/etc/hitechcloud-edge/cdn-ips.d/*.list`, nạp nóng, biến `$edge_cdn` |
-| Quan sát | Cổng quản trị nội bộ (chỉ 127.0.0.1): Prometheus `/metrics`, `/status`, `/xdp/top` |
-| Log | Che tham số nhạy cảm `$edge_request_masked`; ghi cổng nguồn; đẩy lên MinIO WORM (object lock COMPLIANCE 400 ngày, SHA-256, live 30 s) — `deploy/logs/` |
-| Vận hành | Nâng cấp nóng không rớt kết nối (`systemctl reload`), unit systemd có hardening |
+| Configuration | Block/directive syntax with `include`, `server`/`location` matching (exact, prefix, `^~`, regex, named), `rewrite`, `return`, `if`, `set`, `map`, `geo`, `geoip2`, `error_page`, `try_files`, variables |
+| Proxying | `proxy_pass` with `upstream` groups (weighted round-robin, `least_conn`, `ip_hash`, backup/down, passive and active health checks), keepalive pool, websocket, FastCGI, static files |
+| Caching | `proxy_cache` (micro-cache) and `fastcgi_cache` with an in-memory TinyUFO index, stale serving, cache lock, `X-Cache` header; cached gzip variants of static files |
+| Rate limiting | `limit_req` (leaky bucket, burst, `nodelay`/`delay`, dry run) and `limit_conn`, keyed by any variable |
+| Security | ModSecurity v3 (OWASP CRS compatible) through FFI, custom firewall rules in the Cloudflare **wirefilter** language (hot reload), HTTP basic auth, `allow`/`deny`, query-string masking in logs |
+| TLS | rustls + aws-lc-rs, **X25519MLKEM768** post-quantum key exchange preferred, AEAD-only cipher suites, TLS 1.2/1.3, certificate per SNI (RSA + ECDSA), mutual TLS |
+| Protocols | HTTP/1.1, HTTP/2 (adaptive flow-control windows, 103 Early Hints), **HTTP/3** over QUIC |
+| Network | Count-only **XDP** (eBPF) packet counters, trusted CDN address lists with real client IP recovery |
+| Operations | Configuration check (`-t`), hot reload/upgrade without dropping connections, Prometheus metrics, hardened systemd unit, release packages for Linux/macOS/FreeBSD |
 
-## Cài đặt từ bản phát hành
+## Supported platforms
 
-Mỗi tag `v*` được GitHub Actions build và đăng lên [Releases](https://github.com/hitechcloudvn/hitechcloud-edge/releases):
-
-| Nền tảng | Gói | ModSecurity | XDP |
+| Platform | Package | ModSecurity | XDP |
 |---|---|---|---|
-| Linux x86_64 / aarch64, glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, RHEL/AlmaLinux/Rocky 8+, Fedora) | `.deb`, `.rpm`, `.tar.gz` | có (v3.0.17 tĩnh: PCRE2 + YAJL; không có XML body, SecRemoteRules, LMDB, ssdeep, GeoIP) | có |
-| Linux x86_64 / aarch64, musl (mọi bản phân phối) | `.tar.gz` (binary tĩnh) | không | có |
-| macOS arm64 / x86_64 | `.tar.gz` | không | không |
-| FreeBSD x86_64 | `.tar.gz` | không | không |
-| Windows | **không hỗ trợ** (Pingora chỉ chạy trên Unix) | | |
+| Linux x86_64 / aarch64, glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, RHEL/AlmaLinux/Rocky 8+, Fedora) | `.deb`, `.rpm`, `.tar.gz` | yes (v3.0.17, statically linked) | yes |
+| Linux x86_64 / aarch64, musl (any distribution) | `.tar.gz` (static binary) | no | yes |
+| macOS arm64 / x86_64 | `.tar.gz` | no | no |
+| FreeBSD x86_64 | `.tar.gz` | no | no |
+| Windows | not supported (Pingora is Unix-only) | | |
+
+## Quick install
+
+Download the files for your platform from the
+[latest release](https://github.com/hitechcloudvn/hitechcloud-edge/releases/latest), then verify and install:
 
 ```sh
-sudo apt install ./hitechcloud-edge_1.3.2-1_amd64.deb          # Debian/Ubuntu
-sudo dnf install ./hitechcloud-edge-1.3.2-1.x86_64.rpm         # RHEL/AlmaLinux/Rocky/Fedora
-sha256sum -c SHA256SUMS --ignore-missing                       # kiểm tra tải về
-gh attestation verify <file> -R hitechcloudvn/hitechcloud-edge # kiểm tra nguồn gốc build
+sha256sum -c SHA256SUMS --ignore-missing                          # integrity
+gh attestation verify <file> -R hitechcloudvn/hitechcloud-edge    # build provenance (GitHub CLI)
+
+sudo apt install ./hitechcloud-edge_<version>-1_amd64.deb         # Debian / Ubuntu
+sudo dnf install ./hitechcloud-edge-<version>-1.x86_64.rpm        # RHEL / AlmaLinux / Rocky / Fedora
 ```
 
-Gói cài `/usr/sbin/hitechcloud-edge`, `/usr/sbin/hitechcloud-edge-reload`, unit `hitechcloud-edge.service` (không tự bật/chạy), cấu hình mẫu `/etc/hitechcloud-edge/hitechcloud-edge.conf` và tuỳ chọn `serve` trong `/etc/hitechcloud-edge/hitechcloud-edge.env`. Sau khi sửa cấu hình: `sudo systemctl enable --now hitechcloud-edge`.
+The packages install the binary (`/usr/sbin/hitechcloud-edge`), the reload helper, a systemd unit (neither
+enabled nor started), a sample configuration `/etc/hitechcloud-edge/hitechcloud-edge.conf` and the options file
+`/etc/hitechcloud-edge/hitechcloud-edge.env`. Tarballs (musl, macOS, FreeBSD) contain the binary and the same
+files to copy by hand — see [Installation](docs/en/installation.md).
 
-## Build
-
-Cần Rust ≥ 1.97, clang + llvm + libbpf headers (chương trình XDP, chỉ Linux) và libmodsecurity 3 (feature `modsecurity`, mặc định bật).
+## Run
 
 ```sh
-MODSECURITY_LIB=/usr/local/modsecurity/lib cargo build --release   # libmodsecurity dạng shared (rpath)
-cargo build --release --no-default-features                       # không có ModSecurity
-cargo test --release
+sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf   # check the configuration
+sudo systemctl enable --now hitechcloud-edge                              # start (systemd)
+sudo systemctl reload hitechcloud-edge                                    # zero-downtime reload
+hitechcloud-edge --version
 ```
 
-- `MODSECURITY_STATIC=1` (kèm `MODSECURITY_LIB` trỏ tới thư mục có `libmodsecurity.a`, `libpcre2-8.a`, `libyajl.a`; danh sách phụ thuộc đổi được bằng `MODSECURITY_STATIC_DEPS`): liên kết tĩnh như gói phát hành — `packaging/build-modsecurity-static.sh` dựng các thư viện này.
-- Build gói như CI: `docker run --rm -v "$PWD:/src" almalinux:8 sh /src/packaging/build-linux.sh gnu v1.3.2` (hoặc `alpine:3.22 … musl …`), kết quả ở `dist/`.
-- Bản build không có ModSecurity từ chối `modsecurity on` khi `-t`.
+A minimal reverse proxy:
 
-## Chạy
-
-```sh
-hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf            # kiểm tra cấu hình + luật firewall
-hitechcloud-edge serve -c /etc/hitechcloud-edge/hitechcloud-edge.conf -d --threads 32 --xdp eth0 --metrics 127.0.0.1:9180
+```
+events {}
+http {
+    upstream app { server 192.0.2.10:8080; server 192.0.2.11:8080; }
+    server {
+        listen 80;
+        server_name example.com;
+        location / {
+            proxy_pass http://app;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+    }
+}
 ```
 
-Tuỳ chọn của `serve`: `-d` (daemon), `-u` (nhận socket từ tiến trình cũ khi nâng cấp nóng), `--threads N`, `--xdp IFACE`, `--metrics ADDR`, `--pid FILE`, `--upgrade-sock FILE`, `--error-log FILE`, `--log-timezone local|utc`, `--grace S`, `--shutdown-timeout S`, `--port-offset N` (chạy song song để so sánh). `hitechcloud-edge --version`, `hitechcloud-edge --help`.
+More in [Getting started](docs/en/getting-started.md) and [examples/](examples/).
 
-Daemon/error log (`daemon.log` khi chạy `-d`, nếu không thì stderr) ghi giờ địa phương của máy kèm offset: `[2026-12-15T12:01:28.855+07:00 WARN  target] …`. Muốn UTC: directive cấp main `log_timezone utc;` (đặt ngoài khối `http`) hoặc `--log-timezone utc`.
+## Documentation
 
-Biến môi trường: `HITECHCLOUD_EDGE_RULES_DIR`, `HITECHCLOUD_EDGE_CDN_DIR`, `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG`, `RUST_LOG`.
+The documentation lives in [`docs/`](docs/README.md), in English ([docs/en](docs/en/README.md)) and Vietnamese
+([docs/vi](docs/vi/README.md)) with the same structure:
 
-## HTTP/3
+- [Getting started](docs/en/getting-started.md) · [Installation](docs/en/installation.md) · [Configuration](docs/en/configuration.md) · [Directive reference](docs/en/directives.md) · [Variables](docs/en/variables.md)
+- [Caching](docs/en/caching.md) · [Rate limiting](docs/en/rate-limiting.md) · [WAF and firewall rules](docs/en/waf.md) · [Logging](docs/en/logging.md)
+- [Operations](docs/en/operations.md) · [Building from source](docs/en/building.md) · [CI/CD and releases](docs/en/ci-release.md)
+- [Troubleshooting / FAQ](docs/en/troubleshooting.md) · [Migration](docs/en/migration.md) · [Glossary](docs/en/glossary.md)
 
-- Bật bằng `listen 443 quic;` (cạnh `listen 443 ssl;`) trong server có `ssl_certificate`. Edge lắng nghe UDP, chọn chứng chỉ theo SNI.
-- Trình duyệt chỉ dùng HTTP/3 khi được quảng bá. Edge **không** tự thêm Alt-Svc; muốn bật cho một host, đổi trong vhost:
-  `add_header Alt-Svc 'h3=":443"; ma=86400' always;` (thay cho `"clear"`), rồi `hitechcloud-edge -t` + `systemctl reload hitechcloud-edge`.
-- Firewall phải cho UDP/443 vào và ra (`nft` set `in_udp`, `udp sport 443` ở chain output).
-- Reload: socket UDP được chuyển giao, nhưng kết nối QUIC đang mở bị đóng (client kết nối lại, có thể qua TCP).
-- Kiểm tra: `cargo run --release --example h3get -- -I https://host/` (hoặc `--connect 127.0.0.1:10443 -k` cho instance song song).
-- Metrics: `hitechcloud_edge_http3_*`.
+Release history: [RELEASE_NOTES.md](RELEASE_NOTES.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+Reporting a vulnerability: [SECURITY.md](SECURITY.md).
 
-## Triển khai
+## License
 
-- `packaging/`: unit systemd, script reload, cấu hình mẫu dùng cho gói `.deb`/`.rpm`; script build trong container.
-- `.github/workflows/`: `ci.yml` (fmt, clippy, test, smoke test cho PR và `main`), `release.yml` (tag `v*` → build mọi nền tảng, kiểm thử cài gói trên Debian/Ubuntu/AlmaLinux/Rocky/Fedora, đăng Release; chạy tay `workflow_dispatch` = build thử, không đăng).
-
-- `deploy/hitechcloud-edge.service`, `deploy/hitechcloud-edge-reload`: unit systemd + script nâng cấp nóng.
-- `deploy/logs/`: đẩy log lên MinIO WORM và đọc log từ xa (`hitechcloud-log-tail hitechcloud-edge/access.log -f`).
-
-## Mã nguồn bên thứ ba
-
-`vendor/` chứa Pingora 0.9.1 và h2 với các bản vá ghi trong `vendor/PATCHES.md` (Apache-2.0 / MIT). Chương trình XDP (`xdp/`) theo GPL-2.0 như yêu cầu của kernel.
+**License: to be decided.** The repository does not carry a license file yet; until one is published, no license
+is granted beyond what GitHub's terms of service allow. Third-party code keeps its own license: `vendor/` contains
+Pingora 0.9.1, h2, TinyUFO and wirefilter-engine with the patches listed in `vendor/PATCHES.md`
+(Apache-2.0 / MIT); the XDP program in `xdp/` is GPL-2.0 as required by the kernel.

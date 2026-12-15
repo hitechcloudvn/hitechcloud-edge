@@ -1,0 +1,232 @@
+# Directive reference
+
+> Tiếng Việt: [../vi/directives.md](../vi/directives.md)
+
+All directives supported by hitechcloud-edge 1.3.2, grouped by topic. **Context** abbreviations: `main`, `http`,
+`server`, `location` (`loc`), `if`, `upstream`. "—" in the Default column means "not set". Syntax conventions are
+explained in [the documentation guide](README.md#conventions).
+
+Directives not listed here are accepted by the parser and **ignored** (no error, no effect). Directives marked
+*accepted, no effect* are recognised for compatibility only.
+
+## Core and command line
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `include <file or glob>;` | any | — | Inserts files in place at parse time (relative to the configuration directory). |
+| `log_timezone local \| utc;` | main | `local` | Time zone of the daemon/error log. `--log-timezone` overrides it. See [Logging](logging.md). |
+| `events { }` | main | — | Accepted, no effect. |
+| `http { }` | main | — | Required, exactly once. |
+| `worker_processes`, `pid`, `error_log`, `load_module`, `user`… | main | — | Accepted, no effect (use `--threads`, `--pid`, `--error-log`). |
+
+## Servers and listening
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `server { }` | http | — | Virtual host. |
+| `listen <addr>[:port] [ssl] [http2] [quic] [default_server] [proxy_protocol];` | server | `*:80` | Listening socket. `proxy_protocol` and other parameters are accepted, no effect. See [Configuration](configuration.md#listen). |
+| `server_name <name>…;` | server | `""` | Exact, `*.wildcard`, `.domain`, `prefix.*`, `~regex`. The first name is `$server_name`. |
+| `http2 on \| off;` | http, server | `off` | Offer HTTP/2 through ALPN on TLS sockets. |
+| `underscores_in_headers on \| off;` | http, server | `off` | Keep request headers whose name contains `_`. |
+| `ignore_invalid_headers on \| off;` | http, server | `on` | With `off`, headers with `_` are kept too. |
+| `client_max_body_size <size>;` | http, server, loc | `1m` | Maximum request body (`0` = unlimited); larger → 413. |
+| `client_body_timeout <time>;` | http, server | `60s` | Time between two reads of the request body (HTTP/1.1, HTTP/2); → 408. Not applied to websocket upgrades. |
+| `send_timeout <time>;` | http, server | `60s` | Time between two writes of the response. |
+| `client_header_timeout <time>;` | http | `60s` | HTTP/3 only: time to receive the request header. |
+| `keepalive_timeout <time>;` | http | `75s` | HTTP/3 only: QUIC idle timeout. |
+| `http2_initial_window_size <size>;` | http | `1m` | HTTP/2 stream receive window. |
+| `http2_connection_window_size <size>;` | http | `4m` | HTTP/2 connection receive window (at least the stream window). |
+| `http2_max_window_size <size>;` | http | `16m` | Upper bound for the adaptive window. |
+| `http2_adaptive_window on \| off;` | http | `on` | Grow HTTP/2 windows with bandwidth × RTT (measured with PING). |
+| `early_hints <condition>;` | http, server, loc | forward | Forward upstream 1xx responses (103, 100) to the client when the value is non-empty and not `0`. |
+
+## Locations and rewrites
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `location [= \| ^~ \| ~ \| ~*] <uri> { }` / `location @name { }` | server, loc | — | See [Configuration](configuration.md#locations). |
+| `internal;` | loc | — | Location reachable only by internal redirects. |
+| `rewrite <regex> <replacement> [last \| break \| redirect \| permanent];` | server, loc, if | — | URI rewrite or redirect. |
+| `return <code> [<text or URL>];` / `return <URL>;` | server, loc, if | — | Respond immediately; `444` closes the connection. |
+| `set $<var> <value>;` | server, loc, if | — | Assign a variable. |
+| `if (<condition>) { }` | server, loc | — | Conditional block (`=`, `!=`, `~`, `~*`, `!~`, `!~*`, `-f`, `-d`, `-e`, `-x`). |
+| `break;` | server, loc, if | — | Stop processing the rewrite directives of the current level. |
+| `error_page <code>… [=[<code>]] <uri or @name>;` | http, server, loc, if | — | Internal redirect on error status. |
+| `recursive_error_pages on \| off;` | http, server, loc | `off` | Allow `error_page` inside the error page target. |
+| `try_files <file>… <uri or =code>;` | loc | — | Serve the first existing file, else the last argument (internal redirect or `=code`). |
+
+## Variables tables
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `map <source> $<var> { [hostnames;] [volatile;] [default <v>;] <key> <value>; … }` | http | — | Value lookup; `~` / `~*` regex keys. |
+| `geo [<source>] $<var> { [default <v>;] <cidr> <value>; … }` | http | source `$remote_addr` | Longest-prefix CIDR lookup. `proxy`, `proxy_recursive`, `ranges`, `delete` are rejected. |
+| `geoip2 <file.mmdb> { $<var> [default=<v>] <path>…; }` | http | — | MaxMind database lookup for the client address. `source=` is rejected. |
+
+## Access control
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `allow <cidr> \| all;` / `deny <cidr> \| all;` | http, server, loc, if | — | First match wins; the innermost level that has rules is used; denied → 403. |
+| `limit_except <method>… { allow …; deny …; }` | loc | — | Rules applied to methods not listed (`GET` implies `HEAD`). |
+| `auth_basic <realm> \| off;` | http, server, loc, if | `off` | HTTP basic authentication (checked after `allow`/`deny`). |
+| `auth_basic_user_file <file>;` | http, server, loc, if | — | htpasswd file: `$apr1$`, bcrypt `$2y$`/`$2b$`/`$2a$`, `{SHA}`, `{PLAIN}`. Re-read when it changes. |
+
+## Real client address
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `set_real_ip_from <cidr>;` | http, server | — | Trusted proxy addresses (in addition to CDN lists). |
+| `real_ip_header <header>;` | http, server | `X-Real-IP` | Header holding the client address. |
+| `real_ip_recursive on \| off;` | http, server | `off` | Skip trusted addresses from the right of the header. |
+
+The three directives are read from the server if it has any, otherwise from `http`.
+
+## Proxy
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `proxy_pass http[s]://<host or upstream>[:port][/uri];` | loc, if | — | Forward to an upstream. |
+| `proxy_set_header <name> <value>;` | http, server, loc, if | `Host $proxy_host`, `Connection close` | Set or replace a request header (empty value = not sent). |
+| `proxy_pass_request_headers on \| off;` | http, server, loc | `on` | Pass the client's headers. |
+| `proxy_hide_header <name>;` | http, server, loc | `Date Server X-Pad X-Accel-*` | Hide an upstream response header. |
+| `proxy_pass_header <name>;` | http, server, loc | — | Pass a header hidden by default. |
+| `proxy_redirect default \| off \| <from> <to>;` | http, server, loc | `default` | Rewrite `Location` of upstream responses. |
+| `proxy_connect_timeout <time>;` | http, server, loc | `60s` | Connection timeout. |
+| `proxy_read_timeout <time>;` | http, server, loc | `60s` | Time between two reads from the upstream (also bodies, SSE). |
+| `proxy_send_timeout <time>;` | http, server, loc | `60s` | Time between two writes to the upstream. |
+| `proxy_header_timeout <time>;` | http, server, loc | — | Total time to receive the upstream response header after the request was sent (HTTP/1 upstreams); → 504. |
+| `proxy_intercept_errors on \| off;` | http, server, loc | `off` | Let `error_page` handle upstream errors (buffered path). |
+| `proxy_buffering on \| off;` | http, server, loc | `on` | Accepted, no effect yet (the buffered path is chosen by WAF, error interception or cache). |
+| `proxy_ssl_sigalgs <list>;` | http, server, loc | backend default | Signature algorithms offered to TLS upstreams, e.g. `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
+| `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Same as `proxy_ssl_sigalgs` (other commands are rejected). |
+| `proxy_ssl_trusted_public_key <file.pem>…;` | http, server, loc | — | Accept only these raw public keys (RFC 7250, TLS 1.3) from the upstream. |
+| `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | See [Cache](#cache). |
+
+Upstream TLS certificates are not verified (`proxy_ssl_verify` and related directives are accepted, no effect).
+The retry policy is fixed (connection error or timeout → next peer); `proxy_next_upstream*` are accepted, no effect.
+
+## Upstream block
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `upstream <name> { }` | http | — | Group of peers. |
+| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. Other parameters are rejected. |
+| `least_conn;` | upstream | — | Fewest active requests / weight. See the tie-break limitation in [Configuration](configuration.md#upstreams-and-load-balancing). |
+| `ip_hash;` | upstream | — | Client address hash. |
+| `keepalive <n>;` | upstream | `0` | Idle connection pool. |
+| `keepalive_timeout <time>;` | upstream | `60s` | Idle time of pooled connections. |
+| `keepalive_requests`, `keepalive_time`, `zone` | upstream | — | Accepted, no effect. Any other directive in `upstream` is rejected. |
+
+## FastCGI
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `fastcgi_pass <host:port>;` | loc, if | — | FastCGI application (TCP). |
+| `fastcgi_param <name> <value> [if_not_empty];` | http, server, loc | — | Parameter sent to the application. Request headers are sent as `HTTP_*`. |
+| `fastcgi_index <file>;` | http, server, loc | — | Appended to URIs ending in `/` for `$fastcgi_script_name`. |
+| `fastcgi_split_path_info <regex>;` | http, server, loc | — | Sets `$fastcgi_script_name` and `$fastcgi_path_info` from two captures. |
+| `fastcgi_hide_header <name>;` | http, server, loc | `Status X-Accel-*` | Hide a response header. |
+| `fastcgi_connect_timeout`, `fastcgi_read_timeout`, `fastcgi_send_timeout <time>;` | http, server, loc | `60s` | Timeouts. |
+| `fastcgi_cache`, `fastcgi_cache_*`, `fastcgi_no_cache`, `fastcgi_ignore_headers` | | | See [Cache](#cache). |
+
+## Static files
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `root <path>;` | http, server, loc, if | `/usr/share/hitechcloud-edge/html` | Document root. |
+| `alias <path>;` | loc | — | Replace the location prefix by a path. |
+| `index <file>…;` | http, server, loc | `index.html` | Files tried for URIs ending in `/`. |
+| `default_type <mime>;` | http, server, loc | `text/plain` | Type for unknown extensions. |
+| `types { <mime> <ext>…; }` | http, loc | built-in table | Extension → MIME type table. |
+| `expires off \| epoch \| max \| [-][modified ]<time>;` | http, server, loc, if | `off` | `Expires` and `Cache-Control` for 2xx/3xx responses. |
+| `charset <name> \| off;` | http, server, loc, if | `off` | Append `; charset=` to `charset_types` responses. |
+| `charset_types <mime>…;` | http, server, loc | `text/html text/xml text/plain text/vnd.wap.wml application/javascript application/rss+xml` | Types that get the charset. |
+| `stub_status;` | loc | — | Plain-text counters (active connections, accepts, requests). |
+
+Static responses support `GET`, `HEAD` and `POST`, single-range `Range` requests, `ETag`/`Last-Modified` and 304.
+
+## Response headers and body filters
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `add_header <name> <value> [always];` | http, server, loc, if | — | Add a response header for 200, 201, 204, 206, 301, 302, 303, 304, 307, 308 (any status with `always`). Empty value = not added. |
+| `gzip on \| off;` | http, server, loc, if | `off` | Compress responses (gzip only) with status 200/403/404. |
+| `gzip_types <mime>… \| *;` | http, server, loc | `text/html` | Types to compress (`text/html` is always included). |
+| `gzip_comp_level <1-9>;` | http, server, loc | `1` | Compression level. |
+| `gzip_min_length <bytes>;` | http, server, loc | `20` | Minimum `Content-Length`. |
+| `gzip_proxied off \| any …;` | http, server, loc | `off` | Requests with `Via` are compressed only with `any`. |
+| `gzip_vary on \| off;` | http, server, loc | `off` | Add `Vary: Accept-Encoding`. |
+| `sub_filter <string> <replacement>;` | http, server, loc | — | Case-insensitive literal replacement in response bodies (not encoded). |
+| `sub_filter_once on \| off;` | http, server, loc | `on` | Replace only the first occurrence of each string. |
+| `sub_filter_types <mime>…;` | http, server, loc | `text/html` | Types processed by `sub_filter`. |
+| `sub_filter_last_modified on \| off;` | http, server, loc | `off` | Keep `Last-Modified` (otherwise removed and `ETag` made weak). |
+
+Every response carries `Server: hitechcloud-edge` (no version) and `Date`. Gzip-compressed static files are kept in a
+64 MiB in-memory cache (variants up to 2 MiB) so each file is compressed once per modification.
+
+## Cache
+
+`<p>` is `proxy` or `fastcgi`. See [Caching](caching.md).
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `<p>_cache_path <path> keys_zone=<name>:<size> [levels=1:2] [max_size=<size>] [inactive=<time>];` | http | `levels=1:2 max_size=1g inactive=10m` | Declare a cache zone. Files are stored in `/var/cache/hitechcloud-edge/<name>/` whatever `<path>` says. |
+| `<p>_cache <zone> \| off;` | http, server, loc | `off` | Enable a zone (variables allowed). |
+| `<p>_cache_key <string>;` | http, server, loc | `$scheme$proxy_host$request_uri` | Cache key. |
+| `<p>_cache_valid [<code>… \| any] <time>;` | http, server, loc | — | Validity per status; without codes: 200, 301, 302. |
+| `<p>_cache_methods <method>…;` | http, server, loc | `GET HEAD` | Cacheable methods (`HEAD` uses the `GET` entry). |
+| `<p>_cache_bypass <string>…;` | http, server, loc | — | Do not take the response from the cache when a value is non-empty and not `0`. |
+| `<p>_no_cache <string>…;` | http, server, loc | — | Do not store the response when a value is non-empty and not `0`. |
+| `<p>_ignore_headers <name>…;` | http, server, loc | — | Ignore `X-Accel-Expires`, `Cache-Control`, `Expires`, `Set-Cookie`, `Vary` from the upstream. |
+| `<p>_cache_use_stale <cond>…;` | http, server, loc | `off` | Serve a stale entry on `error`, `timeout`, `invalid_header`, `updating`, `http_500`, `http_502`, `http_503`, `http_504`. |
+| `<p>_cache_lock on \| off;` | http, server, loc | `off` | One request fills a missing entry, others wait. |
+| `<p>_cache_lock_timeout <time>;` | http, server, loc | `5s` | Maximum wait for the lock. |
+| `<p>_cache_background_update on \| off;` | http, server, loc | `off` | Used by `fastcgi_cache` with `updating`; `proxy_cache` refreshes within the request that found the stale entry. |
+| `<p>_cache_revalidate on \| off;` | http, server, loc | `off` | Accepted, no effect yet. |
+
+## Rate and connection limits
+
+See [Rate limiting](rate-limiting.md).
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `limit_req_zone <key> zone=<name>:<size> rate=<n>r/s \| <n>r/m [sync];` | http | — | Request rate zone (`sync` accepted, no effect). |
+| `limit_req zone=<name> [burst=<n>] [nodelay \| delay=<n>];` | http, server, loc, if | — | Apply a request limit. |
+| `limit_req_status <code>;` | http, server, loc | `503` | Status for rejected requests. |
+| `limit_req_dry_run on \| off;` | http, server, loc | `off` | Count and log only. |
+| `limit_conn_zone <key> zone=<name>:<size>;` | http | — | Concurrent request zone. |
+| `limit_conn <zone> <n>;` | http, server, loc, if | — | Apply a concurrency limit. |
+| `limit_conn_status <code>;` | http, server, loc | `503` | Status for rejected requests. |
+| `limit_conn_dry_run on \| off;` | http, server, loc | `off` | Count and log only. |
+
+## WAF
+
+See [WAF and firewall rules](waf.md).
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `modsecurity on \| off;` | http, server, loc, if | `off` | Inspect requests with ModSecurity v3. Rejected by `-t` in builds without ModSecurity. |
+| `modsecurity_rules_file <file>;` | http, server, loc | — | Load a rules file (e.g. OWASP CRS setup). |
+| `modsecurity_rules '<rules>';` | http, server, loc | — | Inline rules. |
+| `modsecurity_rules_remote` | — | — | Rejected (not supported). |
+
+## Logging
+
+See [Logging](logging.md).
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `log_format <name> [escape=default \| json \| none] <string>…;` | http | `combined` predefined | Access log format. |
+| `access_log <path> [<format>] [if=<condition>] \| off;` | http, server, loc, if | `/var/log/hitechcloud-edge/access.log combined` | Access log file (variables allowed in the path); buffered parameters (`buffer=`, `flush=`, `gzip`) are accepted, no effect. |
+
+## TLS
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `ssl_certificate <file>;` | http, server | — | PEM certificate chain; repeatable (paired in order with keys). |
+| `ssl_certificate_key <file>;` | http, server | — | PEM private key. |
+| `ssl_protocols <TLSv1.2 \| TLSv1.3>…;` | http, server | `TLSv1.2 TLSv1.3` | Allowed versions. |
+| `ssl_verify_client off \| on \| optional;` | http, server | `off` | Client certificate verification (any value other than `off` and `on` behaves like `optional`). |
+| `ssl_client_certificate <file>;` | http, server | — | CA certificates for client verification (required with `ssl_verify_client`). |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_*`, `ssl_stapling*`, `ssl_dhparam` | — | — | Accepted, no effect (fixed modern policy, see [Configuration](configuration.md#tls)). |

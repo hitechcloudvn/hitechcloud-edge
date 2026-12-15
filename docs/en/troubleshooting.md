@@ -1,0 +1,77 @@
+# Troubleshooting / FAQ
+
+> Tiếng Việt: [../vi/troubleshooting.md](../vi/troubleshooting.md)
+
+## First steps
+
+1. `sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf` — does the configuration load?
+2. `systemctl status hitechcloud-edge` and `tail -n 100 /var/log/hitechcloud-edge/daemon.log` — start-up errors,
+   upstream errors, limit rejections.
+3. `curl -sv -o /dev/null --resolve example.com:443:127.0.0.1 https://example.com/` — test the host locally, bypassing
+   DNS and CDNs.
+4. `curl -s 127.0.0.1:9180/metrics | grep hitechcloud_edge_` — counters (if `--metrics` is set).
+
+To see more detail temporarily, run a test instance with `RUST_LOG=info` (or `debug`) and `--port-offset` (see
+[Operations](operations.md#running-a-test-instance-next-to-production)).
+
+## Configuration check messages
+
+| Message | Cause / fix |
+|---|---|
+| `no "http" block` | the file has no `http { }` |
+| `"http" directive is duplicate` | two `http` blocks (often through `include`) |
+| `invalid number of arguments in "…"` | wrong argument count — see the [Directive reference](directives.md) |
+| `host not found in upstream "…"` | a `server` or `proxy_pass` host name cannot be resolved at load time |
+| `"…" is not supported in upstream` | a directive or method (`hash`, `random`…) not implemented in `upstream` |
+| `invalid parameter "…"` | unknown parameter in `server` of an upstream, `limit_req_zone`, `rewrite` flag… |
+| `geo "ranges" is not supported` / `geoip2 source= is not supported` | unsupported options; remove them |
+| `modsecurity_rules_remote is not supported` | download the rules and use `modsecurity_rules_file` |
+| `"modsecurity on": this build of hitechcloud-edge has no ModSecurity support` | musl/macOS/FreeBSD binary or a build with `--no-default-features`; use a glibc package or remove `modsecurity on` |
+| `invalid value "…" in "log_timezone"` | only `local` and `utc` |
+| `firewall rules: <file>:<line>: …` | syntax error in a `.rules` file |
+| a typo in a directive name is not reported | unknown directives are ignored — compare with the reference, use `-t --stats` |
+
+## Behaviour questions
+
+**A directive seems to have no effect.** It may be one that is accepted and ignored (see the [Directive
+reference](directives.md)), or it is hidden by inheritance: one `add_header`, `proxy_set_header` or `error_page`
+at an inner level replaces all of them from outer levels.
+
+**All traffic of a `least_conn` upstream goes to the first peer.** Known limitation in 1.3.2: ties are not
+rotated. Use the default round-robin or see [Configuration](configuration.md#upstreams-and-load-balancing).
+
+**502 Bad Gateway.** No peer could be reached (connection refused, DNS changed after start — host names are resolved
+at load time, so reload after a backend address change). Check `upstream … failed` lines in the daemon log and
+`hitechcloud_edge_upstream_peer_healthy`.
+
+**504 Gateway Timeout.** The upstream did not answer within `proxy_read_timeout` / `proxy_header_timeout`
+(default 60 s for reads). Raise the timeout for slow endpoints only.
+
+**413 Request Entity Too Large.** `client_max_body_size` (default 1 MiB). Set it in the server or location.
+
+**Headers with underscores disappear.** Default behaviour; set `underscores_in_headers on;` in the server.
+
+**The client IP in logs is the CDN's.** Configure `set_real_ip_from` + `real_ip_header` or a CDN list in
+`/etc/hitechcloud-edge/cdn-ips.d/` (see [Configuration](configuration.md#real-client-address-and-cdn-lists)).
+
+**`X-Cache` is always MISS or BYPASS.** The response has `Set-Cookie`, `Cache-Control: private/no-store` (use
+`proxy_ignore_headers Cache-Control`), a bypass variable is set, the method is not GET/HEAD, or no lifetime matched
+(`proxy_cache_valid`). See [Caching](caching.md#what-is-stored).
+
+**Browsers do not use HTTP/3.** The server never adds `Alt-Svc` itself; add it with `add_header … always`, open UDP 443
+in both directions, and make sure the server has no `ssl_verify_client`.
+
+**Reload took effect but old behaviour persists for some clients.** Long-lived connections stay on the old
+process until they end or `--grace` (30 s) expires.
+
+**Port already in use at start.** Another server is bound to 80/443, or an old instance is still running. `ss -ltnp
+'( sport = :80 or sport = :443 )'`.
+
+**Is `--help` safe to run on a production host?** From 1.3.2 on, `--help` and `--version` only print text. With older
+binaries use only `-t` to inspect a host.
+
+## Getting help
+
+Search existing issues on GitHub, then open one with the version (`hitechcloud-edge --version`), the platform, the
+smallest configuration that reproduces the problem (with example names and addresses) and the relevant log lines.
+Security problems: see [SECURITY.md](../../SECURITY.md) — do not open a public issue.

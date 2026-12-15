@@ -1,0 +1,92 @@
+# Migration
+
+> Tiếng Việt: [../vi/migration.md](../vi/migration.md)
+
+hitechcloud-edge reads the familiar block/directive configuration style (`http { server { location … } }`), so
+most existing configurations of that style can be moved with small changes. This page explains how to do it safely.
+
+## 1. Copy the configuration
+
+Put the configuration under `/etc/hitechcloud-edge/` with the main file named `hitechcloud-edge.conf`:
+
+```sh
+sudo mkdir -p /etc/hitechcloud-edge
+sudo cp -a /path/to/old/config/. /etc/hitechcloud-edge/
+sudo mv /etc/hitechcloud-edge/<old-main-file>.conf /etc/hitechcloud-edge/hitechcloud-edge.conf
+```
+
+Relative paths (`include conf.d/*.conf`, `ssl/…`) are resolved from `/etc/hitechcloud-edge/`. Search the files for
+absolute paths that point to the old location (includes, certificates, password files, log files, MIME types,
+FastCGI parameter files) and update them.
+
+## 2. Inventory the directives
+
+```sh
+sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf --stats
+```
+
+`--stats` prints how many times each directive appears. Compare the list with the
+[Directive reference](directives.md):
+
+- directives **listed** there work as documented;
+- directives listed as **accepted, no effect** need no change, but the behaviour they configured is either built in
+  (TLS policy, upstream retry policy) or not available;
+- directives **not listed** are ignored silently — decide for each one whether its behaviour matters.
+
+Things to look for in particular:
+
+| Old setting | In hitechcloud-edge |
+|---|---|
+| `worker_processes`, `worker_connections`, `pid`, `error_log` | command-line options `--threads`, `--pid`, `--error-log`; `RUST_LOG` for the level |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | fixed modern policy (AEAD only, post-quantum key exchange first, no session tickets) |
+| `proxy_ssl_verify on` | not available: upstream certificates are not verified; pin keys with `proxy_ssl_trusted_public_key` or keep upstream TLS on trusted networks |
+| `proxy_next_upstream …` | fixed: connection errors and timeouts move to the next peer |
+| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | buffering is automatic; the buffered path is used for WAF, error interception and cache |
+| `hash`, `random`, `server … resolve` in `upstream` | rejected — use round-robin, `ip_hash` or `least_conn` (mind its tie-break limitation) |
+| `geo` with `ranges`/`proxy`, `geoip2 … source=` | rejected |
+| `listen … proxy_protocol` | accepted but the PROXY header is not read |
+| `ssl_stapling`, `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | not applicable or not available |
+| `proxy_cache_path /some/dir …` | files always go to `/var/cache/hitechcloud-edge/<zone>/` |
+| `access_log … buffer= flush=` | lines are always batched and flushed every second |
+| log reopening signal in `postrotate` | not needed: files are reopened when their inode changes |
+| built-in server name/version tokens | `Server: hitechcloud-edge` without version; `$edge_version` holds the version |
+
+## 3. Check and run in parallel
+
+```sh
+sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf
+sudo hitechcloud-edge serve -c /etc/hitechcloud-edge/hitechcloud-edge.conf --port-offset 10000 \
+     --pid /run/hitechcloud-edge-test.pid --upgrade-sock /run/hitechcloud-edge-test.sock --metrics 127.0.0.1:19180
+```
+
+With `--port-offset 10000` every listener moves (80 → 10080, 443 → 10443) so the new server runs next to the old one.
+Compare responses host by host:
+
+```sh
+for h in example.com www.example.com api.example.com; do
+  for p in / /robots.txt /missing-page; do
+    a=$(curl -sk -o /dev/null -w '%{http_code} %{size_download}' --resolve $h:443:127.0.0.1 https://$h$p)
+    b=$(curl -sk -o /dev/null -w '%{http_code} %{size_download}' --resolve $h:10443:127.0.0.1 https://$h:10443$p)
+    [ "$a" = "$b" ] || echo "DIFF $h$p: old=$a new=$b"
+  done
+done
+```
+
+Also compare headers (`curl -skI`), redirects, error pages, authentication, rate limits (with `*_dry_run on`
+first) and logs.
+
+## 4. Switch over
+
+1. Stop and disable the old server (ports 80/443 must be free).
+2. `sudo systemctl enable --now hitechcloud-edge`.
+3. Watch `daemon.log`, the access logs and `/metrics`.
+
+The interruption is the time between stopping the old server and the new one listening (a few seconds; more if
+large ModSecurity rule sets are loaded). Keep the old server installed until you are confident, so that switching
+back is "stop hitechcloud-edge, start the old server".
+
+## 5. Update tooling
+
+Scripts that called the old server's check or reload commands must use
+`hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf` and `systemctl reload hitechcloud-edge`.
+`logrotate` rules no longer need a `postrotate` signal. Monitoring should read `/metrics`.
