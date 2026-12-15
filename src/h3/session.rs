@@ -54,14 +54,33 @@ pub struct H3Session {
 
 /// Request header from the h3 request: version HTTP/3, `Host` from `:authority` when the client sent none
 /// (H1 upstreams and the engine's `$host` need it; HTTP/3 clients normally send only `:authority`).
+///
+/// Ambiguous authorities are rejected (RFC 9114 §4.3.1, same rules as the HTTP/1.1 and HTTP/2
+/// listeners; upstream advisory GHSA-mgg9-6xw2-jfgp): `Host` and `:authority` that differ (the virtual
+/// host is chosen by `Host` while ModSecurity and the upstream would see `:authority`), several `Host`
+/// fields, userinfo, or no authority at all.
 pub fn request_header(req: http::Request<()>) -> Result<RequestHeader> {
     let (mut parts, _) = req.into_parts();
     parts.version = http::Version::HTTP_3;
-    if !parts.headers.contains_key(header::HOST) {
-        if let Some(a) = parts.uri.authority() {
-            let v = HeaderValue::from_str(a.as_str()).or_err(ErrorType::InvalidHTTPHeader, "invalid :authority")?;
+    let mut hosts = parts.headers.get_all(header::HOST).iter();
+    let (host, duplicate) = (hosts.next().cloned(), hosts.next().is_some());
+    if duplicate {
+        return Error::e_explain(ErrorType::InvalidHTTPHeader, "multiple Host header fields");
+    }
+    let authority = parts.uri.authority().map(|a| a.as_str().to_string());
+    if host.as_ref().is_some_and(|h| h.as_bytes().contains(&b'@')) || authority.as_ref().is_some_and(|a| a.contains('@')) {
+        return Error::e_explain(ErrorType::InvalidHTTPHeader, "userinfo in authority");
+    }
+    match (host, authority) {
+        (Some(h), Some(a)) if h.as_bytes() != a.as_bytes() => {
+            return Error::e_explain(ErrorType::InvalidHTTPHeader, "Host header differs from :authority");
+        }
+        (Some(_), _) => {}
+        (None, Some(a)) => {
+            let v = HeaderValue::from_str(&a).or_err(ErrorType::InvalidHTTPHeader, "invalid :authority")?;
             parts.headers.insert(header::HOST, v);
         }
+        (None, None) => return Error::e_explain(ErrorType::InvalidHTTPHeader, "missing :authority and Host"),
     }
     Ok(RequestHeader::from(parts))
 }
@@ -440,9 +459,28 @@ mod tests {
     }
 
     #[test]
-    fn explicit_host_kept() {
+    fn matching_host_kept() {
+        let req = http::Request::builder().method("GET").uri("https://a.example/").header("host", "a.example").body(()).unwrap();
+        assert_eq!(request_header(req).unwrap().headers.get("host").unwrap(), "a.example");
+    }
+
+    #[test]
+    fn ambiguous_authority_rejected() {
+        // Host differs from :authority (vhost by Host, WAF / upstream by :authority).
         let req = http::Request::builder().method("GET").uri("https://a.example/").header("host", "b.example").body(()).unwrap();
-        assert_eq!(request_header(req).unwrap().headers.get("host").unwrap(), "b.example");
+        assert!(request_header(req).is_err());
+        // Two Host fields.
+        let req = http::Request::builder().method("GET").uri("/").header("host", "a.example").header("host", "b.example").body(()).unwrap();
+        assert!(request_header(req).is_err());
+        // Userinfo.
+        let req = http::Request::builder().method("GET").uri("/").header("host", "u@a.example").body(()).unwrap();
+        assert!(request_header(req).is_err());
+        // Neither :authority nor Host.
+        let req = http::Request::builder().method("GET").uri("/").body(()).unwrap();
+        assert!(request_header(req).is_err());
+        // Host alone (no :authority) is accepted.
+        let req = http::Request::builder().method("GET").uri("/").header("host", "a.example").body(()).unwrap();
+        assert_eq!(request_header(req).unwrap().headers.get("host").unwrap(), "a.example");
     }
 
     #[test]

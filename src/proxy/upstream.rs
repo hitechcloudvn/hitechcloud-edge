@@ -220,33 +220,28 @@ impl Upstream {
                     Some(cands[0].clone())
                 }
                 Method::LeastConn => {
-                    // Fewest active connections relative to weight; ties → weighted round-robin among them.
-                    let best = cands
-                        .iter()
-                        .min_by(|a, b| {
-                            let x = a.active.load(Ordering::Relaxed) as i128 * b.weight as i128;
-                            let y = b.active.load(Ordering::Relaxed) as i128 * a.weight as i128;
-                            x.cmp(&y)
-                        })
-                        .expect("non-empty");
-                    Some((*best).clone())
-                }
-                _ => {
-                    // Smooth weighted round-robin.
-                    let total: i64 = cands.iter().map(|p| p.weight).sum();
-                    let mut best: Option<&Arc<Peer>> = None;
-                    let mut best_w = i64::MIN;
+                    // Fewest active connections relative to weight; ties → smooth weighted round-robin among
+                    // the tied peers (a plain minimum always returned the first peer when idle, so one peer
+                    // took nearly all requests under light load).
+                    let load = |p: &Arc<Peer>| (p.active.load(Ordering::Relaxed) as i128, p.weight.max(1) as i128);
+                    let mut tied: Vec<&Arc<Peer>> = Vec::with_capacity(cands.len());
+                    let mut best: Option<(i128, i128)> = None;
                     for p in &cands {
-                        let w = p.current_weight.fetch_add(p.weight, Ordering::Relaxed) + p.weight;
-                        if w > best_w {
-                            best_w = w;
-                            best = Some(p);
+                        let (a, w) = load(p);
+                        match best {
+                            // a / w < ba / bw  ⇔  a * bw < ba * w
+                            Some((ba, bw)) if a * bw > ba * w => {}
+                            Some((ba, bw)) if a * bw == ba * w => tied.push(p),
+                            _ => {
+                                best = Some((a, w));
+                                tied.clear();
+                                tied.push(p);
+                            }
                         }
                     }
-                    let b = best.expect("non-empty");
-                    b.current_weight.fetch_sub(total, Ordering::Relaxed);
-                    Some(b.clone())
+                    Some(swrr(&tied))
                 }
+                _ => Some(swrr(&cands)),
             }
         };
         pick(false).or_else(|| pick(true)).or_else(|| {
@@ -255,6 +250,23 @@ impl Upstream {
             self.peers.iter().filter(|p| !p.down && !exclude.contains(&p.addr)).min_by_key(|p| p.active.load(Ordering::Relaxed)).cloned()
         })
     }
+}
+
+/// Smooth weighted round-robin over `cands` (non-empty).
+fn swrr(cands: &[&Arc<Peer>]) -> Arc<Peer> {
+    let total: i64 = cands.iter().map(|p| p.weight).sum();
+    let mut best: Option<&Arc<Peer>> = None;
+    let mut best_w = i64::MIN;
+    for p in cands {
+        let w = p.current_weight.fetch_add(p.weight, Ordering::Relaxed) + p.weight;
+        if w > best_w {
+            best_w = w;
+            best = Some(p);
+        }
+    }
+    let b = best.expect("non-empty");
+    b.current_weight.fetch_sub(total, Ordering::Relaxed);
+    b.clone()
 }
 
 /// All upstreams: named groups + implicit ones created for `proxy_pass host:port`.
@@ -348,6 +360,28 @@ mod tests {
         assert!(!p1.usable());
         let ip: IpAddr = "1.2.3.4".parse().unwrap();
         assert_eq!(u.select(ip, &[]).unwrap().addr.port(), 2);
+    }
+
+    #[test]
+    fn least_conn_ties_rotate() {
+        // Idle peers (all tied): requests spread over every peer instead of always the first one.
+        let u = up("upstream a { least_conn; server 127.0.0.1:1; server 127.0.0.1:2; server 127.0.0.1:3; server 127.0.0.1:4; }");
+        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        let mut seen = std::collections::HashMap::new();
+        for _ in 0..8 {
+            *seen.entry(u.select(ip, &[]).unwrap().addr.port()).or_insert(0) += 1;
+        }
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.values().all(|n| *n == 2), "{seen:?}");
+        // A busy peer is avoided; the remaining idle ones still rotate.
+        u.peers[0].active.store(5, Ordering::Relaxed);
+        let picks: Vec<u16> = (0..6).map(|_| u.select(ip, &[]).unwrap().addr.port()).collect();
+        assert!(!picks.contains(&1), "{picks:?}");
+        assert!([2, 3, 4].iter().all(|p| picks.contains(p)), "{picks:?}");
+        // Weights: 1 active on weight 2 equals 0.5 per weight → the idle weight-1 peer wins.
+        let w = up("upstream b { least_conn; server 127.0.0.1:1 weight=2; server 127.0.0.1:2; }");
+        w.peers[0].active.store(1, Ordering::Relaxed);
+        assert_eq!(w.select(ip, &[]).unwrap().addr.port(), 2);
     }
 
     #[test]

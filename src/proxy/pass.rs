@@ -204,6 +204,25 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
 
 const HOP: &[&str] = &["connection", "keep-alive", "te", "transfer-encoding", "proxy-connection", "trailer"];
 
+/// At most this many `Connection` options are honoured (bounded work per request).
+const MAX_CONNECTION_OPTIONS: usize = 32;
+
+/// Fields the client nominated as connection-specific in its `Connection` header (RFC 9110 §7.6.1): a
+/// proxy must not forward them (upstream advisory GHSA-vx4q-2c55-cvmg). `upgrade` stays forwarded
+/// (websocket handshakes without an explicit `proxy_set_header Upgrade`, as before); the standard
+/// hop-by-hop fields are dropped anyway. Lowercase names.
+fn connection_nominated(client: &RequestHeader) -> Vec<String> {
+    client
+        .headers
+        .get_all("connection")
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+        .map(|t| String::from_utf8_lossy(t.trim_ascii()).to_ascii_lowercase())
+        .filter(|t| !t.is_empty() && t != "upgrade" && t != "close" && !HOP.contains(&t.as_str()))
+        .take(MAX_CONNECTION_OPTIONS)
+        .collect()
+}
+
 /// Builds the upstream request from the client request header.
 pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &RequestHeader) -> Result<RequestHeader, String> {
     let mut req = RequestHeader::build(ctx.method.as_str(), t.request_uri.as_bytes(), None).map_err(|e| e.to_string())?;
@@ -231,10 +250,11 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
         }
     }
     if pass_headers {
+        let nominated = connection_nominated(client);
         let mut cookie_done = false;
         for (name, value) in client.headers.iter() {
             let ln = name.as_str();
-            if HOP.contains(&ln) || ln == "content-length" || sets.iter().any(|(n, _)| n.eq_ignore_ascii_case(ln)) {
+            if HOP.contains(&ln) || ln == "content-length" || nominated.iter().any(|n| n == ln) || sets.iter().any(|(n, _)| n.eq_ignore_ascii_case(ln)) {
                 continue;
             }
             if ln == "cookie" {
@@ -385,5 +405,16 @@ mod tests {
     fn escaping() {
         assert_eq!(escape_uri("/a b/ü?#%"), "/a%20b/%C3%BC%3F%23%25");
         assert_eq!(escape_uri("/x-y_z.~:@!$&'()*+,;="), "/x-y_z.~:@!$&'()*+,;=");
+    }
+
+    #[test]
+    fn connection_nominated_fields() {
+        let mut c = RequestHeader::build("GET", b"/", None).unwrap();
+        c.append_header("Connection", "keep-alive, X-Private-Hop").unwrap();
+        c.append_header("Connection", " Upgrade ,x-other ,, close").unwrap();
+        assert_eq!(connection_nominated(&c), vec!["x-private-hop".to_string(), "x-other".to_string()]);
+        let mut many = RequestHeader::build("GET", b"/", None).unwrap();
+        many.append_header("Connection", (0..100).map(|i| format!("x-{i}")).collect::<Vec<_>>().join(",")).unwrap();
+        assert_eq!(connection_nominated(&many).len(), MAX_CONNECTION_OPTIONS);
     }
 }
