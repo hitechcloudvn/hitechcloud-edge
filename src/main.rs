@@ -1,5 +1,6 @@
 //! hitechcloud-edge — HiTechCloud edge proxy on Pingora, running the classic-syntax configuration.
 
+mod acme;
 mod auth;
 mod cache;
 mod cdn;
@@ -15,6 +16,7 @@ mod h3;
 mod limit;
 mod log;
 mod metrics;
+mod mods;
 mod proxy;
 mod proxyproto;
 mod server;
@@ -93,7 +95,7 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
             }
             let Some(vh) = conf::model::VirtualHosts::new(l.addr, true, servers) else { continue };
             let vh = Arc::new(vh);
-            let tls = match tls::QuicTls::build(vh.clone(), &rt.http.directives) {
+            let tls = match tls::QuicTls::build(vh.clone(), &rt.http.directives, rt.acme.as_deref()) {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("hitechcloud-edge: [emerg] {e} (listen {} quic)", l.addr);
@@ -135,7 +137,7 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
         }
         so.tcp_fastopen = Some(256);
         if l.ssl && !plain_tls {
-            match tls::acceptor(vh.clone(), &rt.http.directives, l.http2) {
+            match tls::acceptor(vh.clone(), &rt.http.directives, l.http2, rt.acme.clone()) {
                 Ok(acc) => svc.add_tls_with_settings(&addr.to_string(), Some(so), pingora::listeners::tls::TlsSettings::from_acceptor(acc)),
                 Err(e) => {
                     eprintln!("hitechcloud-edge: [emerg] {e} (listen {})", l.addr);
@@ -393,6 +395,9 @@ impl pingora::services::background::BackgroundService for Startup {
             });
         }
         metrics::READY.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(a) = &self.rt.acme {
+            tokio::spawn(acme::run(a.clone(), shutdown.clone()));
+        }
         let ups = self.rt.upstreams.clone();
         tokio::select! {
             _ = ups.clone().health_loop() => {}

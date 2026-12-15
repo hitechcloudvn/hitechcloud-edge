@@ -52,6 +52,8 @@ pub struct Runtime {
     pub hostname: String,
     /// Provisioned modules and their per-location hook pipelines.
     pub ext: crate::ext::Extensions,
+    /// Automatic certificates (`acme`), when any server uses them.
+    pub acme: Option<std::sync::Arc<crate::acme::Acme>>,
 }
 
 impl Runtime {
@@ -79,7 +81,8 @@ impl Runtime {
         let cache_zones = crate::cache::Zones::build(&http.directives)?;
         let limits = crate::limit::Zones::build(&http.directives)?;
         let waf = crate::waf::Rules::build(&http.directives, &http.servers)?;
+        let acme = crate::acme::Acme::build(&http, &|name, params| reg.dns_provider(name, params))?.map(std::sync::Arc::new);
         let ext = crate::ext::Extensions::build(reg, &http, &crate::util::conf_dir(), check_only)?;
-        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext })
+        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext, acme })
     }
 }

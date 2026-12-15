@@ -37,6 +37,9 @@ To see more detail temporarily, run a test instance with `RUST_LOG=info` (or `de
 | `[warn] unknown directive "…" (did you mean "…"?); ignored` | a typo or a directive the edge does not have: fix the name or remove it; `unknown_directives error;` makes it fatal |
 | `[warn] directive "…" is not implemented …; ignored` | a classic directive whose behaviour is not available (for example `proxy_cookie_flags`): reach the goal another way (e.g. let the application set the cookie flags) |
 | `"…" directive is not allowed in … context` | the directive is at a wrong level; for a module directive this is an error |
+| `acme: certificate_failed "…": … order is Invalid: …` | the CA could not validate: the name does not resolve to this host, port 80 (HTTP-01) or 443 (TLS-ALPN-01) is filtered, or the DNS provider failed; check `acme_challenge`, the firewall in front of the host, or use `dns-01`. The next attempt is delayed (1 min … 6 h) |
+| browser warns about a certificate "hitechcloud-edge ACME placeholder" | the real certificate is not issued yet (or every order failed): read the `acme:` lines of the daemon log and `hitechcloud_edge_acme_orders_total` |
+| `pingora_proxy: custom was called on an empty on_custom` (warn) | logged once per TLS-ALPN-01 validation by the CA; harmless |
 
 ## Behaviour questions
 

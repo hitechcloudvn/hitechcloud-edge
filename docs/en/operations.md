@@ -186,6 +186,8 @@ Main metrics (prefix `hitechcloud_edge_`):
 | `firewall_evaluated_total`, `firewall_reload_errors_total`, `firewall_rule_hits_total` | `rule`, `action` | custom firewall rules |
 | `gzip_variant_total` | `result` (`hit`, `miss`) | cached gzip variants of static files |
 | `http3_listeners`, `http3_connections_total`, `http3_connections_active`, `http3_handshake_failures_total`, `http3_retries_total`, `http3_requests_total`, `http3_stream_errors_total` | | HTTP/3 |
+| `module_info`, `module_calls_total`, `module_responses_total`, `module_panics_total` | `module`, … | compiled-in modules and their hooks (see [Modules](extensions.md#metrics)) |
+| `acme_certificate_expiry_timestamp_seconds`, `acme_orders_total`, `acme_issuer` | `certificate`, `result` | automatic certificates (see [ACME](acme.md#metrics)) |
 | `xdp_packets_total`, `xdp_bytes_total` | `class` | XDP counters |
 
 Standard process metrics are included: `process_cpu_seconds_total`, `process_resident_memory_bytes`,

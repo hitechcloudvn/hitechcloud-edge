@@ -170,6 +170,11 @@ Static responses support `GET`, `HEAD` and `POST`, single-range `Range` requests
 | Directive | Context | Default | Description |
 |---|---|---|---|
 | `add_header <name> <value> [always];` | http, server, loc, if | — | Add a response header for 200, 201, 204, 206, 301, 302, 303, 304, 307, 308 (any status with `always`). Empty value = not added. |
+| `header [+\|?\|-]<name> [<value>];` | http, server, loc | — | Response header for every status: set, `+` append, `?` only when missing, `-` remove. Since 1.5.0. See [Headers](headers.md). |
+| `request_header [-]<name> [<value>];` | http, server, loc | — | Set or remove a request header (variables, upstream request, FastCGI). Since 1.5.0. |
+| `cors <origin>… [credentials] [methods=…] [headers=…] [expose=…] [max_age=…];` | http, server, loc | — | CORS: preflight answered by the edge, `Access-Control-*` for allowed origins. Since 1.5.0. |
+| `security_headers [strict] [hsts=<s>\|off] [hsts_subdomains] [hsts_preload];` | http, server, loc | — | `nosniff`, `Referrer-Policy`, `X-Frame-Options`, HSTS on HTTPS (+ COOP, Permissions-Policy with `strict`). Since 1.5.0. |
+| `alt_svc auto \| off \| "<value>";` | http, server, loc | `off` | `Alt-Svc` header advertising HTTP/3 (`auto`: port of `listen … quic`). Since 1.5.0. |
 | `gzip on \| off;` | http, server, loc, if | `off` | Compress responses (gzip only) with status 200/403/404. |
 | `gzip_types <mime>… \| *;` | http, server, loc | `text/html` | Types to compress (`text/html` is always included). |
 | `gzip_comp_level <1-9>;` | http, server, loc | `1` | Compression level. |
@@ -249,3 +254,7 @@ See [Logging](logging.md).
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Client certificate verification (any value other than `off` and `on` behaves like `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | CA certificates for client verification (required with `ssl_verify_client`). |
 | `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_*`, `ssl_stapling*`, `ssl_dhparam` | — | — | Accepted, no effect (fixed modern policy, see [Configuration](configuration.md#tls)). |
+| `acme on \| off \| <name>…;` | server | — | Automatic certificate for the server's names (instead of `ssl_certificate`). Since 1.5.0. See [ACME](acme.md). |
+| `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | ACME CA (repeatable, tried in order). |
+| `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | see [ACME](acme.md) | Account contact, storage directory, renewal margin without ARI, key type, event program. |
+| `acme_challenge`, `acme_dns <provider> key=value…`, `acme_dns_propagation` | http, server | `http-01 tls-alpn-01` | Challenge types, DNS provider for `dns-01` (cpanel, cloudflare, rfc2136, exec), propagation wait. |

@@ -109,6 +109,9 @@ pub struct Ctx {
     pub scope_hint: Option<super::phase::Scope>,
     /// Extra response headers set by handlers (WWW-Authenticate, …).
     pub extra_headers: Vec<(String, String)>,
+    /// Request header changes made by modules (`request_header`): lowercase name and new value (empty = removed),
+    /// applied to the upstream request on top of the client's headers.
+    pub req_edits: Vec<(String, String)>,
     /// ModSecurity transaction of this request.
     pub waf: Option<Arc<std::sync::Mutex<crate::waf::Tx>>>,
     /// Request body already read in full (WAF inspection); handlers consume it before the session.
@@ -154,6 +157,7 @@ impl Ctx {
             status_override: None,
             scope_hint: None,
             extra_headers: Vec::new(),
+            req_edits: Vec::new(),
             waf: None,
             prebody: None,
             static_key: None,

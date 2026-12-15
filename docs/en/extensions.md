@@ -47,7 +47,8 @@ supervisor passes `--unknown-directives` to its checks.
 ```
 $ hitechcloud-edge list-modules
 edge-api 0.1
-core	1.5.0	297 directives
+core	1.5.0	308 directives
+http.middleware.headers	1.5.0	api 0.1	crate hitechcloud-edge	header, request_header, cors, security_headers	header request_header cors security_headers
 http.middleware.hello	0.1.0	api 0.1	crate edge-mod-hello	example: response header, direct response	hello_header hello_respond hello_panic
 ```
 
@@ -79,7 +80,11 @@ through `error_page` like any other error.
 
 A hook sees the request through `Exchange`: method, URI, query string, host, scheme, client address (after the
 real IP rules), request headers, every configuration variable (`var("cookie_session")`) and template evaluation
-(`eval("$scheme://$host$request_uri")`).
+(`eval("$scheme://$host$request_uri")`). Since the M2 milestone it can also change request headers
+(`set_request_header`: seen by variables, the upstream request and FastCGI), and a module can provide DNS providers
+for ACME DNS-01 (`Module::dns_provider`, trait `DnsProvider`; see [ACME](acme.md)). The built-in headers module
+(`header`, `request_header`, `cors`, `security_headers`; see [Headers](headers.md)) is written with this API and is
+listed by `list-modules` as `http.middleware.headers`.
 
 **Failures are contained.** A panic in a hook is caught: the request gets 500 (`on_access`) or keeps the headers
 set so far (`on_response_headers`), the error log names the module, and `hitechcloud_edge_module_panics_total`

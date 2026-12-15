@@ -47,7 +47,8 @@ hoặc trên dòng lệnh, ưu tiên hơn directive: `hitechcloud-edge -t --unkn
 ```
 $ hitechcloud-edge list-modules
 edge-api 0.1
-core	1.5.0	297 directives
+core	1.5.0	308 directives
+http.middleware.headers	1.5.0	api 0.1	crate hitechcloud-edge	header, request_header, cors, security_headers	header request_header cors security_headers
 http.middleware.hello	0.1.0	api 0.1	crate edge-mod-hello	example: response header, direct response	hello_header hello_respond hello_panic
 ```
 
@@ -79,7 +80,11 @@ mọi lỗi khác.
 
 Hook nhìn request qua `Exchange`: phương thức, URI, query string, host, scheme, địa chỉ client (sau luật real IP),
 header của request, mọi biến cấu hình (`var("cookie_session")`) và đánh giá template
-(`eval("$scheme://$host$request_uri")`).
+(`eval("$scheme://$host$request_uri")`). Từ mốc M2, hook còn đổi được header của request (`set_request_header`: có
+hiệu lực với biến, request tới upstream và FastCGI), và module có thể cung cấp nhà cung cấp DNS cho ACME DNS-01
+(`Module::dns_provider`, trait `DnsProvider`; xem [ACME](acme.md)). Module header có sẵn (`header`, `request_header`,
+`cors`, `security_headers`; xem [Header](headers.md)) được viết bằng chính API này và hiện trong `list-modules` với tên
+`http.middleware.headers`.
 
 **Lỗi được khoanh vùng.** Panic trong hook bị bắt lại: request nhận 500 (`on_access`) hoặc giữ các header đã đặt
 đến lúc đó (`on_response_headers`), log lỗi ghi tên module, và `hitechcloud_edge_module_panics_total` đếm lại. Tiến

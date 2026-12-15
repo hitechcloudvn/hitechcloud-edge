@@ -29,12 +29,19 @@ pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(p)
 }
 
+/// Certificates of one virtual host: files (`ssl_certificate`) or the slot of an ACME-managed certificate.
 #[derive(Debug)]
-struct MultiCert(Vec<Arc<CertifiedKey>>);
+enum MultiCert {
+    Files(Vec<Arc<CertifiedKey>>),
+    Acme(Arc<crate::acme::Slot>),
+}
 
 impl MultiCert {
     fn pick(&self, schemes: &[rustls::SignatureScheme]) -> Option<Arc<CertifiedKey>> {
-        self.0.iter().find(|k| k.key.choose_scheme(schemes).is_some()).or_else(|| self.0.first()).cloned()
+        match self {
+            MultiCert::Files(v) => v.iter().find(|k| k.key.choose_scheme(schemes).is_some()).or_else(|| v.first()).cloned(),
+            MultiCert::Acme(slot) => Some(slot.get()),
+        }
     }
 }
 
@@ -58,7 +65,7 @@ pub fn abs(p: &str) -> String {
     crate::util::conf_path(p)
 }
 
-fn load_key(provider: &CryptoProvider, cert: &str, key: &str) -> Result<Arc<CertifiedKey>, String> {
+pub fn load_key(provider: &CryptoProvider, cert: &str, key: &str) -> Result<Arc<CertifiedKey>, String> {
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
         .map_err(|e| format!("cannot load certificate \"{cert}\": {e}"))?
         .collect::<Result<_, _>>()
@@ -72,7 +79,10 @@ fn load_key(provider: &CryptoProvider, cert: &str, key: &str) -> Result<Arc<Cert
 }
 
 /// Certificates (`ssl_certificate` / `ssl_certificate_key` pairs) of one virtual host. Ok(None) without any.
-fn server_certs(server: &Server, http: &[Directive], provider: &CryptoProvider) -> Result<Option<MultiCert>, String> {
+fn server_certs(server: &Arc<Server>, http: &[Directive], provider: &CryptoProvider, acme: Option<&crate::acme::Acme>) -> Result<Option<MultiCert>, String> {
+    if let Some(slot) = acme.and_then(|a| a.slot(server)) {
+        return Ok(Some(MultiCert::Acme(slot)));
+    }
     let certs = dirs(server, http, "ssl_certificate");
     let keys = dirs(server, http, "ssl_certificate_key");
     if certs.is_empty() {
@@ -83,12 +93,18 @@ fn server_certs(server: &Server, http: &[Directive], provider: &CryptoProvider) 
         let k = keys.get(i).or(keys.last()).ok_or_else(|| format!("no \"ssl_certificate_key\" for \"ssl_certificate\" in {}", c.at()))?;
         ck.push(load_key(provider, &abs(c.arg(0).unwrap_or("")), &abs(k.arg(0).unwrap_or("")))?);
     }
-    Ok(Some(MultiCert(ck)))
+    Ok(Some(MultiCert::Files(ck)))
 }
 
 /// ServerConfig for one virtual host. Ok(None) when the server has no certificate.
-pub fn server_config(server: &Server, http: &[Directive], provider: &Arc<CryptoProvider>, h2: bool) -> Result<Option<Arc<ServerConfig>>, String> {
-    let Some(ck) = server_certs(server, http, provider)? else { return Ok(None) };
+pub fn server_config(
+    server: &Arc<Server>,
+    http: &[Directive],
+    provider: &Arc<CryptoProvider>,
+    h2: bool,
+    acme: Option<&crate::acme::Acme>,
+) -> Result<Option<Arc<ServerConfig>>, String> {
+    let Some(ck) = server_certs(server, http, provider, acme)? else { return Ok(None) };
     let protocols: Vec<String> =
         dirs(server, http, "ssl_protocols").first().map(|d| d.args.clone()).unwrap_or_else(|| vec!["TLSv1.2".into(), "TLSv1.3".into()]);
     let mut versions: Vec<&'static rustls::SupportedProtocolVersion> = Vec::new();
@@ -129,12 +145,17 @@ fn http2_on(server: &Server, http: &[Directive], listen_h2: bool) -> bool {
 }
 
 /// Per-SNI selector for one listening socket.
-pub fn acceptor(vh: Arc<VirtualHosts>, http: &[Directive], listen_h2: bool) -> Result<pingora::listeners::tls::Acceptor, String> {
+pub fn acceptor(
+    vh: Arc<VirtualHosts>,
+    http: &[Directive],
+    listen_h2: bool,
+    acme: Option<Arc<crate::acme::Acme>>,
+) -> Result<pingora::listeners::tls::Acceptor, String> {
     let provider = provider();
     let mut configs: HashMap<usize, Arc<ServerConfig>> = HashMap::new();
     let mut first = None;
     for s in &vh.servers {
-        if let Some(c) = server_config(s, http, &provider, http2_on(s, http, listen_h2))? {
+        if let Some(c) = server_config(s, http, &provider, http2_on(s, http, listen_h2), acme.as_deref())? {
             first.get_or_insert_with(|| c.clone());
             configs.insert(Arc::as_ptr(s) as usize, c);
         }
@@ -143,6 +164,12 @@ pub fn acceptor(vh: Arc<VirtualHosts>, http: &[Directive], listen_h2: bool) -> R
     let configs = Arc::new(configs);
     let selector: pingora::listeners::tls::ConfigSelector = Arc::new(move |ch: &ClientHello<'_>| {
         let name = ch.server_name().unwrap_or("").to_ascii_lowercase();
+        // ACME TLS-ALPN-01 validation (RFC 8737): only when the client offers nothing but acme-tls/1
+        if let Some(a) = &acme {
+            if ch.alpn().is_some_and(|mut p| p.next() == Some(crate::acme::ACME_TLS_ALPN) && p.next().is_none()) {
+                return a.alpn_config(&name);
+            }
+        }
         let s = vh.find(&name);
         configs.get(&(Arc::as_ptr(s) as usize)).cloned()
     });
@@ -209,7 +236,7 @@ pub struct QuicTls {
 }
 
 impl QuicTls {
-    pub fn build(vh: Arc<VirtualHosts>, http: &[Directive]) -> Result<QuicTls, String> {
+    pub fn build(vh: Arc<VirtualHosts>, http: &[Directive], acme: Option<&crate::acme::Acme>) -> Result<QuicTls, String> {
         let provider = provider();
         let mut certs = HashMap::new();
         let mut skipped = Vec::new();
@@ -220,7 +247,7 @@ impl QuicTls {
                 skipped.push(s.primary_name.clone());
                 continue;
             }
-            if let Some(c) = server_certs(s, http, &provider)? {
+            if let Some(c) = server_certs(s, http, &provider, acme)? {
                 certs.insert(Arc::as_ptr(s) as usize, c);
             }
         }

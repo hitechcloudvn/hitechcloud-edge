@@ -185,6 +185,8 @@ Các metric chính (tiền tố `hitechcloud_edge_`):
 | `firewall_evaluated_total`, `firewall_reload_errors_total`, `firewall_rule_hits_total` | `rule`, `action` | luật tường lửa tuỳ biến |
 | `gzip_variant_total` | `result` (`hit`, `miss`) | biến thể gzip đã cache của file tĩnh |
 | `http3_listeners`, `http3_connections_total`, `http3_connections_active`, `http3_handshake_failures_total`, `http3_retries_total`, `http3_requests_total`, `http3_stream_errors_total` | | HTTP/3 |
+| `module_info`, `module_calls_total`, `module_responses_total`, `module_panics_total` | `module`, … | module được biên dịch vào và các hook (xem [Module](extensions.md#metrics)) |
+| `acme_certificate_expiry_timestamp_seconds`, `acme_orders_total`, `acme_issuer` | `certificate`, `result` | chứng chỉ tự động (xem [ACME](acme.md#metrics)) |
 | `xdp_packets_total`, `xdp_bytes_total` | `class` | bộ đếm XDP |
 
 Có kèm các metric tiến trình tiêu chuẩn: `process_cpu_seconds_total`, `process_resident_memory_bytes`,

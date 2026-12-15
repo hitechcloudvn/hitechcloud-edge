@@ -170,6 +170,11 @@ Response tĩnh hỗ trợ `GET`, `HEAD` và `POST`, request `Range` một đoạ
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `add_header <name> <value> [always];` | http, server, loc, if | — | Thêm header response cho 200, 201, 204, 206, 301, 302, 303, 304, 307, 308 (mọi mã trạng thái nếu có `always`). Giá trị rỗng = không thêm. |
+| `header [+\|?\|-]<tên> [<giá trị>];` | http, server, loc | — | Header response cho mọi mã trạng thái: đặt, `+` thêm, `?` chỉ khi chưa có, `-` xoá. Từ 1.5.0. Xem [Header](headers.md). |
+| `request_header [-]<tên> [<giá trị>];` | http, server, loc | — | Đặt hoặc xoá header của request (biến, request tới upstream, FastCGI). Từ 1.5.0. |
+| `cors <origin>… [credentials] [methods=…] [headers=…] [expose=…] [max_age=…];` | http, server, loc | — | CORS: edge trả lời preflight, thêm `Access-Control-*` cho origin được phép. Từ 1.5.0. |
+| `security_headers [strict] [hsts=<s>\|off] [hsts_subdomains] [hsts_preload];` | http, server, loc | — | `nosniff`, `Referrer-Policy`, `X-Frame-Options`, HSTS trên HTTPS (+ COOP, Permissions-Policy với `strict`). Từ 1.5.0. |
+| `alt_svc auto \| off \| "<giá trị>";` | http, server, loc | `off` | Header `Alt-Svc` quảng bá HTTP/3 (`auto`: cổng của `listen … quic`). Từ 1.5.0. |
 | `gzip on \| off;` | http, server, loc, if | `off` | Nén response (chỉ gzip) có mã trạng thái 200/403/404. |
 | `gzip_types <mime>… \| *;` | http, server, loc | `text/html` | Các kiểu được nén (`text/html` luôn được bao gồm). |
 | `gzip_comp_level <1-9>;` | http, server, loc | `1` | Mức nén. |
@@ -249,3 +254,7 @@ Xem [Log](logging.md).
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Kiểm tra chứng chỉ client (mọi giá trị khác `off` và `on` đều hoạt động như `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | Chứng chỉ CA để kiểm tra client (bắt buộc khi dùng `ssl_verify_client`). |
 | `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_*`, `ssl_stapling*`, `ssl_dhparam` | — | — | Chấp nhận, không có tác dụng (chính sách hiện đại cố định, xem [Cấu hình](configuration.md#tls)). |
+| `acme on \| off \| <tên>…;` | server | — | Chứng chỉ tự động cho các tên của server (thay `ssl_certificate`). Từ 1.5.0. Xem [ACME](acme.md). |
+| `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | CA ACME (lặp lại được, thử theo thứ tự). |
+| `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | xem [ACME](acme.md) | Liên hệ tài khoản, thư mục lưu trữ, khoảng gia hạn khi không có ARI, loại khoá, chương trình sự kiện. |
+| `acme_challenge`, `acme_dns <provider> key=value…`, `acme_dns_propagation` | http, server | `http-01 tls-alpn-01` | Loại challenge, nhà cung cấp DNS cho `dns-01` (cpanel, cloudflare, rfc2136, exec), thời gian chờ lan truyền. |

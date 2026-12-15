@@ -21,6 +21,8 @@ used in examples. It describes version **1.4.0**.
 | check, reload, upgrade or roll back; read metrics and health endpoints | [Operations](operations.md) |
 | run in a container or on Kubernetes (image, Helm chart, Kustomize, probes, hot reload, ingress controller) | [Kubernetes](kubernetes.md) |
 | add features with modules, build a custom binary (`edge-build`), understand directive warnings | [Modules and custom builds](extensions.md) |
+| get and renew certificates automatically (Let's Encrypt, wildcard through DNS) | [Automatic certificates (ACME)](acme.md) |
+| set or remove response/request headers, CORS, security headers, `Alt-Svc` | [Headers, CORS and security headers](headers.md) |
 | build the binary or the packages myself | [Building from source](building.md) |
 | understand the CI checks and how a release is published | [CI/CD and releases](ci-release.md) |
 | fix an error message or an unexpected behaviour | [Troubleshooting / FAQ](troubleshooting.md) |
