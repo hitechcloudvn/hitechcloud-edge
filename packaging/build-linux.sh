@@ -100,7 +100,9 @@ if [ "$LIBC" = gnu ]; then
   # .deb (Debian/Ubuntu) and .rpm (RHEL/AlmaLinux/Rocky/Fedora/openSUSE) from the same binary
   cargo install -q --locked cargo-deb@"${CARGO_DEB_VERSION:-3.8.0}" cargo-generate-rpm@"${CARGO_GENERATE_RPM_VERSION:-0.21.1}"
   cargo deb --no-build --no-strip --target "$TARGET" --output dist/
-  cargo generate-rpm --target "$TARGET" --output dist/
+  # rpm versions cannot contain '-': a pre-release 1.5.0-alpha.1 becomes 1.5.0~alpha.1 (sorts before 1.5.0)
+  RPM_VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2 | tr '-' '~')
+  cargo generate-rpm --target "$TARGET" --output dist/ --set-metadata "version = \"$RPM_VERSION\""
 fi
 if [ -n "${HOST_UID:-}" ]; then
   chown -R "$HOST_UID" dist target

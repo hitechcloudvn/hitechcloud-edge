@@ -1,6 +1,9 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
-# hitechcloud-edge v1.5.0 (đang phát triển)
+# hitechcloud-edge v1.5.0-alpha.1 (bản thử trước v1.5.0)
+
+Bản thử gồm các mốc M1–M3 của 1.5 (module, ACME, header, nén, xác thực, OpenTelemetry). M4 (proxy stream, admin API,
+event bus, proxy-wasm) sẽ có trong v1.5.0. Chưa khuyến nghị dùng cho production.
 
 **Lưu ý nâng cấp:** việc thử lại sang peer kế tiếp nay có giới hạn mặc định — xem "Thử lại".
 

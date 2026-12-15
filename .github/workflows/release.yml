@@ -306,7 +306,10 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "hitechcloud-edge $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag
+        run: |
+          # a tag with a pre-release part (v1.5.0-alpha.1) is published as a pre-release
+          case "$GITHUB_REF_NAME" in *-*) PRE=--prerelease ;; *) PRE= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "hitechcloud-edge $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag $PRE
       - name: Helm chart to the OCI registry
         # only when the image it references was published
         if: needs.image.result == 'success'

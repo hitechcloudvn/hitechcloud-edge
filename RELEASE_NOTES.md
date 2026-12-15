@@ -1,6 +1,9 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
-# hitechcloud-edge v1.5.0 (in development)
+# hitechcloud-edge v1.5.0-alpha.1 (pre-release of v1.5.0)
+
+Pre-release with the milestones M1–M3 of 1.5 (modules, ACME, headers, compression, authentication, OpenTelemetry).
+M4 (stream proxy, admin API, event bus, proxy-wasm) follows in v1.5.0. Not recommended for production yet.
 
 **Upgrade note:** retries to the next peer are now limited by default — see "Retries".
 
