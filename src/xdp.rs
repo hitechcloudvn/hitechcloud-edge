@@ -113,17 +113,18 @@ mod imp {
             let elf = object::File::parse(super::OBJ).expect("ELF");
             let lic = elf.section_by_name("license").expect("license section").data().unwrap();
             assert_eq!(lic, b"Dual MIT/GPL\0");
-            let mut ebpf = aya::Ebpf::load(super::OBJ).expect("parse");
+            // creating the maps and loading need CAP_BPF: without it the verifier check is skipped (CI runs this
+            // test once more with sudo, see .github/workflows/ci.yml)
+            let denied = |e: &dyn std::fmt::Debug| format!("{e:?}").contains("PermissionDenied");
+            let mut ebpf = match aya::Ebpf::load(super::OBJ) {
+                Ok(e) => e,
+                Err(e) if denied(&e) => return eprintln!("xdp: not allowed to load eBPF here, verifier check skipped ({e})"),
+                Err(e) => panic!("load: {e:?}"),
+            };
             let prog: &mut aya::programs::Xdp = ebpf.program_mut("hitechcloud_xdp").unwrap().try_into().unwrap();
             match prog.load() {
                 Ok(()) => eprintln!("xdp: program loaded by the kernel verifier"),
-                Err(e)
-                    if format!("{e:?}").contains("EPERM")
-                        || format!("{e:?}").contains("PermissionDenied")
-                        || format!("{e:?}").contains("Operation not permitted") =>
-                {
-                    eprintln!("xdp: not allowed to load eBPF here, verifier check skipped ({e})")
-                }
+                Err(e) if denied(&e) => eprintln!("xdp: not allowed to load eBPF here, verifier check skipped ({e})"),
                 Err(e) => panic!("verifier: {e:?}"),
             }
         }
