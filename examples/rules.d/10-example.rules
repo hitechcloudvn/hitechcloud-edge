@@ -1,0 +1,6 @@
+# Custom firewall rules (Cloudflare wirefilter syntax). Copy to /etc/hitechcloud-edge/rules.d/.
+# One rule per line: <action> <expression>. Actions: block | block=<400-599> (444 closes) | log | allow
+allow      ip.src in {192.0.2.10 2001:db8::10}
+block=444  http.request.uri.path matches "^/(wp-login|xmlrpc)\.php$"
+block      http.host eq "admin.example.com" and not ip.src in {192.0.2.0/24}
+log        http.request.uri.path contains "/admin" and not ssl

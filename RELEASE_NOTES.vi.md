@@ -1,0 +1,69 @@
+> [English](RELEASE_NOTES.md) | **Tiếng Việt**
+
+# hitechcloud-edge v1.3.2
+
+Bản phát hành đầu tiên có gói cài đặt đa nền tảng; gồm cả thay đổi của v1.3.1 (micro-cache `proxy_cache`, trước đây chưa phát hành).
+
+- **Giờ trong daemon/error log theo múi giờ của máy** với offset rõ ràng: `[2026-12-15T12:01:28.855+07:00 WARN  pingora_proxy] …` (trước đây luôn UTC `…Z`, không có mili giây). Mặc định theo `TZ`/`/etc/localtime` của hệ thống — không cố định +07:00. Chọn bằng directive cấp main `log_timezone local|utc;` hoặc tuỳ chọn `--log-timezone local|utc` (ưu tiên hơn directive); `-t` từ chối giá trị khác. Access log (`$time_local`, `$time_iso8601`) vẫn như cũ (giờ địa phương).
+- `hitechcloud-edge --version` / `-v` in phiên bản; `--help` / `-h` in cách dùng (trước đây `--help` không được nhận diện).
+- **Gói cài đặt** (GitHub Actions, khi đẩy tag `v*`):
+  - Linux x86_64 + aarch64, glibc ≥ 2.28 (build trên AlmaLinux 8): `.deb` (Debian 10+/Ubuntu 20.04+), `.rpm` (RHEL/AlmaLinux/Rocky 8+, Fedora), `.tar.gz`. ModSecurity v3.0.17 liên kết tĩnh (PCRE2 + YAJL); binary chỉ cần glibc và libstdc++.
+  - Linux x86_64 + aarch64 musl: binary tĩnh hoàn toàn (`.tar.gz`), không có ModSecurity — chạy trên mọi bản phân phối Linux.
+  - macOS arm64 + x86_64, FreeBSD x86_64 (`.tar.gz`): không có ModSecurity và XDP.
+  - Windows: không hỗ trợ (Pingora chỉ chạy trên Unix).
+  - Kèm unit systemd, script reload, cấu hình mẫu, `SHA256SUMS` và chứng thực nguồn gốc build (GitHub artifact attestation).
+- Cargo feature `modsecurity` (mặc định bật). Bản build không có feature này từ chối `modsecurity on` khi kiểm tra cấu hình (không âm thầm bỏ WAF). `MODSECURITY_STATIC=1` liên kết libmodsecurity tĩnh (xem `build.rs`). XDP chỉ build trên Linux; hệ điều hành khác bỏ qua `--xdp` kèm cảnh báo.
+- CI: `cargo fmt --check`, clippy `-D warnings` (có và không có ModSecurity), test, smoke test. Mã nguồn định dạng bằng rustfmt (`rustfmt.toml`); dọn cảnh báo clippy và mã chết.
+
+# hitechcloud-edge v1.3.1 (phát hành cùng v1.3.2)
+
+- **proxy_cache** (micro-cache) cho `proxy_pass`: trước đây chỉ `fastcgi_cache` hoạt động, các directive `proxy_cache*` bị bỏ qua. Nay `proxy_cache <zone>` trong location bật cache (location đó đi đường proxy có đệm) với `proxy_cache_key`, `proxy_cache_valid`, `proxy_cache_bypass`, `proxy_no_cache`, `proxy_ignore_headers`, `proxy_cache_methods`, `proxy_cache_lock` + `proxy_cache_lock_timeout`, `proxy_cache_use_stale` (updating / error / timeout / http_5xx). Response có `Set-Cookie` không bao giờ được lưu; chỉ GET (HEAD dùng chung mục của GET), request không body, không áp khi error_page đặt lại mã trạng thái; body > 8 MiB không lưu. Header `X-Cache: HIT|MISS|EXPIRED|UPDATING|STALE|BYPASS` (và `$upstream_cache_status`). `updating`: một request làm mới, các request khác nhận bản cũ (UPDATING) — không dùng tác vụ nền.
+
+# hitechcloud-edge v1.3.0 (chưa phát hành)
+
+Nền Pingora 0.9.1 vendored + các bản vá upstream; chi tiết và bảng rà soát issue/discussion: [docs/vi/upstream-pingora.md](docs/vi/upstream-pingora.md).
+
+- **Upload HTTP/2 nhanh hơn**: cửa sổ nhận cấu hình được và tự mở rộng theo băng thông x RTT (đo bằng PING). Directive (cấp `http`): `http2_initial_window_size` (mặc định `1m`), `http2_connection_window_size` (`4m`), `http2_max_window_size` (`16m`), `http2_adaptive_window on|off` (`on`).
+- **103 Early Hints / 100 Continue qua HTTP/2**: 1xx của upstream giờ được chuyển cho client HTTP/2 (trước đây chỉ HTTP/1.1). Directive `early_hints <điều kiện>` (`0`/rỗng = không chuyển 1xx) ở http/server/location. Đường proxy có đệm (WAF) bỏ qua 1xx thay vì coi là response cuối.
+- **Deadline header upstream**: `proxy_header_timeout <thời gian>` — tổng thời gian chờ header response kể từ khi gửi xong request (không reset bởi từng gói/1xx); hết hạn trả 504. `proxy_read_timeout` giữ nguyên ý nghĩa (từng lần đọc, áp cả body/SSE).
+- **TLS upstream**: `proxy_ssl_sigalgs <danh sách>` hoặc `proxy_ssl_conf_command SignatureAlgorithms <danh sách>` (tên kiểu `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`); mặc định gồm ed25519 và ML-DSA. `proxy_ssl_trusted_public_key <file PEM PUBLIC KEY>` — upstream dùng raw public key RFC 7250 (TLS 1.3), ghim đúng khoá. Credential không phải X.509 không còn làm tiến trình panic.
+- **client_body_timeout / send_timeout** nay có hiệu lực (trước đây bị bỏ qua) cho HTTP/1.1 và HTTP/2 (mặc định 60 s): stream HTTP/2 im lặng giữa chừng upload không còn treo vĩnh viễn; hết hạn đọc body trả 408. Request websocket giữ timeout tunnel 60 s như cũ.
+- **Cookie**: client HTTP/2/HTTP/3 gửi nhiều trường `cookie` — upstream nhận một header `Cookie` gộp bằng `; `.
+- Proxy có đệm (WAF/intercept) áp `proxy_read_timeout` / `proxy_send_timeout` (trước đây không có timeout).
+- Pool keepalive upstream: không còn bỏ nhầm kết nối khoẻ khi lấy ra đúng lúc idle watcher nhả khoá (backport upstream 80b68c3, 56965c3).
+- TinyUFO (chỉ mục cache, biến thể gzip): vá đếm trọng số khi put/evict song song, mục cũ sau remove, sketch 4 hàng.
+- Không panic khi log trace header không phải UTF-8.
+- API Pingora mới cho mã nhúng: `SocketDigest::extensions` (dữ liệu per-connection từ PreTlsProcess), `PeerOptions::{sigalgs, server_raw_public_keys, response_header_timeout}`.
+- **Bảo mật dependency** (Dependabot): bỏ crate `failure` (critical, RUSTSEC-2019-0036/2020-0036) bằng bản vendored `wirefilter-engine` dùng `thiserror`; `maxminddb` 0.24 → 0.27.
+- Kiểm tra cấu hình (`-t`) từ chối giá trị sai của các directive mới.
+
+# hitechcloud-edge v1.2.1
+
+- **Bỏ dashboard web** (giao diện + `/api/certs`, `/api/firewall`) và host công khai của nó; cổng quản trị chỉ còn `/metrics`, `/status`, `/xdp/top` trên 127.0.0.1.
+
+# hitechcloud-edge v1.2.0
+
+- **HTTP/3 (QUIC)** trên các socket `listen … quic` (quinn 0.11 + h3 0.0.9, rustls/aws-lc-rs dùng chung với TCP): chỉ TLS 1.3, ALPN `h3`, X25519MLKEM768 ưu tiên, chứng chỉ theo SNI như TCP, không 0-RTT. Mỗi request HTTP/3 đi qua đúng engine hiện có (phase/rewrite/WAF/firewall/proxy/FastCGI/static/log) dưới dạng phiên downstream của Pingora.
+- Biến: `$server_protocol` = `HTTP/3.0`, `$http3` = `h3`, `$ssl_protocol`/`$ssl_cipher`/`$ssl_server_name`/`$ssl_curve` có giá trị như trên TCP.
+- Alt-Svc **không** tự thêm: quảng bá h3 chỉ theo `add_header Alt-Svc …` trong cấu hình.
+- Host yêu cầu chứng chỉ client (`ssl_verify_client`) không được phục vụ qua QUIC (client tự dùng TCP).
+- Nâng cấp nóng: socket UDP được chuyển cho tiến trình mới qua bảng fd của Pingora (khoá `quic/<addr>`), cổng không bao giờ bị nhả. Kết nối QUIC đang mở bị đóng khi reload (client kết nối lại); TCP không ảnh hưởng.
+- Metrics: `hitechcloud_edge_http3_{listeners,connections_total,connections_active,handshake_failures_total,retries_total,requests_total,stream_errors_total}`.
+- Bảo vệ: Retry (xác thực địa chỉ) khi > 512 handshake đang dở; timeout handshake 10 s; idle = `keepalive_timeout`; header = `client_header_timeout`.
+- Upstream: kết nối keepalive cũ bị upstream đóng được thử lại trên kết nối mới (method idempotent), không tính là peer lỗi.
+- Công cụ: `examples/h3get.rs` (client HTTP/3 để kiểm tra), test tích hợp `tests/http3.rs`.
+
+# hitechcloud-edge v1.1.0
+
+- Thương hiệu riêng hoàn toàn: header `Server: hitechcloud-edge`, trang lỗi mang tên hitechcloud-edge, `SERVER_SOFTWARE` cho FastCGI qua biến `$edge_version`.
+- Thư mục riêng: cấu hình `/etc/hitechcloud-edge/hitechcloud-edge.conf`; đường dẫn tương đối tính theo thư mục của file cấu hình; log trong `/var/log/hitechcloud-edge/`; log của tiến trình daemon là `daemon.log`.
+- Dashboard: thanh điều hướng bên trái; chặn index (`robots.txt`, `X-Robots-Tag`); chỉ IP whitelist quản trị.
+- Sửa lỗi: URI đã qua `rewrite` (kể cả `rewrite` ở cấp server) giờ vào được location `internal`, đúng ngữ nghĩa chuẩn. Lỗi này làm CORS preflight của IAM trả 404.
+- Sửa lỗi: `add_header Content-Length` không còn tạo header trùng (trước đây làm hỏng HTTP/2); response 1xx/204/304 không gửi Content-Length.
+- Upstream: khi mọi peer đều bị đánh dấu lỗi, edge vẫn thử một peer thay vì trả 502 ngay. Backend vừa khởi động lại sẽ được phục vụ lại liền, không phải chờ lượt health check kế tiếp.
+- Sửa lỗi: cờ `recursive_error_pages` lấy theo location chạy `error_page` đầu tiên (đúng chuẩn), nên trang 404 có giao diện qua `error_page 418 = @named` hoạt động lại.
+- Sửa lỗi: health check upstream, nạp chỉ mục cache và XDP giờ khởi động sau khi daemonize (bản 1.0.0 mất các thread này ở chế độ `-d`).
+
+# v1.0.0
+
+Bản đầu tiên chạy production trên 80/443: TLS hậu lượng tử X25519MLKEM768, ModSecurity v3, firewall wirefilter, XDP chỉ đếm, danh sách IP CDN, cache bản nén gzip (23,8k rps với file tĩnh), WAF keepalive 8k rps, Prometheus, log che tham số nhạy cảm và lưu MinIO WORM, nâng cấp nóng không rớt kết nối.

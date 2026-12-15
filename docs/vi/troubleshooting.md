@@ -1,0 +1,77 @@
+# Xử lý sự cố / Hỏi đáp
+
+> English: [../en/troubleshooting.md](../en/troubleshooting.md)
+
+## Các bước đầu tiên
+
+1. `sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf` — cấu hình có nạp được không?
+2. `systemctl status hitechcloud-edge` và `tail -n 100 /var/log/hitechcloud-edge/daemon.log` — lỗi khởi động, lỗi
+   upstream, từ chối do giới hạn.
+3. `curl -sv -o /dev/null --resolve example.com:443:127.0.0.1 https://example.com/` — thử host ngay trên máy, bỏ qua
+   DNS và CDN.
+4. `curl -s 127.0.0.1:9180/metrics | grep hitechcloud_edge_` — các bộ đếm (nếu có đặt `--metrics`).
+
+Để xem chi tiết hơn tạm thời, chạy một instance thử với `RUST_LOG=info` (hoặc `debug`) và `--port-offset` (xem
+[Vận hành](operations.md#chạy-instance-thử-song-song-với-production)).
+
+## Thông báo khi kiểm tra cấu hình
+
+| Thông báo | Nguyên nhân / cách khắc phục |
+|---|---|
+| `no "http" block` | file không có `http { }` |
+| `"http" directive is duplicate` | có hai khối `http` (thường do `include`) |
+| `invalid number of arguments in "…"` | sai số lượng đối số — xem [Tham chiếu directive](directives.md) |
+| `host not found in upstream "…"` | tên host trong `server` hoặc `proxy_pass` không phân giải được lúc nạp cấu hình |
+| `"…" is not supported in upstream` | một directive hoặc phương thức (`hash`, `random`…) chưa được hỗ trợ trong `upstream` |
+| `invalid parameter "…"` | tham số không xác định trong `server` của upstream, `limit_req_zone`, cờ của `rewrite`… |
+| `geo "ranges" is not supported` / `geoip2 source= is not supported` | tuỳ chọn không được hỗ trợ; hãy bỏ chúng |
+| `modsecurity_rules_remote is not supported` | tải luật về và dùng `modsecurity_rules_file` |
+| `"modsecurity on": this build of hitechcloud-edge has no ModSecurity support` | binary musl/macOS/FreeBSD hoặc bản build với `--no-default-features`; dùng gói glibc hoặc bỏ `modsecurity on` |
+| `invalid value "…" in "log_timezone"` | chỉ nhận `local` và `utc` |
+| `firewall rules: <file>:<line>: …` | lỗi cú pháp trong một file `.rules` |
+| lỗi gõ sai tên directive không được báo | directive không xác định bị bỏ qua — đối chiếu với tài liệu tham chiếu, dùng `-t --stats` |
+
+## Câu hỏi về hành vi
+
+**Một directive dường như không có tác dụng.** Có thể đó là directive được chấp nhận nhưng bị bỏ qua (xem [Tham chiếu
+directive](directives.md)), hoặc nó bị che do kế thừa: một `add_header`, `proxy_set_header` hoặc `error_page` ở cấp
+trong sẽ thay thế toàn bộ các directive cùng loại ở cấp ngoài.
+
+**Toàn bộ lưu lượng của upstream `least_conn` đi vào peer đầu tiên.** Hạn chế đã biết ở 1.3.2: khi bằng nhau, peer
+không được xoay vòng. Dùng round-robin mặc định hoặc xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải).
+
+**502 Bad Gateway.** Không kết nối được tới peer nào (kết nối bị từ chối, DNS đổi sau khi khởi động — tên host được
+phân giải lúc nạp cấu hình, nên hãy nạp lại sau khi đổi địa chỉ backend). Kiểm tra các dòng `upstream … failed` trong
+log daemon và `hitechcloud_edge_upstream_peer_healthy`.
+
+**504 Gateway Timeout.** Upstream không trả lời trong `proxy_read_timeout` / `proxy_header_timeout` (mặc định 60 s
+cho việc đọc). Chỉ tăng thời gian chờ cho các endpoint chậm.
+
+**413 Request Entity Too Large.** `client_max_body_size` (mặc định 1 MiB). Đặt nó trong server hoặc location.
+
+**Header có dấu gạch dưới bị mất.** Đây là hành vi mặc định; đặt `underscores_in_headers on;` trong server.
+
+**IP client trong log là IP của CDN.** Cấu hình `set_real_ip_from` + `real_ip_header` hoặc một danh sách CDN trong
+`/etc/hitechcloud-edge/cdn-ips.d/` (xem [Cấu hình](configuration.md#ip-thật-của-client-và-danh-sách-cdn)).
+
+**`X-Cache` luôn là MISS hoặc BYPASS.** Response có `Set-Cookie`, `Cache-Control: private/no-store` (dùng
+`proxy_ignore_headers Cache-Control`), một biến bypass được đặt, method không phải GET/HEAD, hoặc không có thời hạn
+lưu nào khớp (`proxy_cache_valid`). Xem [Cache](caching.md#những-gì-được-lưu).
+
+**Trình duyệt không dùng HTTP/3.** Máy chủ không bao giờ tự thêm `Alt-Svc`; hãy thêm bằng `add_header … always`, mở
+UDP 443 cả hai chiều, và bảo đảm server không có `ssl_verify_client`.
+
+**Nạp lại đã có hiệu lực nhưng một số client vẫn thấy hành vi cũ.** Các kết nối dài ở lại tiến trình cũ cho tới khi
+chúng kết thúc hoặc hết `--grace` (30 s).
+
+**Cổng đã bị chiếm khi khởi động.** Một máy chủ khác đang gắn vào 80/443, hoặc một instance cũ vẫn đang chạy.
+`ss -ltnp '( sport = :80 or sport = :443 )'`.
+
+**Chạy `--help` trên máy chủ production có an toàn không?** Từ 1.3.2 trở đi, `--help` và `--version` chỉ in văn bản.
+Với binary cũ hơn, chỉ dùng `-t` để kiểm tra một máy chủ.
+
+## Nhận trợ giúp
+
+Tìm trong các issue sẵn có trên GitHub, rồi mở issue mới kèm phiên bản (`hitechcloud-edge --version`), nền tảng, cấu
+hình nhỏ nhất tái hiện được sự cố (dùng tên và địa chỉ ví dụ) và các dòng log liên quan. Vấn đề bảo mật: xem
+[SECURITY.md](../../SECURITY.md) — không mở issue công khai.
