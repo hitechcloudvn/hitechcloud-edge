@@ -26,7 +26,8 @@ pub enum RwFlag {
 #[derive(Debug)]
 pub enum Op {
     Set(String, Template),
-    Rewrite(Pattern, Template, RwFlag, Arc<Directive>),
+    // the directive is only shown by the Debug output (diagnostics)
+    Rewrite(Pattern, Template, RwFlag, #[allow(dead_code)] Arc<Directive>),
     Return(u16, Option<Template>),
     If(Cond, Script, Arc<Directive>),
     Break,
@@ -86,10 +87,6 @@ impl Script {
 }
 
 /// Directives that belong to the rewrite module (not inherited through scopes).
-pub fn is_rewrite_directive(name: &str) -> bool {
-    matches!(name, "set" | "rewrite" | "return" | "if" | "break" | "rewrite_log" | "uninitialized_variable_warn")
-}
-
 /// Compiled scripts of every server/location, keyed by the Arc pointer.
 #[derive(Debug, Default)]
 pub struct Scripts {

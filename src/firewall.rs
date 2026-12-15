@@ -200,8 +200,11 @@ pub fn rules() -> Vec<Arc<Rule>> {
     SET.get().map(|s| s.read().unwrap().rules.clone()).unwrap_or_default()
 }
 
+/// Generation of the rule set + its filters compiled for this thread.
+type CompiledRules = (u64, Vec<(Arc<Rule>, Filter<'static>)>);
+
 thread_local! {
-    static COMPILED: RefCell<(u64, Vec<(Arc<Rule>, Filter<'static>)>)> = RefCell::new((u64::MAX, Vec::new()));
+    static COMPILED: RefCell<CompiledRules> = const { RefCell::new((u64::MAX, Vec::new())) };
 }
 
 pub enum Verdict {

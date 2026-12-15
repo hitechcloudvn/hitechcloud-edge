@@ -319,9 +319,11 @@ mod tests {
         let burst = 2000u64;
         let mut b: Option<Bucket> = None;
         let mut results = vec![];
+        // all four requests arrive at the same instant: nothing leaks out of the bucket between them
+        let elapsed_ms: i128 = 0;
         for _ in 0..4 {
             let excess = match b {
-                Some(b) => (b.excess as i128 - (rate as i128 * 0 / 1000) + 1000).max(0) as u64,
+                Some(b) => (b.excess as i128 - (rate as i128 * elapsed_ms / 1000) + 1000).max(0) as u64,
                 None => 0,
             };
             if excess > burst {

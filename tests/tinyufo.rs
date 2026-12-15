@@ -29,7 +29,7 @@ fn concurrent_put_evict_keeps_weights_consistent() {
                         ufo.put(k.clone(), format!("V_{n}"), 1);
                         ufo.get(k);
                         ufo.get(k);
-                        if id % 2 == 0 && n % 7 == 0 {
+                        if id % 2 == 0 && n.is_multiple_of(7) {
                             ufo.remove(k);
                         }
                     }

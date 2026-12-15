@@ -39,7 +39,7 @@ fn record(kind: u8, content: &[u8], out: &mut Vec<u8>) {
     out.push(pad as u8);
     out.push(0);
     out.extend_from_slice(content);
-    out.extend(std::iter::repeat(0).take(pad));
+    out.extend(std::iter::repeat_n(0, pad));
 }
 
 fn nv_len(n: usize, out: &mut Vec<u8>) {
@@ -529,7 +529,7 @@ pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Resul
 fn find_header_end(b: &[u8]) -> Option<(usize, usize)> {
     if let Some(i) = b.windows(4).position(|w| w == b"\r\n\r\n") {
         let j = b.windows(2).position(|w| w == b"\n\n");
-        if j.map_or(true, |j| j > i) {
+        if j.is_none_or(|j| j > i) {
             return Some((i, 4));
         }
     }

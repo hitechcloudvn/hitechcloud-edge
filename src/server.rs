@@ -199,7 +199,7 @@ impl Edge {
                             continue;
                         }
                     }
-                    let status = status_override.filter(|_| status < 300 || status >= 400).unwrap_or(status);
+                    let status = status_override.filter(|_| !(300..400).contains(&status)).unwrap_or(status);
                     self.respond(session, st, status, body, location).await?;
                     return Ok(true);
                 }

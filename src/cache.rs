@@ -36,12 +36,16 @@ fn now_secs() -> u64 {
 /// A cached response.
 #[derive(Debug)]
 pub struct Entry {
+    /// Cache key text (kept in the index file and shown by Debug).
+    #[allow(dead_code)]
     pub key: String,
     pub hash: [u8; 16],
     pub status: u16,
     pub headers: Vec<(String, String)>,
     /// Fresh until (unix seconds).
     pub valid_until: u64,
+    /// Time stored (unix seconds; index file).
+    #[allow(dead_code)]
     pub stored: u64,
     pub size: u64,
     pub file: PathBuf,
@@ -52,16 +56,14 @@ impl Entry {
     pub fn fresh(&self) -> bool {
         now_secs() < self.valid_until
     }
-
-    pub fn header(&self, n: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str())
-    }
 }
 
 pub struct Zone {
     pub name: String,
     pub dir: PathBuf,
     levels: Vec<usize>,
+    /// `max_size=` of the zone (parsed; eviction is by the TinyUFO index weight, not by disk usage yet).
+    #[allow(dead_code)]
     pub max_size: u64,
     pub inactive: Duration,
     index: TinyUfo<[u8; 16], Arc<Entry>>,
@@ -339,6 +341,8 @@ pub struct Policy {
     pub background_update: bool,
     pub lock: bool,
     pub lock_timeout: Duration,
+    /// `*_cache_revalidate` (parsed; conditional revalidation is not implemented yet).
+    #[allow(dead_code)]
     pub revalidate: bool,
     ignore: HashSet<String>,
 }

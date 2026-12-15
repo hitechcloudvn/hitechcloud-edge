@@ -28,6 +28,8 @@ pub struct Target {
     pub read_timeout: Duration,
     pub send_timeout: Duration,
     pub intercept_errors: bool,
+    /// `proxy_buffering` (parsed; the buffered path is chosen by WAF/intercept/cache, not by this flag yet).
+    #[allow(dead_code)]
     pub buffering: bool,
     /// `proxy_header_timeout`: deadline for the upstream response header, counted from the end
     /// of the request (HTTP/1 upstreams). None = only proxy_read_timeout applies.

@@ -77,10 +77,6 @@ impl Template {
         self.segs.iter().all(|s| matches!(s, Seg::Lit(_)))
     }
 
-    pub fn vars(&self) -> impl Iterator<Item = &str> {
-        self.segs.iter().filter_map(|s| if let Seg::Var(v) = s { Some(v.as_str()) } else { None })
-    }
-
     pub fn eval(&self, r: &mut dyn Resolver) -> String {
         let mut out = String::new();
         for s in &self.segs {
@@ -288,7 +284,7 @@ impl GeoVar {
             }
         }
         // Longest prefix first; stable sort keeps the first of equal networks like the classic server's radix tree insert.
-        g.nets.sort_by(|a, b| b.0.len.cmp(&a.0.len));
+        g.nets.sort_by_key(|n| std::cmp::Reverse(n.0.len));
         Ok((name.to_string(), g))
     }
 

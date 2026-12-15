@@ -203,7 +203,8 @@ fn parse_file_inner(path: &Path, prefix: &Path, stack: &mut Vec<PathBuf>) -> Res
     res
 }
 
-/// Parses configuration text (tests, control-plane validator).
+/// Parses configuration text (tests).
+#[cfg(test)]
 pub fn parse_text(src: &str, name: &str, prefix: &Path) -> Result<Vec<Directive>, ParseError> {
     parse_str(src, name, prefix, &mut Vec::new())
 }

@@ -55,7 +55,7 @@ impl Peer {
         }
         let now = Instant::now();
         let mut start = self.fail_window_start.lock().expect("lock");
-        if start.map_or(true, |s| now.duration_since(s) > self.fail_timeout) {
+        if start.is_none_or(|s| now.duration_since(s) > self.fail_timeout) {
             *start = Some(now);
             self.fails.store(0, Ordering::Relaxed);
         }

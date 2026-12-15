@@ -41,6 +41,8 @@ pub struct ReqInfo {
     pub tls: Option<TlsInfo>,
     pub request_id: String,
     pub started: Instant,
+    /// Wall-clock start of the request (Debug/diagnostics).
+    #[allow(dead_code)]
     pub started_wall: SystemTime,
     pub connection: u64,
     pub connection_requests: u64,
