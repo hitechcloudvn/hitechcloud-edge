@@ -69,6 +69,7 @@ ARG REVISION=unknown
 LABEL org.opencontainers.image.title="hitechcloud-edge" \
       org.opencontainers.image.description="Web server and reverse proxy on Pingora (musl static build, without ModSecurity)" \
       org.opencontainers.image.source="https://github.com/hitechcloudvn/hitechcloud-edge" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.url="https://github.com/hitechcloudvn/hitechcloud-edge" \
       org.opencontainers.image.documentation="https://github.com/hitechcloudvn/hitechcloud-edge/blob/main/docs/en/kubernetes.md" \
       org.opencontainers.image.version="${VERSION}" \

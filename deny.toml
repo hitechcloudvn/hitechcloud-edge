@@ -1,0 +1,28 @@
+# cargo-deny: licenses of every crate in Cargo.lock must be compatible with Apache-2.0 (the project's license).
+# CI: .github/workflows/ci.yml, job "licenses" (cargo deny check licenses). Advisories stay with cargo-audit.
+[graph]
+all-features = true
+
+[licenses]
+# Permissive licenses only: no copyleft in the shipped binary.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Unlicense",
+    # data, not code: the Mozilla root certificates of webpki-root-certs (ingress controller)
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+# The project and its path crates (vendored Pingora etc. declare their own license in their Cargo.toml).
+[licenses.private]
+ignore = false

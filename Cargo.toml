@@ -3,6 +3,7 @@ name = "hitechcloud-edge"
 version = "1.4.1"
 edition = "2021"
 description = "HiTechCloud edge web server on Pingora"
+license = "Apache-2.0"
 repository = "https://github.com/hitechcloudvn/hitechcloud-edge"
 readme = "README.md"
 
@@ -102,13 +103,15 @@ assets = [
     ["RELEASE_NOTES.md", "usr/share/doc/hitechcloud-edge/", "644"],
     ["README.vi.md", "usr/share/doc/hitechcloud-edge/", "644"],
     ["RELEASE_NOTES.vi.md", "usr/share/doc/hitechcloud-edge/", "644"],
+    ["LICENSE", "usr/share/doc/hitechcloud-edge/", "644"],
+    ["NOTICE", "usr/share/doc/hitechcloud-edge/", "644"],
 ]
 conf-files = ["/etc/hitechcloud-edge/hitechcloud-edge.conf", "/etc/hitechcloud-edge/hitechcloud-edge.env"]
 # installed but neither enabled nor started: port 80 may belong to another server
 systemd-units = { unit-name = "hitechcloud-edge", unit-scripts = "packaging", enable = false, start = false }
 
 [package.metadata.generate-rpm]
-license = "NOASSERTION"
+license = "Apache-2.0"
 summary = "HiTechCloud edge web server on Pingora"
 assets = [
     { source = "target/release/hitechcloud-edge", dest = "/usr/sbin/hitechcloud-edge", mode = "755" },
@@ -120,6 +123,8 @@ assets = [
     { source = "RELEASE_NOTES.md", dest = "/usr/share/doc/hitechcloud-edge/RELEASE_NOTES.md", mode = "644", doc = true },
     { source = "README.vi.md", dest = "/usr/share/doc/hitechcloud-edge/README.vi.md", mode = "644", doc = true },
     { source = "RELEASE_NOTES.vi.md", dest = "/usr/share/doc/hitechcloud-edge/RELEASE_NOTES.vi.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/hitechcloud-edge/LICENSE", mode = "644" },
+    { source = "NOTICE", dest = "/usr/share/licenses/hitechcloud-edge/NOTICE", mode = "644" },
 ]
 post_install_script = "systemctl daemon-reload >/dev/null 2>&1 || :"
 post_uninstall_script = "systemctl daemon-reload >/dev/null 2>&1 || :"

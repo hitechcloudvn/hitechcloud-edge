@@ -107,7 +107,10 @@ Reporting a vulnerability: [SECURITY.md](SECURITY.md).
 
 ## License
 
-**License: to be decided.** The repository does not carry a license file yet; until one is published, no license
-is granted beyond what GitHub's terms of service allow. Third-party code keeps its own license: `vendor/` contains
-Pingora 0.9.1, h2, TinyUFO and wirefilter-engine with the patches listed in `vendor/PATCHES.md`
-(Apache-2.0 / MIT); the XDP program in `xdp/` is GPL-2.0 as required by the kernel.
+hitechcloud-edge is licensed under the [Apache License, Version 2.0](LICENSE): anyone may use, modify and
+redistribute it, commercially or not, under the terms of that license. [NOTICE](NOTICE) lists the third-party
+components and their licenses; it must accompany redistributions. Third-party code keeps its own license:
+`vendor/` contains Pingora 0.9.1 and TinyUFO (Apache-2.0), h2 and wirefilter-engine (MIT) with the patches listed
+in `vendor/PATCHES.md`; the Linux release binaries link ModSecurity v3 (Apache-2.0), PCRE2 (BSD-3-Clause) and YAJL
+(ISC) statically; the XDP program in `xdp/` is GPL-2.0 as required by the kernel. Dependency licenses are checked
+in CI (`cargo deny check licenses`, see `deny.toml`).

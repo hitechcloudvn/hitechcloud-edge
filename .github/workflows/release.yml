@@ -92,7 +92,7 @@ jobs:
           fi
           N=hitechcloud-edge-$V-$ARCH-macos
           mkdir -p dist/$N
-          cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md packaging/hitechcloud-edge.conf dist/$N/
+          cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md LICENSE NOTICE packaging/hitechcloud-edge.conf dist/$N/
           tar -C dist -czf dist/$N.tar.gz $N
           rm -rf dist/$N
       - uses: actions/upload-artifact@v4
@@ -129,7 +129,7 @@ jobs:
             V=v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
             N=hitechcloud-edge-$V-x86_64-freebsd
             mkdir -p dist/$N
-            cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md packaging/hitechcloud-edge.conf dist/$N/
+            cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md LICENSE NOTICE packaging/hitechcloud-edge.conf dist/$N/
             tar -C dist -czf dist/$N.tar.gz $N
             rm -rf dist/$N target
       - uses: actions/upload-artifact@v4

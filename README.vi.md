@@ -107,7 +107,10 @@ Báo cáo lỗ hổng bảo mật: [SECURITY.vi.md](SECURITY.vi.md).
 
 ## Giấy phép
 
-**Giấy phép: đang chờ quyết định.** Kho mã chưa có file giấy phép; cho đến khi giấy phép được công bố, không có
-quyền nào được cấp ngoài những gì điều khoản dịch vụ của GitHub cho phép. Mã của bên thứ ba giữ giấy phép riêng:
-`vendor/` chứa Pingora 0.9.1, h2, TinyUFO và wirefilter-engine kèm các bản vá liệt kê trong `vendor/PATCHES.md`
-(Apache-2.0 / MIT); chương trình XDP trong `xdp/` theo GPL-2.0 như kernel yêu cầu.
+hitechcloud-edge phát hành theo [Giấy phép Apache, Phiên bản 2.0](LICENSE): bất kỳ ai cũng được dùng, sửa đổi và
+phân phối lại, thương mại hay không, theo các điều khoản của giấy phép đó. [NOTICE](NOTICE) liệt kê các thành phần
+bên thứ ba và giấy phép của chúng; phải kèm theo khi phân phối lại. Mã của bên thứ ba giữ giấy phép riêng: `vendor/`
+chứa Pingora 0.9.1 và TinyUFO (Apache-2.0), h2 và wirefilter-engine (MIT) kèm các bản vá liệt kê trong
+`vendor/PATCHES.md`; bản phát hành Linux liên kết tĩnh ModSecurity v3 (Apache-2.0), PCRE2 (BSD-3-Clause) và YAJL
+(ISC); chương trình XDP trong `xdp/` theo GPL-2.0 như kernel yêu cầu. Giấy phép của các dependency được kiểm trong
+CI (`cargo deny check licenses`, xem `deny.toml`).

@@ -35,6 +35,20 @@ jobs:
         if: hashFiles('ingress/Cargo.lock') != ''
         run: cargo audit --file ingress/Cargo.lock
 
+  licenses:
+    # Every crate in Cargo.lock must carry a license compatible with Apache-2.0 (allow-list in deny.toml).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: cargo deny check licenses (edge)
+        run: cargo deny --locked check licenses
+      - name: cargo deny check licenses (ingress controller)
+        working-directory: ingress
+        run: cargo deny --locked check licenses
+
   build-test:
     runs-on: ubuntu-24.04
     env:

@@ -1,0 +1,65 @@
+hitechcloud-edge
+Copyright 2026 HiTechCloud and the hitechcloud-edge contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by third parties. Each component keeps
+its own license; the license headers and LICENSE files of vendored code are kept
+unchanged.
+
+-------------------------------------------------------------------------------
+Vendored source code (vendor/, applied through [patch.crates-io]; local changes
+are listed in vendor/PATCHES.md)
+-------------------------------------------------------------------------------
+
+Pingora 0.9.1 (pingora, pingora-cache, pingora-core, pingora-error,
+pingora-header-serde, pingora-http, pingora-ketama, pingora-load-balancing,
+pingora-lru, pingora-openssl, pingora-pool, pingora-proxy, pingora-runtime,
+pingora-rustls, pingora-timeout) and TinyUFO 0.9.1
+  Copyright 2024 Cloudflare, Inc.
+  Licensed under the Apache License, Version 2.0 (vendor/pingora*/LICENSE,
+  vendor/tinyufo/LICENSE). https://github.com/cloudflare/pingora
+
+h2 0.4.21
+  Copyright (c) 2017 h2 authors
+  MIT License (vendor/h2/LICENSE). https://github.com/hyperium/h2
+
+wirefilter-engine 0.6.1
+  Copyright (c) Cloudflare, Inc. and the wirefilter contributors
+  MIT License (vendor/wirefilter-engine/LICENSE). https://github.com/cloudflare/wirefilter
+
+-------------------------------------------------------------------------------
+Statically linked into the Linux glibc release binaries (feature `modsecurity`,
+packaging/build-modsecurity-static.sh)
+-------------------------------------------------------------------------------
+
+ModSecurity v3 (libmodsecurity)
+  Copyright (c) 2015 - present Trustwave Holdings, Inc. and the OWASP
+  ModSecurity project contributors
+  Apache License, Version 2.0. https://github.com/owasp-modsecurity/ModSecurity
+
+PCRE2
+  Copyright (c) 1997 - present University of Cambridge
+  BSD 3-Clause License with the PCRE2 exception. https://github.com/PCRE2Project/pcre2
+
+YAJL
+  Copyright (c) 2007 - 2014, Lloyd Hilaiel <me@lloyd.io>
+  ISC License. https://github.com/lloyd/yajl
+
+-------------------------------------------------------------------------------
+Kernel program
+-------------------------------------------------------------------------------
+
+xdp/hitechcloud_xdp.c is licensed under GPL-2.0 (the kernel only lets
+GPL-compatible programs use the helpers it needs). It is compiled to a separate
+eBPF object that runs inside the kernel; the object is embedded as data in the
+Linux binary and loaded only with `--xdp`.
+
+-------------------------------------------------------------------------------
+Rust crate dependencies
+-------------------------------------------------------------------------------
+
+The crates resolved in Cargo.lock are distributed under permissive licenses
+(MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0,
+MIT-0, BSL-1.0, Unlicense). The allowed set
+is enforced in CI by cargo-deny (deny.toml).

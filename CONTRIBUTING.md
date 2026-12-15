@@ -37,8 +37,11 @@ CI runs the same checks plus a smoke test (see [CI/CD and releases](docs/en/ci-r
 - Documentation: use the terms of the [Glossary](docs/vi/glossary.md); examples use `example.com` and documentation
   address ranges; do not include real host names, addresses, internal paths or secrets.
 - Commit messages: a short summary line (`area: what changed`), then details if useful.
-- By submitting a contribution you agree that it may be distributed under the license of the project once that
-  license is chosen (see the License section of the [README](README.md#license)).
+- License (inbound = outbound): contributions are accepted under the project's license, the
+  [Apache License 2.0](LICENSE) — as section 5 of the license states, anything you submit for inclusion is
+  licensed under its terms, without additional conditions. Only submit code you wrote or may license that way;
+  code copied from elsewhere must carry a compatible license and be listed in [NOTICE](NOTICE). Signing off your
+  commits (`git commit -s`, [Developer Certificate of Origin](https://developercertificate.org/)) is welcome.
 
 ## Releases
 
