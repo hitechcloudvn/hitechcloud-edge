@@ -214,6 +214,9 @@ pub struct Stats {
     pub access_responses: AtomicU64,
     pub header_calls: AtomicU64,
     pub panics: AtomicU64,
+    /// Stream hooks: sessions seen and sessions rejected.
+    pub stream_calls: AtomicU64,
+    pub stream_rejects: AtomicU64,
 }
 
 /// One hook of a pipeline.
@@ -235,7 +238,7 @@ impl Registry {
 pub struct Extensions {
     /// (id, version, crate, api) of every module, in table order.
     pub info: Vec<(String, String, String, String)>,
-    pub stats: Vec<Stats>,
+    pub stats: Arc<Vec<Stats>>,
     /// Instances, kept alive for the lifetime of the configuration.
     _instances: Vec<Box<dyn Instance>>,
     /// Pipeline per server / location, keyed by the address of the `Arc<Server>` / `Arc<Location>`.
@@ -280,8 +283,25 @@ impl Extensions {
                 (i.id.to_string(), i.version.to_string(), m.krate.to_string(), i.api.to_string())
             })
             .collect();
-        let stats = modules.iter().map(|_| Stats::default()).collect();
+        let stats = Arc::new(modules.iter().map(|_| Stats::default()).collect());
         Ok(Extensions { info, stats, _instances: instances, pipelines })
+    }
+
+    /// Stream hooks of the modules for one stream `server` block (`stream` = the directives of the stream level).
+    pub fn stream_pipeline(&self, server: &Directive, stream: &[Directive]) -> Result<Option<StreamPipeline>, String> {
+        if self._instances.is_empty() {
+            return Ok(None);
+        }
+        let (server_ds, stream_ds) = (to_api(server.children()), to_api(stream));
+        let levels: [&[ConfigDirective]; 2] = [&server_ds, &stream_ds];
+        let scope = edge_api::Scope::new(&levels);
+        let mut steps = Vec::new();
+        for (i, inst) in self._instances.iter().enumerate() {
+            if let Some(h) = inst.stream_hooks(&scope).map_err(|e| format!("{}: {e}", self.info[i].0))? {
+                steps.push((i, self.info[i].0.clone(), h));
+            }
+        }
+        Ok((!steps.is_empty()).then(|| StreamPipeline { steps, stats: self.stats.clone() }))
     }
 
     /// Hands an event of the bus to every module (`Instance::on_event`); a panic is caught and counted.
@@ -483,6 +503,50 @@ pub fn response_headers(ctx: &mut Ctx, scope: &crate::engine::phase::Scope, resp
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.hooks.on_response_headers(&mut x, &mut r))).is_err() {
             stats.panics.fetch_add(1, Ordering::Relaxed);
             log::error!("module {}: panic in the response header hook", rt.ext.info[s.module].0);
+        }
+    }
+}
+
+/// Stream hooks of one stream server: (module index, module id, hooks), with the module counters.
+pub struct StreamPipeline {
+    steps: Vec<(usize, String, Arc<dyn edge_api::StreamHooks>)>,
+    stats: Arc<Vec<Stats>>,
+}
+
+impl std::fmt::Debug for StreamPipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.steps.iter().map(|(_, id, _)| id)).finish()
+    }
+}
+
+impl StreamPipeline {
+    /// Runs `on_stream_connect` of every module in order; false = a module rejected the session (or panicked).
+    pub async fn connect(&self, s: &mut dyn edge_api::StreamSession) -> bool {
+        for (i, id, h) in &self.steps {
+            self.stats[*i].stream_calls.fetch_add(1, Ordering::Relaxed);
+            match std::panic::AssertUnwindSafe(h.on_stream_connect(s)).catch_unwind().await {
+                Ok(edge_api::StreamFlow::Continue) => {}
+                Ok(_) => {
+                    self.stats[*i].stream_rejects.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                Err(_) => {
+                    self.stats[*i].panics.fetch_add(1, Ordering::Relaxed);
+                    log::error!("module {id}: panic in the stream connect hook");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Runs `on_stream_close` of every module.
+    pub fn close(&self, s: &mut dyn edge_api::StreamSession, status: u16, received: u64, sent: u64) {
+        for (i, id, h) in &self.steps {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.on_stream_close(s, status, received, sent))).is_err() {
+                self.stats[*i].panics.fetch_add(1, Ordering::Relaxed);
+                log::error!("module {id}: panic in the stream close hook");
+            }
         }
     }
 }

@@ -97,6 +97,17 @@ against 0.1.0 keep working.
 [`stream`](stream.md) blocks. The proxy-wasm host (`http.middleware.wasm`, feature `wasm`, see
 [WebAssembly filters](wasm.md)) is a module written with this API.
 
+`edge-api` 0.1.3 (1.5.1) adds **stream hooks**, also with default implementations: `Instance::stream_hooks(scope)`
+is asked once per `stream` `server` block (scope = the server's directives, then the `stream` level) and returns a
+`StreamHooks` value with
+
+| Hook | When | Can |
+|---|---|---|
+| `on_stream_connect` | TCP: after `allow`/`deny`, `limit_conn` and `ssl_preread`, before `return` / the upstream choice; UDP: when a client's first datagram opens a session | read the session (`StreamSession`: client and local address, `TCP`/`UDP`, TLS server name, any stream variable), set variables (`set_var`, read by `proxy_pass $var`, `map`, logs), close the session (`StreamFlow::Reject`, status 403) |
+| `on_stream_close` | the session ended | read its status and byte counts (accounting, audit) |
+
+The example module shows both (`hello_stream_set`, `hello_stream_reject`).
+
 **Failures are contained.** A panic in a hook is caught: the request gets 500 (`on_access`) or keeps the headers
 set so far (`on_response_headers`), the error log names the module, and `hitechcloud_edge_module_panics_total`
 counts it. The process and the other requests are not affected. Hooks must not block; blocking work belongs in
@@ -177,7 +188,8 @@ Inside this repository, `cargo build --features example-module` compiles the exa
 | Metric | Labels | Meaning |
 |---|---|---|
 | `hitechcloud_edge_module_info` | `module`, `version`, `crate`, `api` | one series per compiled-in module |
-| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`) | hook calls |
+| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`, `stream_connect`) | hook calls |
+| `hitechcloud_edge_module_stream_rejects_total` | `module` | stream sessions closed by `on_stream_connect` |
 | `hitechcloud_edge_module_responses_total` | `module` | requests answered by an access hook |
 | `hitechcloud_edge_module_panics_total` | `module` | panics caught in hooks |
 
@@ -188,4 +200,4 @@ Inside this repository, `cargo build --features example-module` compiles the exa
   implementations).
 - Module directives inside `if` blocks are not supported (the check reports them as being at the wrong level).
 - A body returned by `on_access` is sent as text (invalid UTF-8 is replaced).
-- Stream (TCP/UDP) sessions have no module hooks yet; modules can declare `stream` directives and receive events.
+- Stream hooks see a session at its start and end, not its bytes (no stream data filters).

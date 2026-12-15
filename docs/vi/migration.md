@@ -45,9 +45,9 @@ Những điểm cần đặc biệt lưu ý:
 | `proxy_next_upstream …`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` | được hỗ trợ (mặc định `error timeout`, giống máy chủ cổ điển); các lớp `http_*` khiến body request được đệm — xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream) |
 | `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | đệm là tự động; đường proxy có đệm được dùng cho WAF, chặn lỗi và cache |
 | `hash` (cả `consistent`), `random` (cả `two`), `least_time` trong `upstream` | được hỗ trợ — xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải) |
-| `health_check` trong `upstream`; `server … max_conns= slow_start=` | được hỗ trợ; kiểm tra HTTP chỉ dùng văn bản thường (không kiểm tra HTTPS) — xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ) |
-| `sticky cookie` | được hỗ trợ; `sticky route` và `sticky learn` bị từ chối — xem [Cấu hình](configuration.md#giữ-phiên-sticky) |
-| `keepalive_requests`, `keepalive_time`, `zone`, `queue` trong `upstream` | `keepalive_requests`/`keepalive_time` được hỗ trợ; `zone` được chấp nhận, không có tác dụng (trạng thái nằm trong từng tiến trình); `queue` bị từ chối |
+| `health_check` trong `upstream`; `server … max_conns= slow_start=` | được hỗ trợ, cả qua TLS (`tls`, từ 1.5.1) — xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ) |
+| `sticky cookie` | được hỗ trợ, cả `sticky route` và `sticky learn` (từ 1.5.1) — xem [Cấu hình](configuration.md#giữ-phiên-sticky) |
+| `keepalive_requests`, `keepalive_time`, `zone`, `queue` trong `upstream` | `keepalive_requests`/`keepalive_time` được hỗ trợ; `zone` được chấp nhận, không có tác dụng (trạng thái nằm trong từng tiến trình); `queue` được hỗ trợ từ 1.5.1 |
 | `server … resolve`, `resolver` | `resolve` được hỗ trợ và dùng resolver của hệ thống; directive `resolver` bị bỏ qua — đặt chu kỳ bằng `resolver_interval` |
 | `geo` với `ranges`/`proxy`, `geoip2 … source=` | bị từ chối |
 | `listen … proxy_protocol`, `real_ip_header proxy_protocol` | được hỗ trợ (PROXY protocol v1/v2 trên listener TCP) |

@@ -1,5 +1,31 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
+# hitechcloud-edge v1.5.1
+
+Completes the parts of 1.5 that were still open. Nothing changes for an existing configuration unless one of the new
+directives or parameters is used.
+
+- **Upstream queue** (`queue <n> [timeout=60s]`): when every usable peer is at `max_conns`, up to `n` requests wait
+  for a free slot instead of getting 502 at once (502 when the queue is full or the wait times out). HTTP and TCP
+  stream groups. Metrics `hitechcloud_edge_upstream_queue_waiting{upstream}`,
+  `hitechcloud_edge_upstream_queue_rejected_total{upstream,reason}`. Requests served through the buffered path
+  (cache, `proxy_intercept_errors`, `proxy_next_upstream http_*`) now also count against `max_conns`.
+- **Session persistence**: `sticky route $var …` (the first non-empty variable names the peer through the new
+  `server … route=<id>` parameter) and `sticky learn create=$upstream_cookie_<name> lookup=$cookie_<name>
+  zone=<name>:<size> [timeout=]` (sessions created by the upstream stay on their peer; bounded table, metric
+  `hitechcloud_edge_upstream_sticky_sessions`). Both were refused before.
+- **HTTPS health checks**: `health_check … tls [tls_verify=on|off] [tls_name=] [tls_trusted_certificate=]` — HTTPS
+  `GET` with `uri=`, else a TLS handshake check; verified against the system trust store by default.
+- **Stream proxy**: `proxy_ssl on` (TLS to the upstream: `proxy_ssl_verify` (default on), `proxy_ssl_trusted_certificate`,
+  `proxy_ssl_name`, `proxy_ssl_server_name`, `proxy_ssl_certificate`/`_key`, `proxy_ssl_protocols`; the PROXY header
+  goes before the handshake; a failed handshake tries the next peer), bandwidth limits `proxy_upload_rate` /
+  `proxy_download_rate` (per session, variables allowed; UDP: replies paced, excess client datagrams dropped),
+  `geo` in the `stream` block. These directives were accepted with a "not implemented" warning before.
+- **Stream hooks for modules** (`edge-api` 0.1.3): `Instance::stream_hooks` → `StreamHooks::on_stream_connect`
+  (read the session, set variables, reject) and `on_stream_close`; metrics `hitechcloud_edge_module_calls_total{phase="stream_connect"}`,
+  `hitechcloud_edge_module_stream_rejects_total`. The example module gained `hello_stream_set` / `hello_stream_reject`.
+  In a TCP stream server, `return` now runs after `ssl_preread` and the module hooks.
+
 # hitechcloud-edge v1.5.0
 
 Milestones M1–M4 of 1.5: modules, ACME, headers, compression, authentication, OpenTelemetry (M1–M3, first shipped

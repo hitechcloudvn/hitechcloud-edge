@@ -128,15 +128,18 @@ chấp nhận, không có tác dụng.
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Nhóm peer. |
-| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` giới hạn số request đang hoạt động (`0` = không giới hạn); `slow_start` tăng dần trọng số sau khi peer quay lại; `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`, mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. `unix:/path` (hoặc `unix:@abstract`) là peer unix domain socket (từ 1.5.0; hiện là `unix:/path` trong `$upstream_addr`). Xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
+| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` giới hạn số request đang hoạt động (`0` = không giới hạn); `slow_start` tăng dần trọng số sau khi peer quay lại; `route=` là mã của peer cho `sticky` (từ 1.5.1); `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`, mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. `unix:/path` (hoặc `unix:@abstract`) là peer unix domain socket (từ 1.5.0; hiện là `unix:/path` trong `$upstream_addr`). Xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
 | (không đặt phương pháp) | upstream | round-robin có trọng số mượt | Phương pháp mặc định. Mỗi khối chỉ một phương pháp (`load balancing method redefined`). Xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải). |
 | `least_conn;` | upstream | — | Ít request đang hoạt động nhất / trọng số; khi hoà thì luân phiên (round-robin có trọng số mượt). |
 | `ip_hash;` | upstream | — | Băm địa chỉ client (ba octet đầu của IPv4, toàn bộ địa chỉ IPv6). |
 | `hash <key> [consistent];` | upstream | — | Băm một khoá có biến (`$request_uri`, `$cookie_…`); `consistent`: vòng ketama, thêm hoặc bớt một peer chỉ dịch chuyển khoảng 1/n số khoá. |
 | `random [two [least_conn \| least_time=header \| least_time=last_byte]];` | upstream | — | Peer ngẫu nhiên theo trọng số; `two`: peer tốt hơn trong hai peer ngẫu nhiên (mặc định `least_conn`). |
 | `least_time header \| last_byte [inflight];` | upstream | — | Trung bình trượt thấp nhất của thời gian tới header / byte cuối × (số đang hoạt động + 1) / trọng số. |
-| `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text];` | upstream | kiểm tra TCP mỗi 5 s, `fails=2 passes=1` | Kiểm tra sức khoẻ chủ động: kết nối TCP, hoặc HTTP/1.1 `GET` văn bản thường khi có `uri=`. `rise=`/`fall=` là tên khác. Xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ). |
-| `sticky cookie <name> [expires=T\|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict\|lax\|none];` | upstream | — | Giữ phiên bằng cookie. Không hỗ trợ `sticky route`/`learn`. Xem [Cấu hình](configuration.md#giữ-phiên-sticky). |
+| `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text] [tls] [tls_verify=on\|off] [tls_name=name] [tls_trusted_certificate=file];` | upstream | kiểm tra TCP mỗi 5 s, `fails=2 passes=1` | Kiểm tra sức khoẻ chủ động: kết nối TCP, hoặc HTTP/1.1 `GET` khi có `uri=`; `tls` (từ 1.5.1) chạy qua TLS (mặc định có xác minh). `rise=`/`fall=` là tên khác. Xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ). |
+| `sticky cookie <name> [expires=T\|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict\|lax\|none];` | upstream | — | Giữ phiên bằng cookie do edge đặt. Xem [Cấu hình](configuration.md#giữ-phiên-sticky). |
+| `sticky route $biến …;` | upstream | — | Biến khác rỗng đầu tiên chỉ ra peer (theo `route=`). Từ 1.5.1. |
+| `sticky learn create=$upstream_cookie_<tên> lookup=$cookie_<tên> zone=<tên>:<cỡ> [timeout=1h] [header] [sync];` | upstream | `timeout=1h` | Học phiên do upstream tạo và giữ phiên trên peer đã tạo. Từ 1.5.1. |
+| `queue <n> [timeout=60s];` | upstream, s-upstream | — | Request chờ peer dưới `max_conns` thay vì 502. Từ 1.5.1. Xem [Cấu hình](configuration.md#hàng-đợi-queue). |
 | `resolver_interval <time>;` | http, upstream | `5s` | Chu kỳ tra lại tên của `server … resolve` (resolver của hệ thống). Xem [Cấu hình](configuration.md#phân-giải-lại-tên-host-resolve). |
 | `keepalive <n>;` | upstream | `0` | Quyết định kích thước pool kết nối rỗi dùng chung (tổng của các nhóm, tối thiểu 1024); kết nối luôn được đưa vào pool. |
 | `keepalive_timeout <time>;` | upstream | `60s` | Thời gian rỗi của các kết nối trong pool. |
@@ -321,7 +324,12 @@ Ngữ cảnh `stream` = khối `stream`, `s-server` = server trong đó, `s-upst
 | `allow`, `deny` | stream, s-server | — | Luật truy cập theo địa chỉ. |
 | `log_format <tên> <chuỗi>…;`, `access_log <file> [định dạng] \| off;` | stream; stream, s-server | `basic`, không có | Access log của stream. |
 | `map <nguồn> $<biến> { }` | stream | — | Ánh xạ cho biến stream (`hostnames`, wildcard, regex). |
+| `geo [<nguồn>] $<biến> { }` | stream | nguồn `$remote_addr` | Giá trị theo mạng của client (tiền tố dài nhất). Từ 1.5.1. |
+| `proxy_ssl on \| off;` | stream, s-server | `off` | TLS tới upstream (TCP). Từ 1.5.1. |
+| `proxy_ssl_verify on \| off;`, `proxy_ssl_trusted_certificate <file>;`, `proxy_ssl_name <tên>;`, `proxy_ssl_server_name on \| off;` | stream, s-server | `on`, kho hệ thống, host của `proxy_pass`, `on` | Xác minh chứng chỉ upstream và tên gửi đi (SNI). Từ 1.5.1. |
+| `proxy_ssl_certificate <file>;`, `proxy_ssl_certificate_key <file>;`, `proxy_ssl_protocols …;` | stream, s-server | —, —, `TLSv1.2 TLSv1.3` | Chứng chỉ client; phiên bản giao thức. Từ 1.5.1. |
+| `proxy_upload_rate <tốc độ>;`, `proxy_download_rate <tốc độ>;` | stream, s-server | `0` (không giới hạn) | Byte mỗi giây cho mỗi phiên (hậu tố `k`/`m`, được dùng biến). Từ 1.5.1. |
 | `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | stream, s-server | — | Kết thúc TLS cho `listen … ssl`. |
-| `server <địa chỉ> [tham số]`, `hash <khoá> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval` | s-upstream | — | Như upstream HTTP. |
-| `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `zone` | stream, s-server, s-upstream | — | Chấp nhận, không tác dụng. |
-| `proxy_download_rate`, `proxy_upload_rate`, `proxy_ssl*`, `proxy_bind`, `geo` | stream, s-server | — | Chưa hỗ trợ (cảnh báo). |
+| `server <địa chỉ> [tham số]`, `hash <khoá> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval`, `queue` | s-upstream | — | Như upstream HTTP (`queue`: chỉ TCP). |
+| `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`, `proxy_ssl_verify_depth`, `zone` | stream, s-server, s-upstream | — | Chấp nhận, không tác dụng. |
+| `proxy_bind` | stream, s-server | — | Chưa hỗ trợ (cảnh báo). |

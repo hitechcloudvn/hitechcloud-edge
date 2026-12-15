@@ -16,8 +16,18 @@
 //! `fail_timeout` take the peer out for `fail_timeout`), `max_conns` (active-request cap), `backup`, `down`,
 //! `slow_start` (weight ramps up from 1 after a peer comes back), `resolve`.
 //!
-//! `sticky cookie <name> [expires=] [domain=] [path=] [httponly] [secure] [samesite=]` pins a client to the peer
-//! named by the cookie (route id = hash of the address) as long as that peer is usable.
+//! Session persistence (`sticky`), as long as the pinned peer is usable:
+//! - `sticky cookie <name> [expires=] [domain=] [path=] [httponly] [secure] [samesite=]`: the edge sets a cookie
+//!   naming the peer;
+//! - `sticky route $var …`: the first non-empty variable names the peer;
+//! - `sticky learn create=$upstream_cookie_<name> lookup=$cookie_<name> zone=<name>:<size> [timeout=1h]`: the edge
+//!   learns the session ids the upstream creates (its `Set-Cookie`) and sends later requests carrying the id to the
+//!   peer that created it.
+//!
+//! The route id of a peer is the `route=` parameter of its `server` line, else a hash of its address.
+//!
+//! `queue <n> [timeout=60s]`: when every usable peer is at `max_conns`, up to `n` requests wait for a free slot
+//! (502 when the queue is full or the wait times out) instead of failing at once.
 //!
 //! `server name:port resolve` keeps the name and re-resolves it every `resolver_interval` (http or upstream level,
 //! default 5s) through the system resolver — for Kubernetes headless Services (one address per ready pod) and other
@@ -86,8 +96,10 @@ pub struct Peer {
     pub admin_state: AtomicU8,
     /// Run-time weight set through the admin API (0 = the configured `weight`).
     pub weight_override: AtomicI64,
-    /// Sticky route id (hash of the address; stable across reloads and processes).
+    /// Sticky route id (`route=` parameter, else a hash of the address; stable across reloads and processes).
     pub route: String,
+    /// Woken when a request of this group releases its peer (`queue`).
+    slot_free: Arc<tokio::sync::Notify>,
     current_weight: AtomicI64,
     pub active: AtomicU64,
     fails: AtomicU32,
@@ -190,6 +202,17 @@ impl Peer {
         self.max_conns == 0 || self.active.load(Ordering::Relaxed) < self.max_conns
     }
 
+    /// One more active request on this peer (paired with [`Peer::release`]).
+    pub fn acquire(&self) {
+        self.active.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The request ended: one active request less, and a waiting request of the group's `queue` may go.
+    pub fn release(&self) {
+        let _ = self.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1)));
+        self.slot_free.notify_one();
+    }
+
     /// Weight in effect: during `slow_start` after the peer came back it grows linearly from 1 to `weight`.
     pub fn effective_weight(&self) -> i64 {
         let weight = self.weight_now();
@@ -275,16 +298,26 @@ struct PeerParams {
     slow_start: Duration,
     backup: bool,
     down: bool,
+    route: Option<String>,
 }
 
 impl Default for PeerParams {
     fn default() -> Self {
-        PeerParams { weight: 1, max_fails: 1, fail_timeout: Duration::from_secs(10), max_conns: 0, slow_start: Duration::ZERO, backup: false, down: false }
+        PeerParams {
+            weight: 1,
+            max_fails: 1,
+            fail_timeout: Duration::from_secs(10),
+            max_conns: 0,
+            slow_start: Duration::ZERO,
+            backup: false,
+            down: false,
+            route: None,
+        }
     }
 }
 
 impl PeerParams {
-    fn peer(&self, addr: SocketAddr, group: &str) -> Arc<Peer> {
+    fn peer(&self, addr: SocketAddr, group: &str, slot_free: &Arc<tokio::sync::Notify>) -> Arc<Peer> {
         Arc::new(Peer {
             addr,
             group: group.into(),
@@ -297,7 +330,8 @@ impl PeerParams {
             down: self.down,
             admin_state: AtomicU8::new(ADMIN_NONE),
             weight_override: AtomicI64::new(0),
-            route: format!("{:016x}", fnv64(addr.to_string().as_bytes())),
+            route: self.route.clone().unwrap_or_else(|| format!("{:016x}", fnv64(addr.to_string().as_bytes()))),
+            slot_free: slot_free.clone(),
             current_weight: AtomicI64::new(0),
             active: AtomicU64::new(0),
             fails: AtomicU32::new(0),
@@ -326,6 +360,7 @@ impl PeerParams {
             && p.slow_start == self.slow_start
             && p.backup == self.backup
             && p.down == self.down
+            && self.route.as_ref().is_none_or(|r| *r == p.route)
     }
 
     fn parse(&mut self, o: &str, at: &str) -> Result<bool, String> {
@@ -339,6 +374,12 @@ impl PeerParams {
             self.max_conns = v.parse().map_err(|_| format!("invalid max_conns in {at}"))?;
         } else if let Some(v) = o.strip_prefix("slow_start=") {
             self.slow_start = parse_duration(v).ok_or_else(|| format!("invalid slow_start in {at}"))?;
+        } else if let Some(v) = o.strip_prefix("route=") {
+            let ok = !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b));
+            if !ok {
+                return Err(format!("invalid route in {at}"));
+            }
+            self.route = Some(v.to_string());
         } else if o == "backup" {
             self.backup = true;
         } else if o == "down" {
@@ -432,6 +473,156 @@ impl Sticky {
     }
 }
 
+/// `sticky learn`: session ids created by the upstream (a cookie of its responses) → route id of the peer that
+/// created them. Entries unused for `timeout` are forgotten; the table holds about `size / 128` entries.
+#[derive(Debug)]
+pub struct Learn {
+    /// Cookies of the upstream responses that create a session (`create=$upstream_cookie_<name>`).
+    pub create: Vec<String>,
+    /// Templates of the request that carry the session id (`lookup=$cookie_<name>`); the first non-empty wins.
+    pub lookup: Vec<String>,
+    pub zone: String,
+    pub timeout: Duration,
+    max: usize,
+    table: Mutex<HashMap<String, (String, Instant)>>,
+}
+
+impl Learn {
+    fn parse(d: &Directive) -> Result<Learn, String> {
+        let at = d.at();
+        let mut l = Learn { create: Vec::new(), lookup: Vec::new(), zone: String::new(), timeout: Duration::from_secs(3600), max: 0, table: Mutex::default() };
+        for o in &d.args[1..] {
+            if let Some(v) = o.strip_prefix("create=") {
+                let name = v.strip_prefix("$upstream_cookie_").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)));
+                l.create.push(name.ok_or_else(|| format!("\"create\" of \"sticky learn\" must be $upstream_cookie_<name> in {at}"))?.to_string());
+            } else if let Some(v) = o.strip_prefix("lookup=").filter(|v| v.contains('$')) {
+                l.lookup.push(v.to_string());
+            } else if let Some(v) = o.strip_prefix("zone=") {
+                let (name, size) = v.split_once(':').ok_or_else(|| format!("invalid zone in {at}"))?;
+                let bytes = crate::content::parse_size(size).filter(|n| *n > 0).ok_or_else(|| format!("invalid zone size in {at}"))?;
+                l.zone = name.to_string();
+                l.max = (bytes as usize / 128).max(64);
+            } else if let Some(v) = o.strip_prefix("timeout=") {
+                l.timeout = parse_duration(v).filter(|t| !t.is_zero()).ok_or_else(|| format!("invalid timeout in {at}"))?;
+            } else if o == "header" {
+                // sessions are always learned from the response header
+            } else if o == "sync" {
+                log::warn!("\"sync\" of \"sticky learn\" has no effect (the session table is local to this process) in {at}");
+            } else {
+                return Err(format!("invalid parameter \"{o}\" in {at}"));
+            }
+        }
+        if l.create.is_empty() || l.lookup.is_empty() || l.zone.is_empty() {
+            return Err(format!("\"sticky learn\" needs create=, lookup= and zone= in {at}"));
+        }
+        Ok(l)
+    }
+
+    /// Route id learned for `session` (refreshes its timeout).
+    pub fn route(&self, session: &str) -> Option<String> {
+        let mut t = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        match t.get_mut(session) {
+            Some((route, used)) if now.duration_since(*used) < self.timeout => {
+                *used = now;
+                Some(route.clone())
+            }
+            Some(_) => {
+                t.remove(session);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Learns the sessions created by a response of the peer `route` (its `Set-Cookie` values).
+    pub fn learn<'a>(&self, set_cookies: impl Iterator<Item = &'a str>, route: &str) {
+        for c in set_cookies {
+            let Some((name, rest)) = c.split_once('=') else { continue };
+            if !self.create.iter().any(|n| n == name.trim()) {
+                continue;
+            }
+            let value = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
+            if value.is_empty() || value.len() > 512 {
+                continue;
+            }
+            let mut t = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if t.len() >= self.max && !t.contains_key(value) {
+                t.retain(|_, (_, used)| now.duration_since(*used) < self.timeout);
+                if t.len() >= self.max {
+                    // still full: forget the least recently used eighth
+                    let mut ages: Vec<Instant> = t.values().map(|(_, u)| *u).collect();
+                    ages.sort();
+                    let cut = ages[ages.len() / 8];
+                    t.retain(|_, (_, used)| *used > cut);
+                }
+            }
+            t.insert(value.to_string(), (route.to_string(), now));
+        }
+    }
+
+    /// Sessions known.
+    pub fn sessions(&self) -> usize {
+        self.table.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// `queue <n> [timeout=]` of a group, with its counters.
+#[derive(Debug)]
+pub struct Queue {
+    pub max: u64,
+    pub timeout: Duration,
+    pub waiting: AtomicU64,
+    pub overflows: AtomicU64,
+    pub timeouts: AtomicU64,
+}
+
+impl Queue {
+    fn parse(d: &Directive) -> Result<Queue, String> {
+        let at = d.at();
+        let max = d.arg(0).and_then(|v| v.parse::<u64>().ok()).filter(|n| *n > 0).ok_or_else(|| format!("invalid queue size in {at}"))?;
+        let mut timeout = Duration::from_secs(60);
+        for o in &d.args[1..] {
+            match o.strip_prefix("timeout=") {
+                Some(v) => timeout = parse_duration(v).filter(|t| !t.is_zero()).ok_or_else(|| format!("invalid queue timeout in {at}"))?,
+                None => return Err(format!("invalid parameter \"{o}\" in {at}")),
+            }
+        }
+        Ok(Queue { max, timeout, waiting: AtomicU64::new(0), overflows: AtomicU64::new(0), timeouts: AtomicU64::new(0) })
+    }
+}
+
+/// Why no peer was given (`Upstream::select_wait`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPeer {
+    /// No usable peer (and no queue to wait in).
+    Unavailable,
+    /// Every peer is at `max_conns` and the queue is full.
+    QueueFull,
+    /// Waited `queue … timeout=` in vain.
+    QueueTimeout,
+}
+
+impl std::fmt::Display for NoPeer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NoPeer::Unavailable => "no live upstreams",
+            NoPeer::QueueFull => "upstream queue is full",
+            NoPeer::QueueTimeout => "upstream queue timed out",
+        })
+    }
+}
+
+/// Decrements a counter when dropped.
+struct Waiting<'a>(&'a AtomicU64);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Request attributes the selection may use.
 #[derive(Debug, Clone, Copy)]
 pub struct Pick<'a> {
@@ -469,6 +660,13 @@ pub struct Upstream {
     /// `hash` key as written (the stream proxy evaluates it with its own variables).
     pub hash_key_src: Option<String>,
     pub sticky: Option<Sticky>,
+    /// `sticky route $var …`: templates naming the route id (the first non-empty wins).
+    pub sticky_route: Vec<String>,
+    /// `sticky learn …`.
+    pub learn: Option<Learn>,
+    /// `queue`: requests wait for a peer below `max_conns`.
+    pub queue: Option<Queue>,
+    slot_free: Arc<tokio::sync::Notify>,
     pub health: Arc<HealthCheck>,
     /// A `health_check` line is present (stream groups are only checked then).
     pub health_configured: bool,
@@ -679,6 +877,11 @@ impl Upstream {
         let mut hash_key = None;
         let mut hash_key_src = None;
         let mut sticky = None;
+        let mut sticky_route = Vec::new();
+        let mut learn = None;
+        let mut sticky_lines = 0;
+        let mut queue = None;
+        let slot_free = Arc::new(tokio::sync::Notify::new());
         let mut health = None;
         let (mut keepalive_timeout, mut resolve_interval) = (Duration::from_secs(60), default_interval);
         let (mut keepalive_requests, mut keepalive_time) = (1000u32, Duration::from_secs(3600));
@@ -713,7 +916,7 @@ impl Upstream {
                         dynamic.push(Dynamic { name: with_port(a), params: p, current: Mutex::new(addrs) });
                     } else {
                         for addr in resolve(a).map_err(|e| format!("{e} in {at}"))? {
-                            fixed.push(p.peer(addr, &name));
+                            fixed.push(p.peer(addr, &name, &slot_free));
                         }
                     }
                 }
@@ -751,7 +954,23 @@ impl Upstream {
                     }
                     set_method(Method::LeastTime { last_byte }, c)?;
                 }
-                "sticky" => sticky = Some(Sticky::parse(c)?),
+                "sticky" => {
+                    sticky_lines += 1;
+                    if sticky_lines > 1 {
+                        return Err(format!("\"sticky\" directive is duplicate in {at}"));
+                    }
+                    match c.arg(0) {
+                        Some("route") => {
+                            sticky_route = c.args[1..].to_vec();
+                            if sticky_route.is_empty() || sticky_route.iter().any(|v| !v.contains('$')) {
+                                return Err(format!("\"sticky route\" needs one or more variables in {at}"));
+                            }
+                        }
+                        Some("learn") => learn = Some(Learn::parse(c)?),
+                        _ => sticky = Some(Sticky::parse(c)?),
+                    }
+                }
+                "queue" => queue = Some(Queue::parse(c)?),
                 "health_check" => health = Some(HealthCheck::parse(c)?),
                 // `keepalive N` sizes the shared connection pool (Upstreams::pool_size)
                 "keepalive" => {
@@ -778,6 +997,10 @@ impl Upstream {
             hash_key,
             hash_key_src,
             sticky,
+            sticky_route,
+            learn,
+            queue,
+            slot_free,
             health_configured: health.is_some(),
             health: Arc::new(health.unwrap_or_default()),
             peers: Default::default(),
@@ -812,7 +1035,7 @@ impl Upstream {
         for d in &self.dynamic {
             for addr in d.current.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                 let reused = previous.iter().find(|p| p.addr == *addr && d.params.same(p)).cloned();
-                v.push(reused.unwrap_or_else(|| d.params.peer(*addr, &self.name)));
+                v.push(reused.unwrap_or_else(|| d.params.peer(*addr, &self.name, &self.slot_free)));
             }
         }
         if matches!(self.method, Method::Hash { consistent: true }) {
@@ -871,17 +1094,22 @@ impl Upstream {
     /// A single-address pseudo upstream for `proxy_pass http://host:port` (classic creates an implicit upstream).
     pub fn implicit(name: &str, addrs: Vec<SocketAddr>) -> Upstream {
         let p = PeerParams::default();
+        let slot_free = Arc::new(tokio::sync::Notify::new());
         let u = Upstream {
             name: name.to_string(),
             method: Method::RoundRobin,
             hash_key: None,
             hash_key_src: None,
             sticky: None,
+            sticky_route: Vec::new(),
+            learn: None,
+            queue: None,
             health: Arc::new(HealthCheck::default()),
             health_configured: false,
             peers: Default::default(),
             ring: Default::default(),
-            fixed: addrs.into_iter().map(|a| p.peer(a, name)).collect(),
+            fixed: addrs.into_iter().map(|a| p.peer(a, name, &slot_free)).collect(),
+            slot_free,
             dynamic: Vec::new(),
             resolve_interval: Duration::from_secs(5),
             keepalive_timeout: Duration::from_secs(60),
@@ -898,7 +1126,7 @@ impl Upstream {
     pub fn select(&self, k: &Pick, exclude: &[SocketAddr]) -> Option<Arc<Peer>> {
         let peers = self.peers();
         let ok = |p: &Arc<Peer>| p.usable() && !exclude.contains(&p.addr);
-        if let (Some(_), Some(route)) = (&self.sticky, k.route) {
+        if let Some(route) = k.route.filter(|_| self.is_sticky()) {
             // a draining peer keeps its sticky sessions
             if let Some(p) = peers.iter().find(|p| p.route == route && p.available() && p.has_capacity() && !exclude.contains(&p.addr)) {
                 return Some(p.clone());
@@ -974,6 +1202,47 @@ impl Upstream {
                 .min_by_key(|p| p.active.load(Ordering::Relaxed))
                 .cloned()
         })
+    }
+
+    /// Whether a `sticky` method is configured.
+    pub fn is_sticky(&self) -> bool {
+        self.sticky.is_some() || !self.sticky_route.is_empty() || self.learn.is_some()
+    }
+
+    /// Some peer could serve once it is below `max_conns`.
+    fn capacity_bound(&self, exclude: &[SocketAddr]) -> bool {
+        self.peers().iter().any(|p| !p.is_down() && !p.draining() && !exclude.contains(&p.addr) && !p.has_capacity())
+    }
+
+    /// [`Upstream::select`], waiting in the `queue` (if any) while every peer is at `max_conns`.
+    pub async fn select_wait(&self, k: &Pick<'_>, exclude: &[SocketAddr]) -> Result<Arc<Peer>, NoPeer> {
+        if let Some(p) = self.select(k, exclude) {
+            return Ok(p);
+        }
+        let Some(q) = self.queue.as_ref().filter(|_| self.capacity_bound(exclude)) else { return Err(NoPeer::Unavailable) };
+        if q.waiting.fetch_add(1, Ordering::Relaxed) >= q.max {
+            q.waiting.fetch_sub(1, Ordering::Relaxed);
+            q.overflows.fetch_add(1, Ordering::Relaxed);
+            return Err(NoPeer::QueueFull);
+        }
+        let _w = Waiting(&q.waiting);
+        let deadline = tokio::time::Instant::now() + q.timeout;
+        loop {
+            // registered before the check: a release between the check and the wait is not lost
+            let freed = self.slot_free.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            if let Some(p) = self.select(k, exclude) {
+                return Ok(p);
+            }
+            if !self.capacity_bound(exclude) {
+                return Err(NoPeer::Unavailable);
+            }
+            if tokio::time::timeout_at(deadline, freed).await.is_err() {
+                q.timeouts.fetch_add(1, Ordering::Relaxed);
+                return Err(NoPeer::QueueTimeout);
+            }
+        }
     }
 
     /// Registers one more request on a pooled connection (identified by its local address and start time).
@@ -1346,9 +1615,78 @@ mod tests {
         let c = st.set_cookie(&p2.route);
         assert!(c.starts_with(&format!("srv={}; Path=/; Expires=", p2.route)) && c.contains("; Max-Age=3600; HttpOnly; Secure; SameSite=Lax"), "{c}");
         let parse = |src: &str| Upstream::build(&parse_text(src, "t", std::path::Path::new("/tmp")).unwrap()[0]);
-        assert!(parse("upstream a { sticky route $x; server 127.0.0.1:1; }").is_err());
+        assert!(parse("upstream a { sticky route x; server 127.0.0.1:1; }").is_err());
+        assert!(parse("upstream a { sticky route $x; sticky cookie y; server 127.0.0.1:1; }").unwrap_err().contains("duplicate"));
         assert!(parse("upstream a { sticky cookie a;b; server 127.0.0.1:1; }").is_err());
         assert!(parse("upstream a { sticky cookie s samesite=wat; server 127.0.0.1:1; }").is_err());
+    }
+
+    #[test]
+    fn sticky_route_and_learn() {
+        let u = up("upstream a { sticky route $cookie_r $arg_r; server 127.0.0.1:1 route=a; server 127.0.0.1:2 route=b; }");
+        assert_eq!(u.peers().iter().map(|p| p.route.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        let pick = |route: Option<&str>| u.select(&Pick { client: "192.0.2.1".parse().unwrap(), key: None, route }, &[]).unwrap().addr.port();
+        assert!((0..6).all(|_| pick(Some("b")) == 2) && (0..6).all(|_| pick(Some("a")) == 1));
+        let parse = |src: &str| Upstream::build(&parse_text(src, "t", std::path::Path::new("/tmp")).unwrap()[0]);
+        assert!(parse("upstream a { server 127.0.0.1:1 route=a;b; }").is_err());
+        let l = up(
+            "upstream a { sticky learn create=$upstream_cookie_sid lookup=$cookie_sid zone=s:1m timeout=1h header; server 127.0.0.1:1; server 127.0.0.1:2; }",
+        );
+        let learn = l.learn.as_ref().unwrap();
+        assert_eq!((learn.create.as_slice(), learn.lookup.as_slice(), learn.zone.as_str()), (&["sid".to_string()][..], &["$cookie_sid".to_string()][..], "s"));
+        let p2 = l.peers()[1].clone();
+        learn.learn(["other=1; Path=/", "sid=\"abc\"; Path=/; HttpOnly"].into_iter(), &p2.route);
+        assert_eq!(learn.route("abc").as_deref(), Some(p2.route.as_str()));
+        assert_eq!(learn.route("nope"), None);
+        assert_eq!(learn.sessions(), 1);
+        // table bounded: old entries go
+        let small = up("upstream a { sticky learn create=$upstream_cookie_s lookup=$cookie_s zone=z:1k; server 127.0.0.1:1; }");
+        let sl = small.learn.as_ref().unwrap();
+        for i in 0..1000 {
+            let c = format!("s=v{i}");
+            sl.learn(std::iter::once(c.as_str()), "r");
+        }
+        assert!(sl.sessions() <= 64, "{}", sl.sessions());
+        assert!(sl.route("v999").is_some());
+        assert!(parse("upstream a { sticky learn create=$cookie_x lookup=$cookie_x zone=z:1m; server 127.0.0.1:1; }").is_err());
+        assert!(parse("upstream a { sticky learn create=$upstream_cookie_x zone=z:1m; server 127.0.0.1:1; }").is_err());
+    }
+
+    #[test]
+    fn queue_waits_for_a_free_slot() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let u = Arc::new(up("upstream a { server 127.0.0.1:1 max_conns=1; queue 1 timeout=2s; }"));
+            let q = u.queue.as_ref().unwrap();
+            assert_eq!((q.max, q.timeout), (1, Duration::from_secs(2)));
+            let ip = Pick::ip("192.0.2.1".parse().unwrap());
+            let p = u.select_wait(&ip, &[]).await.unwrap();
+            p.acquire();
+            // the only slot is taken: the next request waits until it is released
+            let u2 = u.clone();
+            let waiter = tokio::spawn(async move { u2.select_wait(&Pick::ip("192.0.2.2".parse().unwrap()), &[]).await.map(|p| p.addr.port()) });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(u.queue.as_ref().unwrap().waiting.load(Ordering::Relaxed), 1);
+            // queue of 1 is full: refused at once
+            assert_eq!(u.select_wait(&ip, &[]).await.unwrap_err(), NoPeer::QueueFull);
+            p.release();
+            assert_eq!(waiter.await.unwrap(), Ok(1));
+            assert_eq!(u.queue.as_ref().unwrap().waiting.load(Ordering::Relaxed), 0);
+            // a slot that is never freed: timeout
+            let t = up("upstream a { server 127.0.0.1:1 max_conns=1; queue 5 timeout=100ms; }");
+            t.peers()[0].acquire();
+            let t0 = std::time::Instant::now();
+            assert_eq!(t.select_wait(&ip, &[]).await.unwrap_err(), NoPeer::QueueTimeout);
+            assert!(t0.elapsed() >= Duration::from_millis(90));
+            assert_eq!(t.queue.as_ref().unwrap().timeouts.load(Ordering::Relaxed), 1);
+            // no queue: immediate
+            let n = up("upstream a { server 127.0.0.1:1 max_conns=1; }");
+            n.peers()[0].acquire();
+            assert_eq!(n.select_wait(&ip, &[]).await.unwrap_err(), NoPeer::Unavailable);
+            let parse = |src: &str| Upstream::build(&parse_text(src, "t", std::path::Path::new("/tmp")).unwrap()[0]);
+            assert!(parse("upstream a { server 127.0.0.1:1; queue 0; }").is_err());
+            assert!(parse("upstream a { server 127.0.0.1:1; queue 3 wait=1s; }").is_err());
+        });
     }
 
     #[test]

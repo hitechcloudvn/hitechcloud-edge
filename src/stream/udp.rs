@@ -2,6 +2,9 @@
 //! (selected like TCP: hash / least_conn / … / health). Replies go back from the listening socket. A session ends
 //! after `proxy_responses` replies (when set) or `proxy_timeout` without traffic.
 //!
+//! Bandwidth limits: `proxy_download_rate` paces the replies of a session; client datagrams above
+//! `proxy_upload_rate` are dropped (UDP gives no back pressure to wait on).
+//!
 //! UDP sockets are always opened with SO_REUSEPORT: during a reload the new process binds next to the old one,
 //! which keeps answering its open sessions until it exits.
 
@@ -38,6 +41,9 @@ struct Sess {
     last: AtomicU64,
     _guard: ConnGuard,
     peer: Arc<Peer>,
+    /// `proxy_upload_rate` / `proxy_download_rate` of the session.
+    up: Mutex<super::tcp::Pace>,
+    down: Mutex<super::tcp::Pace>,
 }
 
 fn now_ms() -> u64 {
@@ -90,6 +96,9 @@ impl pingora::services::background::BackgroundService for Service {
                 },
             };
             sess.last.store(now_ms(), Ordering::Relaxed);
+            if !sess.up.lock().unwrap_or_else(|e| e.into_inner()).admit(n) {
+                continue;
+            }
             {
                 let mut i = sess.info.lock().unwrap_or_else(|e| e.into_inner());
                 i.received += n as u64;
@@ -110,6 +119,10 @@ impl Service {
         srv.stats.connections.fetch_add(1, Ordering::Relaxed);
         let finish = |s: &mut Session, status: u16| {
             s.status = status;
+            if let Some(h) = &srv.hooks {
+                let (received, sent) = (s.received, s.sent);
+                h.close(&mut super::Hooked { st, s }, status, received, sent);
+            }
             srv.stats.finish(status, s.received, s.sent);
             srv.log(st, s);
         };
@@ -125,6 +138,12 @@ impl Service {
             finish(&mut s, 503);
             return None;
         };
+        if let Some(h) = &srv.hooks {
+            if !h.connect(&mut super::Hooked { st, s: &mut s }).await {
+                finish(&mut s, 403);
+                return None;
+            }
+        }
         let Some(pass) = &srv.pass else {
             finish(&mut s, 500);
             return None;
@@ -155,20 +174,26 @@ impl Service {
             return None;
         }
         peer.requests.fetch_add(1, Ordering::Relaxed);
-        peer.active.fetch_add(1, Ordering::Relaxed);
+        peer.acquire();
         srv.stats.active.fetch_add(1, Ordering::Relaxed);
         s.upstream_addr.push(peer.label());
         s.upstream_connect_ms.push(0);
-        let sess = Arc::new(Sess { upstream: Arc::new(upstream), info: Mutex::new(s), last: AtomicU64::new(now_ms()), _guard: guard, peer });
+        let rate = |t: &Option<String>| t.as_ref().map(|t| render(t, &mut |n| var(st, &s, n, 0))).and_then(|v| crate::content::parse_size(&v)).unwrap_or(0);
+        let (up, down) = (Mutex::new(super::tcp::Pace::new(rate(&srv.upload_rate))), Mutex::new(super::tcp::Pace::new(rate(&srv.download_rate))));
+        let sess = Arc::new(Sess { upstream: Arc::new(upstream), info: Mutex::new(s), last: AtomicU64::new(now_ms()), _guard: guard, peer, up, down });
         sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(client, sess.clone());
         let (sess2, sock, sessions, stream, server) = (sess.clone(), sock.clone(), sessions.clone(), self.stream.clone(), self.server.clone());
         tokio::spawn(async move {
             replies(&sess2, &sock, client, &server).await;
             sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&client);
-            sess2.peer.active.fetch_sub(1, Ordering::Relaxed);
+            sess2.peer.release();
             server.stats.active.fetch_sub(1, Ordering::Relaxed);
             let mut i = sess2.info.lock().unwrap_or_else(|e| e.into_inner()).clone();
             i.status = 200;
+            if let Some(h) = &server.hooks {
+                let (received, sent) = (i.received, i.sent);
+                h.close(&mut super::Hooked { st: &stream, s: &mut i }, 200, received, sent);
+            }
             server.stats.finish(200, i.received, i.sent);
             server.log(&stream, &i);
         });
@@ -190,6 +215,10 @@ async fn replies(sess: &Sess, sock: &UdpSocket, client: SocketAddr, srv: &Server
         match tokio::time::timeout(left, sess.upstream.recv(&mut buf)).await {
             Ok(Ok(n)) => {
                 sess.last.store(now_ms(), Ordering::Relaxed);
+                let wait = sess.down.lock().unwrap_or_else(|e| e.into_inner()).take(n);
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
                 if sock.send_to(&buf[..n], client).await.is_ok() {
                     let mut i = sess.info.lock().unwrap_or_else(|e| e.into_inner());
                     i.sent += n as u64;

@@ -101,7 +101,7 @@ impl Runtime {
         let acme = crate::acme::Acme::build(&http, &|name, params| reg.dns_provider(name, params))?.map(std::sync::Arc::new);
         let ext = crate::ext::Extensions::build(reg, &http, &crate::util::conf_dir(), check_only)?;
         let otel = crate::otel::ExporterConf::parse(&http.directives)?.filter(|_| !check_only).map(crate::otel::Exporter::start);
-        let stream = crate::stream::Stream::build(&http.main, &hostname)?.map(std::sync::Arc::new);
+        let stream = crate::stream::Stream::build(&http.main, &hostname, &ext)?.map(std::sync::Arc::new);
         let sinks = crate::events::sinks(&http.main)?;
         let admin = crate::admin::Conf::build(&http.main)?;
         #[cfg(not(feature = "wasm"))]

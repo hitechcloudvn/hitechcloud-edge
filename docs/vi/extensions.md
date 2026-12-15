@@ -96,6 +96,17 @@ hiệu lực với biến, request tới upstream và FastCGI), và module có t
 [`stream`](stream.md). Host proxy-wasm (`http.middleware.wasm`, feature `wasm`, xem [Bộ lọc WebAssembly](wasm.md))
 là một module viết bằng API này.
 
+`edge-api` 0.1.3 (1.5.1) thêm **hook stream**, cũng có cài đặt mặc định: `Instance::stream_hooks(scope)` được gọi một
+lần cho mỗi khối `server` trong `stream` (scope = directive của server, rồi mức `stream`) và trả về một giá trị
+`StreamHooks` gồm
+
+| Hook | Khi nào | Làm được |
+|---|---|---|
+| `on_stream_connect` | TCP: sau `allow`/`deny`, `limit_conn` và `ssl_preread`, trước `return` / việc chọn upstream; UDP: khi datagram đầu tiên của client mở phiên | đọc phiên (`StreamSession`: địa chỉ client và cục bộ, `TCP`/`UDP`, tên server TLS, mọi biến stream), đặt biến (`set_var`, được `proxy_pass $biến`, `map`, log đọc), đóng phiên (`StreamFlow::Reject`, trạng thái 403) |
+| `on_stream_close` | phiên đã kết thúc | đọc trạng thái và số byte (tính toán, kiểm toán) |
+
+Module ví dụ minh hoạ cả hai (`hello_stream_set`, `hello_stream_reject`).
+
 **Lỗi được khoanh vùng.** Panic trong hook bị bắt lại: request nhận 500 (`on_access`) hoặc giữ các header đã đặt
 đến lúc đó (`on_response_headers`), log lỗi ghi tên module, và `hitechcloud_edge_module_panics_total` đếm lại. Tiến
 trình và các request khác không bị ảnh hưởng. Hook không được chặn (block); việc chặn phải đưa vào
@@ -174,7 +185,8 @@ Trong kho mã này, `cargo build --features example-module` biên dịch module 
 | Metric | Nhãn | Ý nghĩa |
 |---|---|---|
 | `hitechcloud_edge_module_info` | `module`, `version`, `crate`, `api` | mỗi module đã biên dịch vào một chuỗi |
-| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`) | số lần gọi hook |
+| `hitechcloud_edge_module_calls_total` | `module`, `phase` (`access`, `response_headers`, `stream_connect`) | số lần gọi hook |
+| `hitechcloud_edge_module_stream_rejects_total` | `module` | số phiên stream bị `on_stream_connect` đóng |
 | `hitechcloud_edge_module_responses_total` | `module` | số request được hook access trả lời |
 | `hitechcloud_edge_module_panics_total` | `module` | số panic bị bắt trong hook |
 
@@ -184,4 +196,4 @@ Trong kho mã này, `cargo build --features example-module` biên dịch module 
   kết nối và tác vụ nền sẽ có ở các mốc sau của 1.5 và ở 1.6 (thêm vào kèm cài đặt mặc định).
 - Chưa hỗ trợ directive của module bên trong khối `if` (bước kiểm báo là đặt sai cấp).
 - Body do `on_access` trả về được gửi dạng văn bản (UTF-8 không hợp lệ bị thay thế).
-- Phiên stream (TCP/UDP) chưa có hook module; module khai báo được directive `stream` và nhận sự kiện.
+- Hook stream thấy phiên lúc bắt đầu và kết thúc, không thấy dữ liệu (chưa có bộ lọc dữ liệu stream).

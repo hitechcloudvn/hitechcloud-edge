@@ -380,6 +380,55 @@ pub trait Instance: Send + Sync + 'static {
     fn on_event(&self, event: &Event) {
         let _ = event;
     }
+    /// Hooks for a stream (TCP/UDP) server, compiled once at load time from its directives (`scope`: the server
+    /// block, then the `stream` block). `None` = the module does nothing there. Added in edge-api 0.1.3.
+    fn stream_hooks(&self, scope: &Scope) -> Result<Option<Arc<dyn StreamHooks>>, ConfigError> {
+        let _ = scope;
+        Ok(None)
+    }
+}
+
+/// A stream (layer 4) session as module hooks see it. Added in edge-api 0.1.3.
+pub trait StreamSession: Send {
+    /// Client address (from the PROXY protocol header when the listener accepts one).
+    fn client_addr(&self) -> SocketAddr;
+    /// Local address of the accepted connection.
+    fn local_addr(&self) -> SocketAddr;
+    /// `TCP` or `UDP`.
+    fn protocol(&self) -> &str;
+    /// Server name of the client's TLS ClientHello (`ssl_preread`) or of the terminated TLS session, else empty.
+    fn server_name(&self) -> &str;
+    /// A stream variable (`$remote_addr`, `$ssl_preread_server_name`, a `map` / `geo` variable…).
+    fn var(&mut self, name: &str) -> Option<String>;
+    /// Sets a variable of the session (read by `proxy_pass $name`, `map`, logs). Names without `$`.
+    fn set_var(&mut self, name: &str, value: &str);
+}
+
+/// Outcome of [`StreamHooks::on_stream_connect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamFlow {
+    /// Go on (next module, then the proxy).
+    Continue,
+    /// Close the session (logged with status 403).
+    Reject,
+}
+
+/// Hooks of a module for stream sessions. Every method has a default that does nothing. A panic is caught: the
+/// session is closed and `hitechcloud_edge_module_panics_total{module}` counts it. Added in edge-api 0.1.3.
+#[async_trait]
+pub trait StreamHooks: Send + Sync + 'static {
+    /// After `allow`/`deny`, the connection limits and `ssl_preread`, before the upstream is chosen.
+    async fn on_stream_connect(&self, s: &mut dyn StreamSession) -> StreamFlow {
+        let _ = s;
+        StreamFlow::Continue
+    }
+
+    /// The session ended: its status (200, 400, 403, 500, 502, 503) and the bytes received from and sent to the
+    /// client.
+    fn on_stream_close(&self, s: &mut dyn StreamSession, status: u16, received: u64, sent: u64) {
+        let _ = (s, status, received, sent);
+    }
 }
 
 /// An event of the edge's internal bus (see [`Instance::on_event`]).

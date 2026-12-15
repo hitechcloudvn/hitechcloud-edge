@@ -1,5 +1,30 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
+# hitechcloud-edge v1.5.1
+
+Hoàn thiện các phần còn hở của 1.5. Cấu hình hiện có không đổi hành vi trừ khi dùng directive hoặc tham số mới.
+
+- **Hàng đợi upstream** (`queue <n> [timeout=60s]`): khi mọi peer dùng được đều chạm `max_conns`, tối đa `n` request
+  chờ chỗ trống thay vì nhận 502 ngay (502 khi hàng đợi đầy hoặc chờ quá hạn). Cho nhóm HTTP và nhóm stream TCP.
+  Metric `hitechcloud_edge_upstream_queue_waiting{upstream}`, `hitechcloud_edge_upstream_queue_rejected_total{upstream,reason}`.
+  Request đi đường có đệm (cache, `proxy_intercept_errors`, `proxy_next_upstream http_*`) nay cũng tính vào
+  `max_conns`.
+- **Giữ phiên**: `sticky route $biến …` (biến khác rỗng đầu tiên chỉ ra peer qua tham số mới `server … route=<id>`)
+  và `sticky learn create=$upstream_cookie_<tên> lookup=$cookie_<tên> zone=<tên>:<cỡ> [timeout=]` (phiên do upstream
+  tạo được giữ trên peer đã tạo; bảng có giới hạn, metric `hitechcloud_edge_upstream_sticky_sessions`). Trước đây cả
+  hai bị từ chối.
+- **Kiểm tra sức khoẻ HTTPS**: `health_check … tls [tls_verify=on|off] [tls_name=] [tls_trusted_certificate=]` —
+  `GET` HTTPS khi có `uri=`, nếu không thì kiểm tra bắt tay TLS; mặc định xác minh theo kho tin cậy hệ thống.
+- **Proxy stream**: `proxy_ssl on` (TLS tới upstream: `proxy_ssl_verify` (mặc định bật), `proxy_ssl_trusted_certificate`,
+  `proxy_ssl_name`, `proxy_ssl_server_name`, `proxy_ssl_certificate`/`_key`, `proxy_ssl_protocols`; header PROXY
+  gửi trước khi bắt tay; bắt tay lỗi thì thử peer kế), giới hạn băng thông `proxy_upload_rate` /
+  `proxy_download_rate` (theo phiên, được dùng biến; UDP: giãn nhịp câu trả lời, bỏ datagram client vượt mức), `geo`
+  trong khối `stream`. Trước đây các directive này chỉ được chấp nhận kèm cảnh báo "chưa hỗ trợ".
+- **Hook stream cho module** (`edge-api` 0.1.3): `Instance::stream_hooks` → `StreamHooks::on_stream_connect` (đọc
+  phiên, đặt biến, từ chối) và `on_stream_close`; metric `hitechcloud_edge_module_calls_total{phase="stream_connect"}`,
+  `hitechcloud_edge_module_stream_rejects_total`. Module ví dụ có thêm `hello_stream_set` / `hello_stream_reject`.
+  Trong server stream TCP, `return` nay chạy sau `ssl_preread` và hook module.
+
 # hitechcloud-edge v1.5.0
 
 Các mốc M1–M4 của 1.5: module, ACME, header, nén, xác thực, OpenTelemetry (M1–M3, đã có từ v1.5.0-alpha.1) và, mới

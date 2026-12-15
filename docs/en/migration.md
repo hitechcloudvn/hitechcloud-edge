@@ -45,9 +45,9 @@ Things to look for in particular:
 | `proxy_next_upstream …`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` | supported (default `error timeout`, like the classic server); `http_*` classes buffer the request body — see [Configuration](configuration.md#retries-proxy_next_upstream) |
 | `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | buffering is automatic; the buffered path is used for WAF, error interception and cache |
 | `hash` (also `consistent`), `random` (also `two`), `least_time` in `upstream` | supported — see [Configuration](configuration.md#load-balancing-methods) |
-| `health_check` in `upstream`; `server … max_conns= slow_start=` | supported; HTTP checks are plain text only (no HTTPS checks) — see [Configuration](configuration.md#health-checks) |
-| `sticky cookie` | supported; `sticky route` and `sticky learn` are rejected — see [Configuration](configuration.md#session-persistence-sticky) |
-| `keepalive_requests`, `keepalive_time`, `zone`, `queue` in `upstream` | `keepalive_requests`/`keepalive_time` supported; `zone` accepted, no effect (state is per process); `queue` rejected |
+| `health_check` in `upstream`; `server … max_conns= slow_start=` | supported, also over TLS (`tls`, since 1.5.1) — see [Configuration](configuration.md#health-checks) |
+| `sticky cookie` | supported, as are `sticky route` and `sticky learn` (since 1.5.1) — see [Configuration](configuration.md#session-persistence-sticky) |
+| `keepalive_requests`, `keepalive_time`, `zone`, `queue` in `upstream` | `keepalive_requests`/`keepalive_time` supported; `zone` accepted, no effect (state is per process); `queue` supported since 1.5.1 |
 | `server … resolve`, `resolver` | `resolve` is supported and uses the system resolver; the `resolver` directive is ignored — set the interval with `resolver_interval` |
 | `geo` with `ranges`/`proxy`, `geoip2 … source=` | rejected |
 | `listen … proxy_protocol`, `real_ip_header proxy_protocol` | supported (PROXY protocol v1/v2 on TCP listeners) |

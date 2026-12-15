@@ -128,15 +128,18 @@ accepted, no effect.
 | Directive | Context | Default | Description |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Group of peers. |
-| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` caps active requests (`0` = none); `slow_start` ramps the weight up after the peer comes back; `resolve` (host names only) re-resolves the name every `resolver_interval`, each address becomes a peer. Other parameters are rejected. `unix:/path` (or `unix:@abstract`) is a unix domain socket peer (since 1.5.0; shown as `unix:/path` in `$upstream_addr`). See [Configuration](configuration.md#upstreams-and-load-balancing). |
+| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` caps active requests (`0` = none); `slow_start` ramps the weight up after the peer comes back; `route=` is the peer's id for `sticky` (since 1.5.1); `resolve` (host names only) re-resolves the name every `resolver_interval`, each address becomes a peer. Other parameters are rejected. `unix:/path` (or `unix:@abstract`) is a unix domain socket peer (since 1.5.0; shown as `unix:/path` in `$upstream_addr`). See [Configuration](configuration.md#upstreams-and-load-balancing). |
 | (no method) | upstream | smooth weighted round-robin | Default method. Only one method per block (`load balancing method redefined`). See [Configuration](configuration.md#load-balancing-methods). |
 | `least_conn;` | upstream | — | Fewest active requests / weight; ties rotate (smooth weighted round-robin). |
 | `ip_hash;` | upstream | — | Client address hash (first three IPv4 octets, whole IPv6 address). |
 | `hash <key> [consistent];` | upstream | — | Hash of a key with variables (`$request_uri`, `$cookie_…`); `consistent`: ketama ring, adding or removing a peer moves about 1/n of the keys. |
 | `random [two [least_conn \| least_time=header \| least_time=last_byte]];` | upstream | — | Weighted random peer; `two`: the better of two random peers (default `least_conn`). |
 | `least_time header \| last_byte [inflight];` | upstream | — | Lowest moving average of the time to header / last byte × (active + 1) / weight. |
-| `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text];` | upstream | TCP check every 5 s, `fails=2 passes=1` | Active health checks: TCP connect, or plain HTTP/1.1 `GET` with `uri=`. `rise=`/`fall=` are aliases. See [Configuration](configuration.md#health-checks). |
-| `sticky cookie <name> [expires=T\|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict\|lax\|none];` | upstream | — | Session persistence by cookie. `sticky route`/`learn` are not supported. See [Configuration](configuration.md#session-persistence-sticky). |
+| `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text] [tls] [tls_verify=on\|off] [tls_name=name] [tls_trusted_certificate=file];` | upstream | TCP check every 5 s, `fails=2 passes=1` | Active health checks: TCP connect, or HTTP/1.1 `GET` with `uri=`; `tls` (since 1.5.1) runs it over TLS (verified by default). `rise=`/`fall=` are aliases. See [Configuration](configuration.md#health-checks). |
+| `sticky cookie <name> [expires=T\|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict\|lax\|none];` | upstream | — | Session persistence by a cookie the edge sets. See [Configuration](configuration.md#session-persistence-sticky). |
+| `sticky route $var …;` | upstream | — | The first non-empty variable names the peer (its `route=`). Since 1.5.1. |
+| `sticky learn create=$upstream_cookie_<name> lookup=$cookie_<name> zone=<name>:<size> [timeout=1h] [header] [sync];` | upstream | `timeout=1h` | Learns the sessions created by the upstream and keeps them on their peer. Since 1.5.1. |
+| `queue <n> [timeout=60s];` | upstream, s-upstream | — | Requests wait for a peer below `max_conns` instead of 502. Since 1.5.1. See [Configuration](configuration.md#queue-queue). |
 | `resolver_interval <time>;` | http, upstream | `5s` | How often `server … resolve` names are looked up again (system resolver). See [Configuration](configuration.md#re-resolving-host-names-resolve). |
 | `keepalive <n>;` | upstream | `0` | Sizes the shared idle-connection pool (sum over groups, at least 1024); connections are pooled in any case. |
 | `keepalive_timeout <time>;` | upstream | `60s` | Idle time of pooled connections. |
@@ -322,7 +325,12 @@ Since 1.5.0.
 | `allow`, `deny` | stream, s-server | — | Address access rules. |
 | `log_format <name> <text>…;`, `access_log <file> [format] \| off;` | stream; stream, s-server | `basic`, none | Stream access log. |
 | `map <source> $<var> { }` | stream | — | Mapping for stream variables (`hostnames`, wildcards, regex). |
+| `geo [<source>] $<var> { }` | stream | source `$remote_addr` | Value by client network (longest prefix). Since 1.5.1. |
+| `proxy_ssl on \| off;` | stream, s-server | `off` | TLS to the upstream (TCP). Since 1.5.1. |
+| `proxy_ssl_verify on \| off;`, `proxy_ssl_trusted_certificate <file>;`, `proxy_ssl_name <name>;`, `proxy_ssl_server_name on \| off;` | stream, s-server | `on`, system store, host of `proxy_pass`, `on` | Verification of the upstream certificate and the name sent (SNI). Since 1.5.1. |
+| `proxy_ssl_certificate <file>;`, `proxy_ssl_certificate_key <file>;`, `proxy_ssl_protocols …;` | stream, s-server | —, —, `TLSv1.2 TLSv1.3` | Client certificate; protocol versions. Since 1.5.1. |
+| `proxy_upload_rate <rate>;`, `proxy_download_rate <rate>;` | stream, s-server | `0` (no limit) | Bytes per second per session (`k`/`m` suffixes, variables allowed). Since 1.5.1. |
 | `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | stream, s-server | — | TLS termination for `listen … ssl`. |
-| `server <addr> [params]`, `hash <key> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval` | s-upstream | — | As in HTTP upstreams. |
-| `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `zone` | stream, s-server, s-upstream | — | Accepted, no effect. |
-| `proxy_download_rate`, `proxy_upload_rate`, `proxy_ssl*`, `proxy_bind`, `geo` | stream, s-server | — | Not implemented (warning). |
+| `server <addr> [params]`, `hash <key> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval`, `queue` | s-upstream | — | As in HTTP upstreams (`queue`: TCP only). |
+| `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`, `proxy_ssl_verify_depth`, `zone` | stream, s-server, s-upstream | — | Accepted, no effect. |
+| `proxy_bind` | stream, s-server | — | Not implemented (warning). |

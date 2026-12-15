@@ -6,12 +6,15 @@
 //!   variables.
 //! - `hello_respond <status> [<text>];` (location): answers instead of the location's content.
 //! - `hello_panic;` (location): the access hook panics — shows that a faulty module only fails its request.
+//! - `hello_stream_set <name> <value>;` (stream server): sets the stream variable `$<name>` when a session starts
+//!   (`<value>` may contain variables), e.g. to choose `proxy_pass $<name>`.
+//! - `hello_stream_reject <address>;` (stream server): closes sessions of that client address.
 
 use std::sync::Arc;
 
 use edge_api::{
     async_trait, Arity, ConfigError, Contexts, DirectiveSpec, Exchange, Flow, Hooks, Instance, Module, ModuleInfo, ProvisionCx, Response, ResponseHeaders,
-    Scope,
+    Scope, StreamFlow, StreamHooks, StreamSession,
 };
 
 /// Constructor called by the generated module table.
@@ -25,6 +28,8 @@ const DIRECTIVES: &[DirectiveSpec] = &[
     DirectiveSpec::new("hello_header", Contexts::HTTP_SERVER_LOCATION, Arity::Exact(2)),
     DirectiveSpec::new("hello_respond", Contexts::LOCATION, Arity::Range(1, 2)),
     DirectiveSpec::new("hello_panic", Contexts::LOCATION, Arity::Exact(0)),
+    DirectiveSpec::new("hello_stream_set", Contexts::STREAM_SERVER, Arity::Exact(2)),
+    DirectiveSpec::new("hello_stream_reject", Contexts::STREAM_SERVER, Arity::Exact(1)),
 ];
 
 impl Module for Hello {
@@ -59,6 +64,57 @@ impl Instance for HelloInstance {
         }
         Ok(Some(Arc::new(HelloHooks { headers, respond, panic })))
     }
+
+    fn stream_hooks(&self, scope: &Scope) -> Result<Option<Arc<dyn StreamHooks>>, ConfigError> {
+        let set: Vec<(String, String)> = scope.own().iter().filter(|d| d.name == "hello_stream_set").map(|d| (d.args[0].clone(), d.args[1].clone())).collect();
+        let mut reject = Vec::new();
+        for d in scope.own().iter().filter(|d| d.name == "hello_stream_reject") {
+            reject.push(d.args[0].parse::<std::net::IpAddr>().map_err(|_| d.error("invalid address in \"hello_stream_reject\""))?);
+        }
+        if set.is_empty() && reject.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(HelloStream { set, reject })))
+    }
+}
+
+struct HelloStream {
+    set: Vec<(String, String)>,
+    reject: Vec<std::net::IpAddr>,
+}
+
+#[async_trait]
+impl StreamHooks for HelloStream {
+    async fn on_stream_connect(&self, s: &mut dyn StreamSession) -> StreamFlow {
+        if self.reject.contains(&s.client_addr().ip()) {
+            return StreamFlow::Reject;
+        }
+        for (name, value) in &self.set {
+            // `$var` references in the value are expanded once
+            let v = expand(value, &mut |n| s.var(n).unwrap_or_default());
+            s.set_var(name, &v);
+        }
+        StreamFlow::Continue
+    }
+}
+
+/// Expands `$name` in `v` (letters, digits, `_`).
+fn expand(v: &str, var: &mut dyn FnMut(&str) -> String) -> String {
+    let mut out = String::new();
+    let mut rest = v;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        let end = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(tail.len());
+        if end == 0 {
+            out.push('$');
+        } else {
+            out.push_str(&var(&tail[..end]));
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 struct HelloHooks {
@@ -108,5 +164,10 @@ mod tests {
         let levels: [&[ConfigDirective]; 1] = [&loc];
         let e = inst.hooks(&Scope::new(&levels)).err().unwrap();
         assert_eq!(e.to_string(), "invalid status in \"hello_respond\" in t:3");
+        let srv = [d("hello_stream_reject", &["nope"])];
+        let levels: [&[ConfigDirective]; 1] = [&srv];
+        assert!(inst.stream_hooks(&Scope::new(&levels)).is_err());
+        assert!(inst.stream_hooks(&Scope::new(&empty)).unwrap().is_none());
+        assert_eq!(expand("a-$x-$-$y_z", &mut |n| n.to_uppercase()), "a-X-$-Y_Z");
     }
 }
