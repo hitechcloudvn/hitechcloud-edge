@@ -173,12 +173,14 @@ impl App {
                     s.upstream_sent += sent;
                     s.upstream_connect_ms.push(t0.elapsed().as_millis());
                     peer.report_success();
+                    peer.outcome(crate::proxy::outlier::Outcome::Status(200));
                     conn = Some((c, peer));
                     break;
                 }
                 Ok(Err(e)) => {
                     log::error!("stream {}: connect() to {} failed: {e}", srv.name, peer.label());
                     peer.report_failure();
+                    peer.outcome(crate::proxy::outlier::Outcome::Failure);
                     if attempt + 1 < tries {
                         up.retries.retried(RetryReason::Error);
                     }
@@ -186,6 +188,7 @@ impl App {
                 Err(_) => {
                     log::error!("stream {}: upstream {} timed out while connecting", srv.name, peer.label());
                     peer.report_failure();
+                    peer.outcome(crate::proxy::outlier::Outcome::Failure);
                     if attempt + 1 < tries {
                         up.retries.retried(RetryReason::Timeout);
                     }

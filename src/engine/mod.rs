@@ -7,13 +7,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::conf::model::Http;
-use vars::{GeoVar, MapVar};
+use vars::{GeoVar, MapVar, SplitVar};
 
 /// http-level variable tables (map, geo) compiled from the configuration.
 #[derive(Debug, Default)]
 pub struct Tables {
     pub maps: HashMap<String, Arc<MapVar>>,
     pub geos: HashMap<String, Arc<GeoVar>>,
+    pub splits: HashMap<String, Arc<SplitVar>>,
 }
 
 impl Tables {
@@ -28,6 +29,10 @@ impl Tables {
                 "geo" => {
                     let (n, g) = GeoVar::build(d)?;
                     t.geos.insert(n, Arc::new(g));
+                }
+                "split_clients" => {
+                    let (n, sp) = SplitVar::build(d)?;
+                    t.splits.insert(n, Arc::new(sp));
                 }
                 _ => {}
             }

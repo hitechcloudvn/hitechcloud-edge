@@ -405,6 +405,62 @@ Hàng đợi cũng áp dụng cho nhóm stream TCP (phiên chờ một chỗ k�
 Metric: `hitechcloud_edge_upstream_queue_waiting{upstream}` và
 `hitechcloud_edge_upstream_queue_rejected_total{upstream,reason="full"|"timeout"}`.
 
+### Phát hiện peer bất thường (`outlier_detection`)
+
+```
+upstream app {
+    server 192.0.2.10:8080 slow_start=30s;
+    server 192.0.2.11:8080 slow_start=30s;
+    server 192.0.2.12:8080 slow_start=30s;
+    outlier_detection consecutive_errors=5 consecutive_gateway_errors=3 error_rate=50% min_requests=20 window=10s
+                      latency=800ms base_ejection=30s max_ejection=300s max_ejected=34%;
+}
+```
+
+`outlier_detection [tham số];` (từ 1.6.0) theo dõi kết quả của từng lần thử trên từng peer — mã trạng thái phản hồi,
+hoặc lỗi cục bộ (kết nối bị từ chối, hết thời gian, phản hồi hỏng) — và **loại tạm** (eject) peer hoạt động bất
+thường: peer không được chọn cho đến khi hết thời gian loại, giống như peer trượt health check. Tiêu chí (mỗi tiêu
+chí dùng riêng được; phải bật ít nhất một):
+
+| Tham số | Mặc định | Loại peer khi… |
+|---|---|---|
+| `consecutive_errors=N` | `5` (`0` = tắt) | N lần thử liên tiếp là lỗi hoặc phản hồi 5xx |
+| `consecutive_gateway_errors=N` | tắt | N lần thử liên tiếp là lỗi hoặc 502/503/504 |
+| `error_rate=P%` | tắt | trong `window`, có ít nhất `min_requests` lần thử và P phần trăm trong số đó lỗi |
+| `latency=T` | tắt | sau `min_requests` lần thử trong cửa sổ, trung bình trượt thời gian nhận header phản hồi vượt T |
+
+Tham số khác: `min_requests=20`, `window=10s` (cửa sổ tính tỉ lệ), `base_ejection=30s`, `max_ejection=300s`,
+`max_ejected=50%`.
+
+- Lần loại thứ n của một peer kéo dài `base_ejection × n`, tối đa `max_ejection`. Hệ số bắt đầu lại khi peer đã phục
+  vụ liên tục `max_ejection`.
+- Cùng lúc chỉ loại tối đa `max_ejected` phần trăm nhóm (ít nhất một peer), và **không bao giờ loại toàn bộ peer
+  của nhóm**: nhóm mà mọi peer đều lỗi vẫn giữ một peer ngoài diện loại thay vì trả 502 (peer đang down vì
+  `max_fails` hoặc trượt health check không được tính đến).
+- Khi hết thời gian loại, peer được `slow_start` lại (trọng số tăng dần).
+- Phát hiện bất thường độc lập với `max_fails`/`fail_timeout` và health check; dùng chung được. Phản hồi 5xx vẫn
+  được tính cho phát hiện bất thường kể cả khi `proxy_next_upstream` không thử lại chúng.
+- Bản sao `mirror` được tính là lần thử trên peer của nhóm nhận bản sao.
+- Áp dụng cả cho nhóm stream: kết nối thất bại là lỗi, kết nối thành công là thành công.
+
+Sự kiện: `upstream.peer_down` và `upstream.peer_up` với `"reason": "outlier"` (sự kiện down có thêm `ejection_s`).
+Metric: `hitechcloud_edge_upstream_peer_ejections_total{upstream,peer}` và
+`hitechcloud_edge_upstream_peer_ejected{upstream,peer}` (nhóm stream: `hitechcloud_edge_stream_upstream_peer_*`).
+
+### Ngắt mạch (`circuit_breaker`)
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    circuit_breaker max_requests=2000;
+}
+```
+
+`circuit_breaker max_requests=N;` (từ 1.6.0): khi nhóm đã có N request đang xử lý (cộng trên mọi peer), request mới bị
+từ chối ngay với **503** thay vì dồn thêm tải lên backend đang quá tải. Khác `queue`, không có gì phải chờ. Với nhóm
+stream, giới hạn tính theo phiên TCP (phiên bị từ chối bị đóng). Số lần từ chối ở
+`hitechcloud_edge_upstream_circuit_breaker_rejected_total{upstream}`. Giới hạn theo từng peer dùng `max_conns`.
+
 ### Thử lại (`proxy_next_upstream`)
 
 ```
