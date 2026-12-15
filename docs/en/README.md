@@ -3,7 +3,7 @@
 > Tiếng Việt: [../vi/README.md](../vi/README.md)
 
 This page explains how the documentation is organised, which page answers which question, and the conventions
-used in examples. It describes version **1.4.0**.
+used in examples. It describes version **1.5.0**.
 
 ## Which page do I need?
 

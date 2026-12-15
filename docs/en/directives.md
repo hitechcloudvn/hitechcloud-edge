@@ -2,7 +2,7 @@
 
 > Tiếng Việt: [../vi/directives.md](../vi/directives.md)
 
-All directives supported by hitechcloud-edge 1.4.0, grouped by topic. **Context** abbreviations: `main`, `http`,
+All directives supported by hitechcloud-edge 1.5.0, grouped by topic. **Context** abbreviations: `main`, `http`,
 `server`, `location` (`loc`), `if`, `upstream`. "—" in the Default column means "not set". Syntax conventions are
 explained in [the documentation guide](README.md#conventions).
 
