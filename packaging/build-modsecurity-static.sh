@@ -27,6 +27,19 @@ curl -fsSL "https://github.com/lloyd/yajl/archive/refs/tags/${YAJL_VERSION}.tar.
 cp "yajl-${YAJL_VERSION}"/build/yajl-"${YAJL_VERSION}"/lib/libyajl_s.a "$PREFIX/lib/libyajl.a"
 mkdir -p "$PREFIX/include/yajl"
 cp "yajl-${YAJL_VERSION}"/build/yajl-"${YAJL_VERSION}"/include/yajl/*.h "$PREFIX/include/yajl/"
+# ModSecurity's configure finds a static-only YAJL through pkg-config (its file scan only knows shared libraries)
+mkdir -p "$PREFIX/lib/pkgconfig"
+cat > "$PREFIX/lib/pkgconfig/yajl.pc" <<PC
+prefix=$PREFIX
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: yajl
+Description: Yet Another JSON Library (static)
+Version: $YAJL_VERSION
+Cflags: -I\${includedir}
+Libs: -L\${libdir} -lyajl
+PC
 
 
 git clone -q --depth 1 --branch "$MODSECURITY_VERSION" --recurse-submodules --shallow-submodules \
