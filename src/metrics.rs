@@ -92,6 +92,14 @@ pub fn auth_request(status: u16) {
     AUTH_REQUESTS[i].fetch_add(1, Ordering::Relaxed);
 }
 
+/// `grpc_pass` calls by `grpc-status` (0..=16, then "unknown": no status seen, e.g. the client cancelled).
+pub static GRPC: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
+
+pub fn grpc_request(status: Option<u8>) {
+    let i = status.map(usize::from).filter(|s| *s <= 16).unwrap_or(17);
+    GRPC[i].fetch_add(1, Ordering::Relaxed);
+}
+
 /// Per-request TLS accounting (first request of a connection is enough for ratios).
 pub fn observe_tls(protocol: &str, group: Option<&str>) {
     match protocol {
@@ -179,6 +187,14 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     let _ = writeln!(o, "# TYPE hitechcloud_edge_auth_requests_total counter");
     for (i, r) in ["allowed", "denied", "error"].iter().enumerate() {
         let _ = writeln!(o, "hitechcloud_edge_auth_requests_total{{result=\"{r}\"}} {}", l(&AUTH_REQUESTS[i]));
+    }
+    let _ = writeln!(o, "# HELP hitechcloud_edge_grpc_requests_total grpc_pass calls by grpc-status.\n# TYPE hitechcloud_edge_grpc_requests_total counter");
+    for (i, a) in GRPC.iter().enumerate() {
+        let n = l(a);
+        if n > 0 {
+            let s = if i == 17 { "unknown".to_string() } else { i.to_string() };
+            let _ = writeln!(o, "hitechcloud_edge_grpc_requests_total{{status=\"{s}\"}} {n}");
+        }
     }
     let _ = writeln!(o, "# HELP hitechcloud_edge_upstream_peer Upstream peers: requests, errors, active, healthy.\n# TYPE hitechcloud_edge_upstream_peer_requests_total counter");
     let mut ups: Vec<_> = rt.upstreams.named.values().collect();
