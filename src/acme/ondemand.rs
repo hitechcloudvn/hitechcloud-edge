@@ -100,6 +100,20 @@ pub enum Deny {
     Failed(String),
 }
 
+impl Deny {
+    /// The reason without details (for repeated log lines).
+    fn kind(&self) -> &'static str {
+        match self {
+            Deny::Invalid => "not a valid name",
+            Deny::NotAllowed => "not in acme_on_demand_allow",
+            Deny::Ask(_) => "refused by acme_on_demand_ask",
+            Deny::RateLimited => "rate limited (acme_on_demand_rate)",
+            Deny::Cap => "too many on-demand certificates (acme_on_demand_rate max=)",
+            Deny::Failed(_) => "order failed",
+        }
+    }
+}
+
 impl std::fmt::Display for Deny {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -303,12 +317,13 @@ impl OnDemand {
 
     async fn ask(&self, name: &str) -> Result<(), Deny> {
         let Some(url) = self.ask_url(name) else { return Ok(()) };
-        let client = crate::httpc::client().map_err(Deny::Ask)?;
-        let req = http::Request::get(&url).body(http_body_util::Full::new(bytes::Bytes::new())).map_err(|e| Deny::Ask(e.to_string()))?;
+        // the URL (which may carry a credential in its query) never goes into the reason, which is logged
+        let client = crate::httpc::client().map_err(|_| Deny::Ask("no HTTP client".into()))?;
+        let req = http::Request::get(&url).body(http_body_util::Full::new(bytes::Bytes::new())).map_err(|_| Deny::Ask("invalid request".into()))?;
         match crate::httpc::send(client, req, Duration::from_secs(5), 4096).await {
             Ok(r) if r.status == 200 => Ok(()),
             Ok(r) => Err(Deny::Ask(format!("HTTP {}", r.status))),
-            Err(e) => Err(Deny::Ask(e)),
+            Err(_) => Err(Deny::Ask("no answer".into())),
         }
     }
 
@@ -410,7 +425,7 @@ pub async fn obtain(acme: Arc<Acme>, od: Arc<OnDemand>, name: String) -> bool {
     }
     let now = Instant::now();
     if let Some(d) = od.certs.refused(&name, now) {
-        log::debug!("acme on-demand: \"{name}\": {d} (remembered)");
+        log::debug!("acme on-demand: \"{name}\": {} (remembered)", d.kind());
         return false;
     }
     if let Err(d) = od.allowed(&name) {

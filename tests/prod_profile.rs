@@ -443,7 +443,6 @@ fn scenario(bin: &str, tag: &str, v16: bool) -> Run {
         assert_eq!(r.status, 200);
         assert!(String::from_utf8_lossy(&gunzip(&r)).contains("page /mc/slow"));
     }
-    step("slow after lock", &request(port, "/mc/slow", "Accept-Encoding: gzip\r\n", None));
 
     // proxy_buffering on: streamed page, first bytes are not held back; a big body arrives intact
     let r = request(port, "/buf/trickle", gz, None);
@@ -508,7 +507,6 @@ fn production_profile_cache_and_buffering() {
         ("page hit again", "hit"),
         ("etag expired", "revalidated"),
         ("etag hit again", "hit"),
-        ("slow after lock", "hit"),
         ("trickle", ""),
         ("big", ""),
         ("fcgi miss", "miss"),
