@@ -40,12 +40,13 @@ Những điểm cần đặc biệt lưu ý:
 |---|---|
 | `worker_processes`, `worker_connections`, `pid`, `error_log` | tuỳ chọn dòng lệnh `--threads`, `--pid`, `--error-log`; `RUST_LOG` cho mức log |
 | `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | chính sách hiện đại cố định (chỉ AEAD, ưu tiên trao đổi khoá hậu lượng tử, không có session ticket) |
-| `proxy_ssl_verify on` | không có: chứng chỉ upstream không được xác minh; ghim khoá bằng `proxy_ssl_trusted_public_key` hoặc chỉ dùng TLS tới upstream trên mạng tin cậy |
+| `proxy_ssl_verify`, `proxy_ssl_trusted_certificate`, `proxy_ssl_name` | được hỗ trợ; việc xác minh **bật mặc định** (cấu hình cũ thường dựa vào việc nó tắt): thêm `proxy_ssl_verify off;` hoặc một CA bằng `proxy_ssl_trusted_certificate` ở nơi upstream dùng chứng chỉ tự ký hoặc chứng chỉ nội bộ |
 | `proxy_next_upstream …` | cố định: lỗi kết nối và hết thời gian chờ chuyển sang peer tiếp theo |
 | `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | đệm là tự động; đường proxy có đệm được dùng cho WAF, chặn lỗi và cache |
-| `hash`, `random`, `server … resolve` trong `upstream` | bị từ chối — dùng round-robin, `ip_hash` hoặc `least_conn` (lưu ý hạn chế khi bằng nhau của nó) |
+| `hash`, `random` trong `upstream` | bị từ chối — dùng round-robin, `ip_hash` hoặc `least_conn` |
+| `server … resolve`, `resolver` | `resolve` được hỗ trợ và dùng resolver của hệ thống; directive `resolver` bị bỏ qua — đặt chu kỳ bằng `resolver_interval` |
 | `geo` với `ranges`/`proxy`, `geoip2 … source=` | bị từ chối |
-| `listen … proxy_protocol` | được chấp nhận nhưng header PROXY không được đọc |
+| `listen … proxy_protocol`, `real_ip_header proxy_protocol` | được hỗ trợ (PROXY protocol v1/v2 trên listener TCP) |
 | `ssl_stapling`, `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | không áp dụng hoặc không có |
 | `proxy_cache_path /some/dir …` | file luôn được ghi vào `/var/cache/hitechcloud-edge/<zone>/` |
 | `access_log … buffer= flush=` | các dòng luôn được gom theo lô và đẩy ra đĩa mỗi giây |

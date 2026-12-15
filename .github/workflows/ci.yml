@@ -22,7 +22,7 @@ jobs:
   audit:
     # RustSec advisories for the whole dependency tree (vulnerabilities fail; unmaintained crates are reported).
     # Crates vendored through [patch] (pingora-*, h2, TinyUFO, wirefilter-engine) are path dependencies that
-    # cargo-audit skips: they are tracked by hand in docs/UPSTREAM-PINGORA.md ("Security").
+    # cargo-audit skips: they are tracked by hand in docs/en/upstream-pingora.md ("Security").
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5

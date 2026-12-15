@@ -49,7 +49,9 @@ và các nhóm bắt của regex (`$1`…`$9`, nhóm có tên) cũng dùng đư�
 | `$edge_cdn` | `1` khi đầu bên kia nằm trong một danh sách IP CDN, nếu không thì rỗng |
 | `$edge_cdn_name` | Tên của danh sách đó (tên file bỏ `.list`) |
 | `$edge_fw_rule` | Id của luật tường lửa tuỳ biến đã khớp (xem [WAF](waf.md#luật-tường-lửa-tuỳ-biến)) |
-| `$edge_version` | Phiên bản hitechcloud-edge (ví dụ `1.3.2`) |
+| `$proxy_protocol_addr`, `$proxy_protocol_port` | Địa chỉ/cổng của client trong header PROXY protocol (`listen … proxy_protocol`); rỗng khi không có header hoặc với `UNKNOWN`/`LOCAL` |
+| `$proxy_protocol_server_addr`, `$proxy_protocol_server_port` | Địa chỉ/cổng đích trong header PROXY protocol |
+| `$edge_version` | Phiên bản hitechcloud-edge (ví dụ `1.4.0`) |
 | `$pid` | Id tiến trình |
 
 ## TLS

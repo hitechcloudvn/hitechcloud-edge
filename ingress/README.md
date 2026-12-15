@@ -84,7 +84,7 @@ of the configuration is still rendered.
 - Client addresses seen by `whitelist-source-range` / `limit-rps` are those of the TCP peer: use
   `externalTrafficPolicy: Local`, the PROXY protocol or the chart's real-IP settings behind a load balancer.
 - No regex paths, no per-path annotations, no canary/weights, no custom error pages, no auth annotations.
-- `backend-protocol: HTTPS` does not verify the backend certificate; the SNI sent is the upstream group name.
+- `backend-protocol: HTTPS` verifies the backend certificate only with `proxy-ssl-verify: "on"` (system trust store); the SNI sent is the upstream group name.
 - No Kubernetes Events yet (warnings go to the log). Status is patched by every replica (only when it differs).
 - `resource` backends are not supported (`503`).
 

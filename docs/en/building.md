@@ -63,9 +63,9 @@ The release workflow builds Linux packages in containers so the result runs on o
 
 ```sh
 # glibc 2.28 build with static ModSecurity, .tar.gz + .deb + .rpm
-docker run --rm -v "$PWD:/src" almalinux:8 sh /src/packaging/build-linux.sh gnu v1.3.2
+docker run --rm -v "$PWD:/src" almalinux:8 sh /src/packaging/build-linux.sh gnu v1.4.0
 # fully static musl build without ModSecurity, .tar.gz
-docker run --rm -v "$PWD:/src" alpine:3.22 sh /src/packaging/build-linux.sh musl v1.3.2
+docker run --rm -v "$PWD:/src" alpine:3.22 sh /src/packaging/build-linux.sh musl v1.4.0
 ls dist/
 ```
 

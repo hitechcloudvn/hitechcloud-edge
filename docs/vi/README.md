@@ -3,7 +3,7 @@
 > English: [../en/README.md](../en/README.md)
 
 Trang này giải thích cách tổ chức tài liệu, trang nào trả lời câu hỏi nào và các quy ước dùng trong ví dụ. Tài liệu
-mô tả phiên bản **1.3.2**.
+mô tả phiên bản **1.4.0**.
 
 ## Tôi cần đọc trang nào?
 
@@ -18,16 +18,17 @@ mô tả phiên bản **1.3.2**.
 | giới hạn request hoặc kết nối theo từng client | [Giới hạn tốc độ](rate-limiting.md) |
 | bật ModSecurity hoặc viết luật tường lửa tuỳ biến | [WAF và luật tường lửa](waf.md) |
 | cấu hình access log, log daemon, múi giờ của log | [Log](logging.md) |
-| kiểm tra, nạp lại, nâng cấp hoặc quay lui; đọc metrics | [Vận hành](operations.md) |
+| kiểm tra, nạp lại, nâng cấp hoặc quay lui; đọc metrics và endpoint health | [Vận hành](operations.md) |
+| chạy trong container hoặc trên Kubernetes (image, Helm chart, Kustomize, probe, nạp nóng, ingress controller) | [Kubernetes](kubernetes.md) |
 | tự build binary hoặc các gói | [Build từ mã nguồn](building.md) |
 | hiểu các bước kiểm tra CI và cách một bản phát hành được công bố | [CI/CD và phát hành](ci-release.md) |
 | sửa một thông báo lỗi hoặc một hành vi không mong đợi | [Xử lý sự cố / FAQ](troubleshooting.md) |
 | chuyển một cấu hình khối/directive có sẵn sang hitechcloud-edge | [Chuyển đổi cấu hình](migration.md) |
 | biết một thuật ngữ nghĩa là gì (và từ tiếng Việt tương ứng) | [Bảng thuật ngữ](glossary.md) |
-| xem các bản sửa của Pingora upstream đã được áp dụng (người bảo trì) | [Rà soát Pingora upstream](upstream-pingora.md) |
+| xem các bản sửa và advisory bảo mật của Pingora upstream đã được xử lý (người bảo trì) | [Rà soát Pingora upstream](upstream-pingora.md) và [bản rà soát đầy đủ 15/12/2026](upstream-pingora-review-20261215.md) |
 
-Thứ tự đọc gợi ý cho người vận hành mới: Bắt đầu nhanh → Cài đặt → Cấu hình → Vận hành, sau đó là các trang chủ đề
-bạn cần. [Tra cứu directive](directives.md) dùng để tra, không phải để đọc từ đầu đến cuối.
+Thứ tự đọc gợi ý cho người vận hành mới: Bắt đầu nhanh → Cài đặt → Cấu hình → Vận hành (hoặc Kubernetes), sau đó là các
+trang chủ đề bạn cần. [Tra cứu directive](directives.md) dùng để tra, không phải để đọc từ đầu đến cuối.
 
 ## Tài liệu nằm ở đâu
 

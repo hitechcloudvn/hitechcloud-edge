@@ -81,6 +81,13 @@ Format:
   `utc`.
 - Without `-d` the log goes to standard error, so under systemd it is in the journal
   (`journalctl -u hitechcloud-edge`); the packaged unit uses `-d`, so it is in `daemon.log`.
+- **JSON** (since 1.4.0, for container log collectors): `--log-format json` or the environment variable
+  `EDGE_LOG_FORMAT=json` writes one JSON object per line instead of the text format (the option wins; default
+  `text`). The time stamp follows the same time zone rules:
+
+  ```
+  {"time":"2026-12-15T05:01:28.855Z","level":"WARN","target":"pingora_proxy","msg":"upstream 192.0.2.10:8080 failed: …"}
+  ```
 
 ## Shipping logs elsewhere
 

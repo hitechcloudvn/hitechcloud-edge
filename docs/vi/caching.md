@@ -132,7 +132,7 @@ Metrics Prometheus (xem [Vận hành](operations.md#metrics-và-trạng-thái)):
 Không có directive xoá cache (purge). Để làm trống một vùng, hãy ngừng dùng vùng đó hoặc chấp nhận thời hạn sống ngắn; để
 xoá toàn bộ, dừng dịch vụ, xoá `/var/cache/hitechcloud-edge/<zone>/` rồi khởi động lại.
 
-## Hạn chế (1.3.2)
+## Hạn chế (1.4.0)
 
 - `*_cache_revalidate` được chấp nhận nhưng chưa triển khai xác thực lại có điều kiện (`If-Modified-Since`).
 - `proxy_cache_background_update` không có tác dụng (việc làm mới diễn ra trong request).

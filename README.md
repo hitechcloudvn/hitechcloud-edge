@@ -15,14 +15,15 @@ It is developed by HiTechCloud and runs in production on ports 80/443.
 | Area | What you get |
 |---|---|
 | Configuration | Block/directive syntax with `include`, `server`/`location` matching (exact, prefix, `^~`, regex, named), `rewrite`, `return`, `if`, `set`, `map`, `geo`, `geoip2`, `error_page`, `try_files`, variables |
-| Proxying | `proxy_pass` with `upstream` groups (weighted round-robin, `least_conn`, `ip_hash`, backup/down, passive and active health checks), keepalive pool, websocket, FastCGI, static files |
+| Proxying | `proxy_pass` with `upstream` groups (weighted round-robin, `least_conn`, `ip_hash`, backup/down, passive and active health checks, periodic DNS re-resolution with `resolve`), keepalive pool, upstream TLS verification, websocket, FastCGI, static files |
 | Caching | `proxy_cache` (micro-cache) and `fastcgi_cache` with an in-memory TinyUFO index, stale serving, cache lock, `X-Cache` header; cached gzip variants of static files |
 | Rate limiting | `limit_req` (leaky bucket, burst, `nodelay`/`delay`, dry run) and `limit_conn`, keyed by any variable |
 | Security | ModSecurity v3 (OWASP CRS compatible) through FFI, custom firewall rules in the Cloudflare **wirefilter** language (hot reload), HTTP basic auth, `allow`/`deny`, query-string masking in logs |
 | TLS | rustls + aws-lc-rs, **X25519MLKEM768** post-quantum key exchange preferred, AEAD-only cipher suites, TLS 1.2/1.3, certificate per SNI (RSA + ECDSA), mutual TLS |
 | Protocols | HTTP/1.1, HTTP/2 (adaptive flow-control windows, 103 Early Hints), **HTTP/3** over QUIC |
-| Network | Count-only **XDP** (eBPF) packet counters, trusted CDN address lists with real client IP recovery |
-| Operations | Configuration check (`-t`), hot reload/upgrade without dropping connections, Prometheus metrics, hardened systemd unit, release packages for Linux/macOS/FreeBSD |
+| Network | Count-only **XDP** (eBPF) packet counters, trusted CDN address lists with real client IP recovery, PROXY protocol v1/v2 |
+| Operations | Configuration check (`-t`), hot reload/upgrade without dropping connections, Prometheus metrics, health/readiness endpoints, JSON logs, hardened systemd unit, release packages for Linux/macOS/FreeBSD |
+| Kubernetes | Container image (multi-arch, distroless, non-root), Helm chart, Kustomize manifests, a supervisor (`run`) that hot reloads ConfigMaps and Secrets, a minimal Ingress controller |
 
 ## Supported platforms
 
@@ -81,6 +82,16 @@ http {
 
 More in [Getting started](docs/en/getting-started.md) and [examples/](examples/).
 
+## Kubernetes
+
+Container image `ghcr.io/hitechcloudvn/hitechcloud-edge` (linux/amd64 + arm64, non-root, distroless), Helm chart
+`charts/hitechcloud-edge`, Kustomize manifests in `deploy/kubernetes/`; configuration and certificates are hot
+reloaded by `hitechcloud-edge run` without restarting pods. Guide: [Kubernetes](docs/en/kubernetes.md).
+
+```sh
+helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.0 -n edge --create-namespace
+```
+
 ## Documentation
 
 The documentation lives in [`docs/`](docs/README.md), in English ([docs/en](docs/en/README.md)) and Vietnamese
@@ -88,7 +99,7 @@ The documentation lives in [`docs/`](docs/README.md), in English ([docs/en](docs
 
 - [Getting started](docs/en/getting-started.md) · [Installation](docs/en/installation.md) · [Configuration](docs/en/configuration.md) · [Directive reference](docs/en/directives.md) · [Variables](docs/en/variables.md)
 - [Caching](docs/en/caching.md) · [Rate limiting](docs/en/rate-limiting.md) · [WAF and firewall rules](docs/en/waf.md) · [Logging](docs/en/logging.md)
-- [Operations](docs/en/operations.md) · [Building from source](docs/en/building.md) · [CI/CD and releases](docs/en/ci-release.md)
+- [Operations](docs/en/operations.md) · [Kubernetes](docs/en/kubernetes.md) · [Building from source](docs/en/building.md) · [CI/CD and releases](docs/en/ci-release.md)
 - [Troubleshooting / FAQ](docs/en/troubleshooting.md) · [Migration](docs/en/migration.md) · [Glossary](docs/en/glossary.md)
 
 Release history: [RELEASE_NOTES.md](RELEASE_NOTES.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).

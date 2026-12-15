@@ -131,7 +131,7 @@ Prometheus metrics (see [Operations](operations.md#metrics-and-status)):
 There is no purge directive. To empty a zone, stop using it or accept the short lifetime; to remove everything, stop
 the service, delete `/var/cache/hitechcloud-edge/<zone>/` and start it again.
 
-## Limitations (1.3.2)
+## Limitations (1.4.0)
 
 - `*_cache_revalidate` is accepted but conditional revalidation (`If-Modified-Since`) is not implemented.
 - `proxy_cache_background_update` has no effect (refresh happens in the request).

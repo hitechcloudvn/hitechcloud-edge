@@ -7,7 +7,7 @@
 //! configuration is checked (`-t`); if it is valid a new `serve -u` process takes over the listening sockets
 //! and the old one drains (the same zero-downtime hand-over as `systemctl reload`). An invalid configuration
 //! leaves the running server untouched. SIGHUP forces a reload. SIGTERM / SIGINT are forwarded (graceful
-//! shutdown: the server keeps accepting for `--grace` seconds while `/readyz` reports 503, then drains) and the
+//! shutdown: the listeners stop accepting, `/readyz` reports 503, in-flight requests drain) and the
 //! supervisor exits with the server's status.
 
 use std::collections::hash_map::DefaultHasher;

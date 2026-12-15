@@ -22,8 +22,8 @@ pub static LATENCY: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 pub static STATUS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// Readiness (`/readyz`): set once the server runs (cache index loaded), cleared when a graceful shutdown or a
-/// hand-over to a new process starts, so a load balancer / Kubernetes stops sending new connections while the
-/// listeners keep accepting for the grace period.
+/// hand-over to a new process starts (after SIGTERM the listeners stop accepting at once: use a preStop delay so
+/// endpoints are removed first).
 pub static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn observe(status: u16, ms: u64) {

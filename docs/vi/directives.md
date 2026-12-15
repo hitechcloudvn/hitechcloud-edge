@@ -2,7 +2,7 @@
 
 > English: [../en/directives.md](../en/directives.md)
 
-Toàn bộ directive mà hitechcloud-edge 1.3.2 hỗ trợ, nhóm theo chủ đề. Viết tắt cho **ngữ cảnh**: `main`, `http`,
+Toàn bộ directive mà hitechcloud-edge 1.4.0 hỗ trợ, nhóm theo chủ đề. Viết tắt cho **ngữ cảnh**: `main`, `http`,
 `server`, `location` (`loc`), `if`, `upstream`. "—" ở cột Mặc định nghĩa là "không đặt". Quy ước cú pháp được
 giải thích trong [hướng dẫn đọc tài liệu](README.md#quy-ước).
 
@@ -24,7 +24,7 @@ tác dụng). Các directive ghi *chấp nhận, không có tác dụng* chỉ �
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `server { }` | http | — | Server (máy chủ ảo). |
-| `listen <addr>[:port] [ssl] [http2] [quic] [default_server] [proxy_protocol];` | server | `*:80` | Socket lắng nghe. `proxy_protocol` và các tham số khác được chấp nhận, không có tác dụng. Xem [Cấu hình](configuration.md#listen). |
+| `listen <addr>[:port] [ssl] [http2] [quic] [default_server] [proxy_protocol];` | server | `*:80` | Socket lắng nghe. `proxy_protocol`: kết nối phải bắt đầu bằng header PROXY protocol v1/v2 (chỉ TCP). Các tham số khác được chấp nhận, không có tác dụng. Xem [Cấu hình](configuration.md#listen). |
 | `server_name <name>…;` | server | `""` | Tên chính xác, `*.wildcard`, `.domain`, `prefix.*`, `~regex`. Tên đầu tiên là `$server_name`. |
 | `http2 on \| off;` | http, server | `off` | Cung cấp HTTP/2 qua ALPN trên socket TLS. |
 | `underscores_in_headers on \| off;` | http, server | `off` | Giữ các header của request có tên chứa `_`. |
@@ -33,7 +33,8 @@ tác dụng). Các directive ghi *chấp nhận, không có tác dụng* chỉ �
 | `client_body_timeout <time>;` | http, server | `60s` | Thời gian giữa hai lần đọc body request (HTTP/1.1, HTTP/2); → 408. Không áp dụng cho nâng cấp websocket. |
 | `send_timeout <time>;` | http, server | `60s` | Thời gian giữa hai lần ghi response. |
 | `client_header_timeout <time>;` | http | `60s` | Chỉ HTTP/3: thời gian nhận header của request. |
-| `keepalive_timeout <time>;` | http | `75s` | Chỉ HTTP/3: thời gian chờ rỗi của QUIC. |
+| `keepalive_timeout <time>;` | http | `75s` | Thời gian chờ rỗi của kết nối HTTP/2 (không còn stream mở) và kết nối QUIC (HTTP/3). |
+| `keepalive_requests <n>;` | http | — | Số request tối đa trên một kết nối của client (không đặt thì không giới hạn). |
 | `http2_initial_window_size <size>;` | http | `1m` | Cửa sổ nhận của stream HTTP/2. |
 | `http2_connection_window_size <size>;` | http | `4m` | Cửa sổ nhận của kết nối HTTP/2 (ít nhất bằng cửa sổ stream). |
 | `http2_max_window_size <size>;` | http | `16m` | Giới hạn trên của cửa sổ thích ứng. |
@@ -77,7 +78,7 @@ tác dụng). Các directive ghi *chấp nhận, không có tác dụng* chỉ �
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `set_real_ip_from <cidr>;` | http, server | — | Địa chỉ proxy tin cậy (ngoài các danh sách IP CDN). |
-| `real_ip_header <header>;` | http, server | `X-Real-IP` | Header chứa địa chỉ client. |
+| `real_ip_header <header> \| proxy_protocol;` | http, server | `X-Real-IP` | Header chứa địa chỉ client; `proxy_protocol` lấy địa chỉ trong header PROXY protocol (`listen … proxy_protocol`). |
 | `real_ip_recursive on \| off;` | http, server | `off` | Bỏ qua các địa chỉ tin cậy tính từ bên phải của header. |
 
 Ba directive này được đọc từ server nếu server có đặt, nếu không thì từ `http`.
@@ -100,21 +101,25 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_buffering on \| off;` | http, server, loc | `on` | Chấp nhận, chưa có tác dụng (đường proxy có đệm được chọn do WAF, chặn lỗi hoặc cache). |
 | `proxy_ssl_sigalgs <list>;` | http, server, loc | mặc định của backend | Thuật toán chữ ký đề xuất với upstream TLS, ví dụ `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
 | `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Giống `proxy_ssl_sigalgs` (các lệnh khác bị từ chối). |
-| `proxy_ssl_trusted_public_key <file.pem>…;` | http, server, loc | — | Chỉ chấp nhận các khoá công khai thô này (RFC 7250, TLS 1.3) từ upstream. |
+| `proxy_ssl_verify on \| off;` | http, server, loc | `on` | Xác minh chuỗi chứng chỉ và tên của upstream TLS (từ 1.4.0; trước đó không bao giờ xác minh). Xem [Cấu hình](configuration.md#xác-minh-tls-upstream). |
+| `proxy_ssl_trusted_certificate <file.pem>;` | http, server, loc | kho tin cậy của hệ thống | Các chứng chỉ CA dùng để xác minh thay cho kho của hệ thống. |
+| `proxy_ssl_name <name>;` | http, server, loc | host của `proxy_pass` | Tên gửi trong SNI và được xác minh. Không hỗ trợ biến. |
+| `proxy_ssl_trusted_public_key <file.pem>…;` | http, server, loc | — | Chỉ chấp nhận các khoá công khai thô này (RFC 7250, TLS 1.3) từ upstream; thay cho việc xác minh chuỗi chứng chỉ. |
 | `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | Xem [Cache](#cache). |
 
-Chứng chỉ TLS của upstream không được kiểm tra (`proxy_ssl_verify` và các directive liên quan được chấp nhận, không có
-tác dụng). Chính sách thử lại là cố định (lỗi kết nối hoặc hết thời gian chờ → peer tiếp theo); `proxy_next_upstream*`
-được chấp nhận, không có tác dụng.
+Các directive `proxy_ssl_*` khác (`proxy_ssl_certificate`, `proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) được
+chấp nhận, không có tác dụng. Chính sách thử lại là cố định (lỗi kết nối hoặc hết thời gian chờ → peer tiếp theo);
+`proxy_next_upstream*` được chấp nhận, không có tác dụng.
 
 ## Khối upstream
 
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Nhóm peer. |
-| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. Các tham số khác bị từ chối. |
-| `least_conn;` | upstream | — | Ít request đang hoạt động nhất / trọng số. Xem hạn chế khi hoà điểm trong [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
+| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`; mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. |
+| `least_conn;` | upstream | — | Ít request đang hoạt động nhất / trọng số; khi hoà thì luân phiên (round-robin có trọng số mượt). |
 | `ip_hash;` | upstream | — | Băm địa chỉ client. |
+| `resolver_interval <time>;` | http, upstream | `5s` | Chu kỳ tra lại tên của `server … resolve` (resolver của hệ thống). Xem [Cấu hình](configuration.md#phân-giải-lại-tên-host-resolve). |
 | `keepalive <n>;` | upstream | `0` | Pool kết nối rỗi. |
 | `keepalive_timeout <time>;` | upstream | `60s` | Thời gian rỗi của các kết nối trong pool. |
 | `keepalive_requests`, `keepalive_time`, `zone` | upstream | — | Chấp nhận, không có tác dụng. Mọi directive khác trong `upstream` đều bị từ chối. |

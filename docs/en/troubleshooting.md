@@ -21,7 +21,10 @@ To see more detail temporarily, run a test instance with `RUST_LOG=info` (or `de
 | `no "http" block` | the file has no `http { }` |
 | `"http" directive is duplicate` | two `http` blocks (often through `include`) |
 | `invalid number of arguments in "…"` | wrong argument count — see the [Directive reference](directives.md) |
-| `host not found in upstream "…"` | a `server` or `proxy_pass` host name cannot be resolved at load time |
+| `host not found in upstream "…"` | a `server` or `proxy_pass` host name cannot be resolved at load time (with `server … resolve` this is only a warning and the group starts empty) |
+| `"resolve" needs a host name, not an address` | `resolve` on a `server` line with an IP address; remove the parameter |
+| `invalid resolver_interval` | `resolver_interval` must be a positive time (`5s`, `1m`) |
+| `invalid value in "proxy_ssl_verify" (on or off)` / `variables are not supported in "proxy_ssl_name"` | use `on`/`off`; write the name literally |
 | `"…" is not supported in upstream` | a directive or method (`hash`, `random`…) not implemented in `upstream` |
 | `invalid parameter "…"` | unknown parameter in `server` of an upstream, `limit_req_zone`, `rewrite` flag… |
 | `geo "ranges" is not supported` / `geoip2 source= is not supported` | unsupported options; remove them |
@@ -37,12 +40,20 @@ To see more detail temporarily, run a test instance with `RUST_LOG=info` (or `de
 reference](directives.md)), or it is hidden by inheritance: one `add_header`, `proxy_set_header` or `error_page`
 at an inner level replaces all of them from outer levels.
 
-**All traffic of a `least_conn` upstream goes to the first peer.** Known limitation in 1.3.2: ties are not
-rotated. Use the default round-robin or see [Configuration](configuration.md#upstreams-and-load-balancing).
-
 **502 Bad Gateway.** No peer could be reached (connection refused, DNS changed after start — host names are resolved
-at load time, so reload after a backend address change). Check `upstream … failed` lines in the daemon log and
-`hitechcloud_edge_upstream_peer_healthy`.
+at load time unless `server … resolve` is used, so reload after a backend address change). Check `upstream … failed`
+lines in the daemon log and `hitechcloud_edge_upstream_peer_healthy`. With `resolve`, `no live upstreams` and
+`hitechcloud_edge_upstream_peers` = 0 mean the name does not resolve (yet); `cannot resolve` warnings show the DNS
+error.
+
+**502 after upgrading to 1.4.0, HTTPS upstream.** Upstream certificates are verified since 1.4.0. A self-signed or
+private-CA certificate, or a name that does not match `proxy_pass` (for an `upstream` group, its name is checked),
+fails the handshake. Configure `proxy_ssl_trusted_certificate` and `proxy_ssl_name`, or set `proxy_ssl_verify off;`
+(at http level for the previous behaviour) — see [Configuration](configuration.md#upstream-tls-verification).
+
+**Connections on a `proxy_protocol` port are closed at once.** Every connection to that address must start with a
+PROXY protocol header — also health checks and `curl` tests. Enable the header on the load balancer, or add a
+separate `listen` without `proxy_protocol` for direct clients.
 
 **504 Gateway Timeout.** The upstream did not answer within `proxy_read_timeout` / `proxy_header_timeout`
 (default 60 s for reads). Raise the timeout for slow endpoints only.

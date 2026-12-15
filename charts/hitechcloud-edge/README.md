@@ -106,10 +106,13 @@ restarted, so `restartCount` stays 0. Set `configChecksum: true` to roll the pod
 
 ## Graceful shutdown
 
-On pod deletion Kubernetes runs the preStop sleep (`shutdown.preStopSleepSeconds`, Kubernetes ≥ 1.30), then sends
-SIGTERM. `/readyz` turns 503 so the pod leaves the Service endpoints, the server keeps accepting for
-`shutdown.grace` seconds, then stops accepting and drains open requests for up to `shutdown.shutdownTimeout`
-seconds. `terminationGracePeriodSeconds` must be larger than the sum (the chart refuses to render otherwise).
+On pod deletion Kubernetes starts removing the pod from the Service endpoints and runs the preStop sleep
+(`shutdown.preStopSleepSeconds`, Kubernetes ≥ 1.30), then sends SIGTERM. On SIGTERM the server stops accepting
+new connections on every listener at once (including the admin port, so `/readyz` fails), lets requests in
+progress run for `shutdown.grace` seconds, then drains the rest for up to `shutdown.shutdownTimeout` seconds. The
+preStop sleep is therefore what covers endpoint propagation to the load balancers in front.
+`terminationGracePeriodSeconds` must be larger than the sum (the chart refuses to render otherwise). Details:
+[docs/en/kubernetes.md](../../docs/en/kubernetes.md#graceful-shutdown-timing).
 
 ## Ingress controller (phase 2)
 

@@ -1,4 +1,4 @@
-# Upstream Pingora: rà soát issues / discussions và các bản vá (v1.3.0)
+# Upstream Pingora: rà soát issues / discussions và các bản vá (v1.3.0, v1.4.0)
 
 > English version: [../en/upstream-pingora.md](../en/upstream-pingora.md)
 
@@ -10,6 +10,54 @@ Phân loại theo cách edge dùng Pingora: proxy HTTP/1.1 + HTTP/2 qua `ProxyHt
 phía, pool keepalive của connector, nâng cấp nóng bằng fd hand-over, websocket, timeouts. Edge **không** dùng:
 pingora-cache / memory-cache / RTCache (cache riêng), load balancer / ketama / health check của Pingora (upstream
 riêng), pingora-limits, header-serde, h2 upstream, custom L4, s2n / OpenSSL / BoringSSL.
+
+## v1.4.0 (15/12/2026): bảo mật + rà soát toàn bộ
+
+Phiên bản Pingora phát hành mới nhất vẫn là **0.9.1** (03/11/2026) — không có bản mới hơn để nâng; edge tiếp tục
+vendored 0.9.1 + các bản vá dưới đây. Rà soát đầy đủ 615 PR, 524 issue, 50 discussion, 8 GHSA (mọi trạng thái):
+chi tiết ở [upstream-pingora-review-20261215.md](upstream-pingora-review-20261215.md); phát hiện chính:
+tag 0.9.1 = 0.9.0 + 9 cherry-pick, nên các sync vào `main` từ 11/09 đến 31/10 không nằm trong 0.9.1.
+
+### Security
+
+`cargo audit` (advisory-db 15/12/2026) trên `Cargo.lock`: **0 lỗ hổng**; 4 cảnh báo *unmaintained* (không phải lỗ
+hổng, không có bản thay thế trực tiếp): chrono 0.4.46 (RUSTSEC-2026-0543), derivative 2.2.0 (RUSTSEC-2024-0388),
+rustls-pemfile 2.2.0 (RUSTSEC-2025-0134), unsafe-libyaml 0.2.11 (RUSTSEC-2024-0449). `cargo audit` không xét crate
+vendored qua `[patch]` (path) nên các advisory của pingora-*, h2, quinn-proto, TinyUFO được đối chiếu tay với phiên bản
+vendored. CI chạy `cargo audit` (job `audit`) trên mọi PR.
+
+| Advisory | Crate / mức | Ảnh hưởng edge? | Xử lý |
+|---|---|---|---|
+| GHSA-vx4q-2c55-cvmg / CVE-2026-105299 / RUSTSEC-2026-0390 | pingora-proxy < 0.9.0, high: chuyển tiếp header do client chỉ định trong `Connection` lên upstream HTTP/1 | Có một phần: bản vendored 0.9.1 đã vá, nhưng edge **tự dựng** request upstream từ header gốc của client (`src/proxy/pass.rs`) nên bộ lọc của Pingora không áp. Edge vốn bỏ header `Connection` của client và đặt `Connection` riêng (kịch bản tấn công chính không xảy ra), nhưng vẫn chuyển các trường được chỉ định | v1.4.0: bỏ các trường client chỉ định trong `Connection` (RFC 9110 §7.6.1; trừ `upgrade` để giữ websocket như trước; tối đa 32 tuỳ chọn). Test `connection_nominated_fields` |
+| GHSA-mgg9-6xw2-jfgp / CVE-2026-105298 / RUSTSEC-2026-0388 | pingora-core/proxy < 0.9.0, medium: `:authority` HTTP/2 khác `Host` → đầu độc cache / vượt ACL theo host | HTTP/1.1 + HTTP/2: không (vendored đã vá, `validate_request_authority`). **HTTP/3: có** — listener QUIC là code riêng của edge; vhost chọn theo `Host` còn ModSecurity/upstream thấy `:authority` | v1.4.0: listener HTTP/3 từ chối `Host` ≠ `:authority`, nhiều `Host`, userinfo, thiếu authority (RFC 9114 §4.3.1). Test `ambiguous_authority_rejected` |
+| GHSA-7gpj-mj4q-x62x / CVE-2026-105297 / RUSTSEC-2026-0389 | pingora-core < 0.8.1, high: HTTP/2 cạn bộ nhớ (header list / concurrent streams) | Không (vendored 0.9.1 có giới hạn mặc định). HTTP/3 của edge có `max_field_section_size` và 128 stream hai chiều | — |
+| GHSA-f93w-pcj3-rggc / CVE-2026-2836 / RUSTSEC-2026-0035 | pingora-cache ≤ 0.7.0, high: khoá cache mặc định | Không: edge không dùng pingora-cache (cache riêng, khoá cấu hình `proxy_cache_key`/`fastcgi_cache_key`) | — |
+| GHSA-hj7x-879w-vrp7 / CVE-2026-2835 / RUSTSEC-2026-0033 | pingora-core ≤ 0.7.0, critical: smuggling HTTP/1.0 + Transfer-Encoding | Không (đã vá trong 0.8.0 ⊂ 0.9.1) | — |
+| GHSA-xq2h-p299-vjwv / CVE-2026-2833 / RUSTSEC-2026-0034 | pingora-core ≤ 0.7.0, critical: smuggling qua Upgrade sớm | Không (0.8.0 ⊂ 0.9.1; thêm 8f6abe2/69b58ed đã vendored) | — |
+| GHSA-393w-9x6h-8gc7 / CVE-2025-8671 / RUSTSEC-2025-0070 | pingora-core < 0.6.0, high: HTTP/2 MadeYouReset | Không (0.6.0 ⊂ 0.9.1; h2 vendored 0.4.21 ≥ 0.4.12) | — |
+| GHSA-93c7-7xqw-w357 / CVE-2025-4366 / RUSTSEC-2025-0037 | pingora-core < 0.5.0, high: request smuggling (cache) | Không | — |
+| RUSTSEC-2026-0258, -2024-0332, -2024-0003, -2023-0034 | h2 | Không: vendored h2 0.4.21 ≥ mọi bản vá (0.4.16) | — |
+| RUSTSEC-2026-0037/-0185/-0338…-0343/-0523/-0524, -2024-0373, -2023-0063 | quinn-proto | Không: ghim `=0.11.19` ≥ mọi bản vá (0.11.19) | — |
+| 11 issue theo dõi RUSTSEC trên repo upstream (#856 #843 #788 #772 #553 #552 #533 #463 #450 #373 #158) | rand, rustls-webpki, lru, rustls-pemfile, paste, protobuf, ring, derivative, atty, proc-macro-error, yaml-rust | Không có lỗ hổng trong lock của edge (crate nào còn thì đã ở bản vá; advisory ring đã rút) | Xem mục 7 của [bản rà soát](upstream-pingora-review-20261215.md) |
+
+### Bản vá áp trong v1.4.0
+
+| Mục | Loại | Thay đổi | Test |
+|---|---|---|---|
+| GHSA-mgg9 (HTTP/3) | bảo mật, tự sửa | `src/h3/session.rs::request_header` | `h3::session::tests::ambiguous_authority_rejected` |
+| GHSA-vx4q (Connection) | bảo mật, tự sửa | `src/proxy/pass.rs::connection_nominated` | `proxy::pass::tests::connection_nominated_fields` |
+| PR #1209 / issue #1208 | bug HTTP/1 (request line bị phân mảnh + URI có khoảng trắng → 400) | backport nguyên bản vào `vendor/pingora-core/.../v1/server.rs` | test upstream `read_request_fragmented_illegal_uri` |
+| Commit 10a8345 (issue #935) | phòng thủ: ghi rỗng trong chunked không còn sinh `0\r\n\r\n` sớm | backport `vendor/pingora-core/.../v1/body.rs` | test upstream `write_body_chunked_ignores_empty_chunk` |
+| PR #1003 (phần lõi) | tính năng: PreTlsProcess chạy cả trên listener cleartext | `vendor/pingora-core/src/listeners/mod.rs` — nền cho PROXY protocol | `tests/kubernetes.rs` |
+| PR #764 / issue #132 | tính năng: PROXY protocol v1/v2 | tự viết (`src/proxyproto.rs`) theo hướng #1003 + `SocketDigest::extensions`, không backport #764 | `proxyproto::tests::*`, `tests/kubernetes.rs` |
+| #899/#977 (`h2_idle_timeout`), `keepalive_request_limit` | cấu hình có sẵn nhưng edge chưa đặt | `keepalive_timeout` (mặc định 75 s) đóng kết nối HTTP/2 rảnh; `keepalive_requests` (http) giới hạn số request/kết nối | — |
+| least_conn hoà chọn peer đầu | bug của edge | hoà → smooth WRR | `least_conn_ties_rotate` |
+| Issue #222 / discussion (DNS discovery) | tính năng | `server name:port resolve` + `resolver_interval` | `resolve_lines_update_peers`, `tests/kubernetes.rs` |
+| Issue #41 (Kubernetes ingress), #619 (tự nạp chứng chỉ), #690 (đổi listener không SIGHUP) | tính năng | `hitechcloud-edge run` (giám sát + nạp lại không gián đoạn khi file đổi), `/healthz` `/readyz`, image, Helm, ingress controller MVP — xem [Kubernetes](kubernetes.md) | `tests/kubernetes.rs`, CI kind |
+
+Không backport (lý do trong bản rà soát): #1106 (giữ accept khi graceful shutdown: 960 dòng, xung đột — trên Kubernetes
+dùng preStop + readiness), #764 (đã làm theo hướng khác), #1198 (vendor đã có #815), các crate edge không dùng
+(lru/ketama/limits/cache/header-serde), OpenSSL/BoringSSL/s2n.
 
 ## 7 yêu cầu chính
 
@@ -81,7 +129,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 1145 | chrono 0.4.45 | issue mở | Không liên quan | Dependency; edge tự quản lock |  |
 | 1144 | Let services share a runtime | issue mở | Không liên quan | Không làm: edge chạy mỗi listener một service, không cần runtime chung |  |
 | 1143 | HTTP/1 body writer: Content-Length bodies are not flushed until the last byte, so slow downloads stall | issue mở | Bug ảnh hưởng | Đã có (PR #1147) |  |
-| 1141 | rustls counterpart of upstream_tls_verify_callback | issue mở | Không liên quan | Không làm: edge tắt verify upstream (reference behaviour proxy_ssl_verify off) |  |
+| 1141 | rustls counterpart of upstream_tls_verify_callback | issue mở | Không liên quan | Không cần: từ v1.4.0 edge tự xác minh chứng chỉ upstream bằng rustls (`proxy_ssl_verify`, mặc định bật; `proxy_ssl_trusted_certificate`, `proxy_ssl_name`); trước v1.4.0 việc xác minh bị tắt |  |
 | 1140 | HTTP/2 responses that end in trailers never reach response_body_filter with end_of_stream = true | issue mở | Bug ảnh hưởng | Không làm: PR #1166 xung đột lớn; chỉ ảnh hưởng trailers HTTP/2 (gRPC) — edge chưa proxy gRPC. Cần quyết định nếu mở gRPC |  |
 | 1139 | No way to set an upgraded tunnel's read timeout, or end it from the application | issue mở | Không liên quan | Không làm: tunnel websocket đã theo read/write timeout (reference behaviour) |  |
 | 1134 | Make connector tests independent of TEST-NET and Class E addresses | issue mở | Không liên quan | Test nội bộ upstream |  |
@@ -138,7 +186,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 930 | Is there any plan to implement an io-uring based gateway | issue mở | Không liên quan | io_uring — không |  |
 | 927 | Finishing TODO in pingora-core rustls listeners to avoid panicking | issue mở | Không liên quan | Edge dùng Acceptor::from_selector riêng, không qua đường panic này |  |
 | 925 | Finishing TODO in pingora-header-serde for checking if path is a file + avoiding panics | issue mở | Không liên quan | header-serde |  |
-| 921 | Avoid panics by removing unwraps during HttpPeer and HttpHealthCheck initialization | issue mở | Không liên quan | Edge dựng HttpPeer từ SocketAddr đã resolve, không unwrap DNS |  |
+| 921 | Avoid panics by removing unwraps during HttpPeer and HttpHealthCheck initialization | issue mở | Không liên quan | Edge dựng HttpPeer từ SocketAddr đã resolve, không unwrap DNS (cả với `server … resolve`, v1.4.0: tên được phân giải bởi tác vụ định kỳ riêng của edge) |  |
 | 919 | Malformed HTTP requests bypass ProxyHttp layer, preventing custom error handling and logging | issue mở | Tính năng hữu ích | Đã có (PR #1004) |  |
 | 906 | RUSTSEC-2026-0173: proc-macro-error2 is unmaintained | issue mở | Không liên quan | Dependency |  |
 | 892 | HTTP/2 multiple Cookie headers not concatenated when proxied to HTTP/1.1 upstream (RFC 9113 §8.2.3) | issue mở | Bug ảnh hưởng | Đã vá trong edge: nhiều trường Cookie (h2/h3) gộp "; " khi gửi upstream HTTP/1.1 | `314c2da` |
@@ -163,7 +211,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 704 | Add way to swap Flate2 feature zlib-ng => zlib-rs | issue mở | Không liên quan | Dependency |  |
 | 703 | Feature Request: Using rustls, add support for verify_cert and verify_hostname | issue mở | Bug ảnh hưởng | Đã có (PR #1154) |  |
 | 694 | ExecutionPhase after server runtime has been created could usefully include current Tokio runtime handle. | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
-| 690 | Feature Request: Dynamic listener updates without SIGHUP restart | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
+| 690 | Feature Request: Dynamic listener updates without SIGHUP restart | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp). v1.4.0: `hitechcloud-edge run` nạp lại khi file đổi mà không cần SIGHUP (bàn giao socket) |  |
 | 686 | `ProxyHttp` types don't implement `Debug` trait | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 676 | Unclear how to get request host | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 674 | Never send incorrect requests to upstream servers, ever. | issue mở | Không liên quan | Thảo luận chung |  |
@@ -172,7 +220,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 653 | Question: how to dynamically route a request to an instance of HttpProxy<SV>? | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 647 | Provide `ProxyHttp` method to take ownership of the `downstream_session` in case of skipping proxying (`response_sent`) | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 636 | Prometheus not show any values in http://localhost:1234/metrics | issue mở | Không liên quan | Tài liệu / câu hỏi |  |
-| 619 | Feature Request: Automatic In-Memory TLS Certificate Reload Based on File Changes | issue mở | Không liên quan | Edge reload nóng (fd hand-over) |  |
+| 619 | Feature Request: Automatic In-Memory TLS Certificate Reload Based on File Changes | issue mở | Không liên quan | Edge reload nóng (fd hand-over); v1.4.0: `hitechcloud-edge run` tự làm khi file chứng chỉ đổi |  |
 | 611 | Support loading TLS certificates from in-memory strings | issue mở | Không liên quan | Edge tự nạp cert |  |
 | 607 | Contributing new TLS implementation (s2n-tls) | issue mở | Không liên quan | Nền tảng/backend không dùng |  |
 | 602 | Adopt Criterion.rs for Benchmarks | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
@@ -183,7 +231,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 588 | Security Visibility | issue mở | Không liên quan | Tài liệu / câu hỏi |  |
 | 587 | Add associated type and methods to the DynamicCert and ProxyHttp trait for retrieving and reusing meta info of the stream | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 571 | Enable to close tcp socket for stale websocket connection | issue mở | Không liên quan | Đã có (PR #1127 raw fd) |  |
-| 570 | Result from a DNS lookup or similar operation causes panic | issue mở | Không liên quan | Edge resolve upstream lúc nạp cấu hình |  |
+| 570 | Result from a DNS lookup or similar operation causes panic | issue mở | Không liên quan | Edge resolve upstream lúc nạp cấu hình, hoặc định kỳ với `server … resolve` (v1.4.0; lần tra lỗi giữ địa chỉ cũ, không panic) |  |
 | 568 | sfv 0.11 breaks pingora cargo build | issue mở | Không liên quan | Dependency / advisory của crate upstream không nằm trong đường chạy của edge |  |
 | 566 | Allow mutable reference gathering for custom ShutdownSignalWatch implementation | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 547 | Be able to get the SNI from the HTTP filter context | issue mở | Tính năng hữu ích | Đã có (PR #880) |  |
@@ -234,7 +282,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 232 | ServerConf::from_yaml() & Co. should be implemented via a trait | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 230 | pinogra_core::protocols::http get back the underlying stream | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 225 | Support observe backend health status | issue mở | Không liên quan | Load balancer của pingora không dùng (edge có upstream riêng) |  |
-| 222 | Support DNS Discover  | issue mở | Không liên quan | Load balancer của pingora không dùng (edge có upstream riêng) |  |
+| 222 | Support DNS Discover  | issue mở | Không liên quan | Load balancer của pingora không dùng (edge có upstream riêng). Đã làm trong edge v1.4.0: `server … resolve` + `resolver_interval` |  |
 | 213 | Support more tcp socket option | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 212 | Potential memory leakage issues in ConnectionPool | issue mở | Bug ảnh hưởng | Đã sửa ở 0.9.0 (#748 đóng) |  |
 | 210 | Disk cache | issue mở | Không liên quan | pingora-cache / memory-cache không dùng (edge có cache riêng) |  |
@@ -255,7 +303,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 144 | Implement least connection load balancing algorithm | issue mở | Không liên quan | Load balancer của pingora không dùng (edge có upstream riêng) |  |
 | 137 | Add implementation of Storage based on pingora_memory_cache crate to use in HttpProxy | issue mở | Không liên quan | pingora-cache / memory-cache không dùng (edge có cache riêng) |  |
 | 133 | Implement the FastCGI protocol | issue mở | Không liên quan | Edge có FastCGI riêng |  |
-| 132 | HAProxy PROXY protocol v1/v2 support | issue mở | Tính năng hữu ích | Không làm: chưa có LB phía trước gửi PROXY protocol; nền móng đã có (#1188 extensions). Cần quyết định |  |
+| 132 | HAProxy PROXY protocol v1/v2 support | issue mở | Tính năng hữu ích | Đã làm trong v1.4.0: `listen … proxy_protocol` (v1/v2, tự viết trên callback pre-TLS của #1003 + #1188 extensions), `real_ip_header proxy_protocol` |  |
 | 125 | Header Availability with HTTP and HTTPS Request | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 122 | Add phase link in QuickStart. | issue mở | Không liên quan | Tài liệu / câu hỏi |  |
 | 119 | SSL connection metadata should be available to request filters | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
@@ -267,7 +315,7 @@ Tổng: 206 issue mở (13 vá trong đợt này, 20 đã có sẵn trong vendor
 | 87 | Include rate limiting documentation | issue mở | Không liên quan | Tài liệu / câu hỏi |  |
 | 51 | Use GCD to reduce memory usage for WRR | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
 | 47 | Replace BLAKE-2 with BLAKE-3 | issue mở | Không liên quan | Tính năng/ergonomics API không cần cho edge (edge dựng logic riêng trên ProxyHttp) |  |
-| 41 | Kubernetes Ingress Controller | issue mở | Không liên quan | Nền tảng/backend không dùng |  |
+| 41 | Kubernetes Ingress Controller | issue mở | Không liên quan | Nền tảng/backend không dùng. Edge v1.4.0 có ingress controller MVP riêng (`hitechcloud-edge-ingress`, xem [Kubernetes](kubernetes.md)) |  |
 | 40 | serve static file | issue mở | Không liên quan | Edge có static file riêng |  |
 | 17 | proxy-wasm support | issue mở | Không liên quan | Nền tảng/backend không dùng |  |
 | 1142 | HTTP/1.1 proxy: upgraded (WebSocket) tunnel closes right after the 101 when the pre-upgrade body end marker is read late | issue đóng sau 0.9.1 | Bug ảnh hưởng | Trùng #1050; đã có (8f6abe2) |  |

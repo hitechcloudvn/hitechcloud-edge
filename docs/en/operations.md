@@ -7,11 +7,12 @@
 ```
 hitechcloud-edge -t [-c FILE]                 check the configuration and firewall rules
 hitechcloud-edge serve [-c FILE] [OPTIONS]    run the server
+hitechcloud-edge run [-c FILE] [OPTIONS]      run the server under a supervisor that reloads it on file changes
 hitechcloud-edge -v | --version
 hitechcloud-edge -h | --help
 ```
 
-The default `FILE` is `/etc/hitechcloud-edge/hitechcloud-edge.conf`. Any first argument other than `serve`,
+The default `FILE` is `/etc/hitechcloud-edge/hitechcloud-edge.conf`. Any first argument other than `serve`, `run`,
 `--version` or `--help` runs the check (by convention, `-t`).
 
 | `serve` option | Default | Meaning |
@@ -25,6 +26,7 @@ The default `FILE` is `/etc/hitechcloud-edge/hitechcloud-edge.conf`. Any first a
 | `--upgrade-sock FILE` | `/run/hitechcloud-edge-upgrade.sock` | socket used to hand over listeners |
 | `--error-log FILE` | `/var/log/hitechcloud-edge/daemon.log` | daemon log when `-d` |
 | `--log-timezone local\|utc` | `local` | time zone of the daemon log |
+| `--log-format text\|json` | `text` | daemon log format; `json` writes one object per line (also `EDGE_LOG_FORMAT=json`, see [Logging](logging.md#daemon--error-log)) |
 | `--grace S` | `30` | seconds the old process keeps serving after an upgrade/stop signal |
 | `--shutdown-timeout S` | `30` | maximum seconds for a graceful shutdown |
 | `--port-offset N` | `0` | add `N` to every listening port (run a second instance next to production for tests) |
@@ -41,6 +43,38 @@ Environment variables:
 | `HITECHCLOUD_EDGE_RULES_DIR` | firewall rules directory (default `/etc/hitechcloud-edge/rules.d`) |
 | `HITECHCLOUD_EDGE_CDN_DIR` | CDN address lists directory (default `/etc/hitechcloud-edge/cdn-ips.d`) |
 | `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG` | overrides ModSecurity's `SecAuditLog` path |
+| `EDGE_LOG_FORMAT` | `json` = same as `--log-format json` (the option wins) |
+
+## Supervisor (`run`)
+
+`hitechcloud-edge run` is meant for containers (as PID 1) and other environments without a service manager. It
+accepts every `serve` option plus:
+
+| `run` option | Default | Meaning |
+|---|---|---|
+| `--watch-interval S` | `2` | polling interval in seconds (0.1 to 3600) |
+| `--watch PATH` | — | another file or directory to watch (repeatable) |
+
+How it works:
+
+- It starts `serve` as a child process and polls the directory of the configuration file recursively (following
+  symlinks, so Kubernetes ConfigMap and Secret updates are seen) plus every `--watch` path. Sockets, `*.log`,
+  `*.pid`, `*.sock` and the `--pid`/`--upgrade-sock` files are ignored.
+- When the set of files changes and then stays unchanged for one more interval, the new configuration is checked
+  like `-t`. If it is valid, a new `serve -u` process takes over the listening sockets and the old one drains —
+  the same zero-downtime hand-over as `systemctl reload`. If it is invalid, the error is logged and the running
+  server keeps serving.
+- `SIGHUP` forces a reload. `SIGTERM` and `SIGINT` are forwarded to the server; `run` exits with the server's exit
+  status. If the supervisor dies, its servers receive `SIGTERM`.
+- Without `--pid` / `--upgrade-sock`, both files are placed in the temporary directory (`$TMPDIR`, usually `/tmp`).
+- During a hand-over the old process may still accept connections on the shared socket for a few seconds, so
+  both versions can answer briefly.
+
+```sh
+hitechcloud-edge run -c /etc/hitechcloud-edge/hitechcloud-edge.conf --metrics 0.0.0.0:9180 --watch /etc/ssl/example
+```
+
+The container image uses `run` as its entrypoint; see [Kubernetes](kubernetes.md).
 
 ## Checking a configuration
 
@@ -97,8 +131,9 @@ Check [RELEASE_NOTES.md](../../RELEASE_NOTES.md) before upgrading: configuration
 | Signal | Effect |
 |---|---|
 | `SIGQUIT` | graceful upgrade: hand listening sockets to a process started with `-u`, drain, exit |
-| `SIGTERM` | graceful shutdown (stop accepting, finish requests within the timeouts) |
+| `SIGTERM` | graceful shutdown: every listener (including the admin listener) stops accepting at once, so new connections are refused; requests in progress finish within `--grace` + `--shutdown-timeout` |
 | `SIGINT` | fast shutdown (used by the systemd unit to stop) |
+| `SIGHUP` | to `run` only: check the configuration and reload now |
 
 ## Metrics and status
 
@@ -107,6 +142,8 @@ With `--metrics 127.0.0.1:9180` an admin listener serves:
 | Path | Content |
 |---|---|
 | `/metrics` | Prometheus text format |
+| `/healthz` (also `/livez`) | `200 ok` while the process runs (liveness) |
+| `/readyz` | `200 ready` while the server accepts traffic; `503` once a graceful shutdown (`SIGTERM`) or a hand-over to a new process starts (readiness) |
 | `/status` | active requests, total requests, p50/p99 latency (ms) |
 | `/xdp/top` | JSON: heaviest source addresses seen by XDP (when `--xdp` is used) |
 
@@ -116,6 +153,8 @@ Main metrics (prefix `hitechcloud_edge_`):
 
 | Metric | Labels | Meaning |
 |---|---|---|
+| `ready` | | `1` while the server accepts new traffic (same as `/readyz`) |
+| `build_info` | `version` | always `1`; the label holds the version |
 | `requests_total` | | completed requests |
 | `responses_total` | `class` (`1xx`…`5xx`) | responses by status class |
 | `request_duration_seconds` | `le` | latency histogram |
@@ -125,6 +164,7 @@ Main metrics (prefix `hitechcloud_edge_`):
 | `tls_requests_total` | `kx` (`post-quantum`, `classical`) | TLS requests by key exchange |
 | `upstream_errors_total` | | upstream failures |
 | `upstream_peer_requests_total`, `upstream_peer_errors_total`, `upstream_peer_active`, `upstream_peer_healthy` | `upstream`, `peer` | per peer of named upstreams |
+| `upstream_peers` | `upstream` | current number of peers of a named upstream (changes with `server … resolve`) |
 | `cache_requests_total` / `cache_stores_total` / `cache_bytes` | `zone`, `result` | cache |
 | `limit_req_total` | `zone`, `result` (`passed`, `delayed`, `rejected`) | request limits |
 | `limit_conn_rejected_total` | `zone` | connection limits |

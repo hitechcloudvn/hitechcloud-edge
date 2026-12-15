@@ -21,7 +21,10 @@
 | `no "http" block` | file không có `http { }` |
 | `"http" directive is duplicate` | có hai khối `http` (thường do `include`) |
 | `invalid number of arguments in "…"` | sai số lượng đối số — xem [Tham chiếu directive](directives.md) |
-| `host not found in upstream "…"` | tên host trong `server` hoặc `proxy_pass` không phân giải được lúc nạp cấu hình |
+| `host not found in upstream "…"` | tên host trong `server` hoặc `proxy_pass` không phân giải được lúc nạp cấu hình (với `server … resolve` đây chỉ là cảnh báo và nhóm bắt đầu rỗng) |
+| `"resolve" needs a host name, not an address` | `resolve` trên dòng `server` có địa chỉ IP; hãy bỏ tham số này |
+| `invalid resolver_interval` | `resolver_interval` phải là thời gian dương (`5s`, `1m`) |
+| `invalid value in "proxy_ssl_verify" (on or off)` / `variables are not supported in "proxy_ssl_name"` | dùng `on`/`off`; viết tên trực tiếp, không dùng biến |
 | `"…" is not supported in upstream` | một directive hoặc phương thức (`hash`, `random`…) chưa được hỗ trợ trong `upstream` |
 | `invalid parameter "…"` | tham số không xác định trong `server` của upstream, `limit_req_zone`, cờ của `rewrite`… |
 | `geo "ranges" is not supported` / `geoip2 source= is not supported` | tuỳ chọn không được hỗ trợ; hãy bỏ chúng |
@@ -37,12 +40,20 @@
 directive](directives.md)), hoặc nó bị che do kế thừa: một `add_header`, `proxy_set_header` hoặc `error_page` ở cấp
 trong sẽ thay thế toàn bộ các directive cùng loại ở cấp ngoài.
 
-**Toàn bộ lưu lượng của upstream `least_conn` đi vào peer đầu tiên.** Hạn chế đã biết ở 1.3.2: khi bằng nhau, peer
-không được xoay vòng. Dùng round-robin mặc định hoặc xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải).
-
 **502 Bad Gateway.** Không kết nối được tới peer nào (kết nối bị từ chối, DNS đổi sau khi khởi động — tên host được
-phân giải lúc nạp cấu hình, nên hãy nạp lại sau khi đổi địa chỉ backend). Kiểm tra các dòng `upstream … failed` trong
-log daemon và `hitechcloud_edge_upstream_peer_healthy`.
+phân giải lúc nạp cấu hình trừ khi dùng `server … resolve`, nên hãy nạp lại sau khi đổi địa chỉ backend). Kiểm tra các
+dòng `upstream … failed` trong log daemon và `hitechcloud_edge_upstream_peer_healthy`. Với `resolve`, `no live
+upstreams` và `hitechcloud_edge_upstream_peers` = 0 nghĩa là tên (chưa) phân giải được; cảnh báo `cannot resolve` cho
+biết lỗi DNS.
+
+**502 sau khi nâng cấp lên 1.4.0, upstream HTTPS.** Từ 1.4.0 chứng chỉ upstream được xác minh. Chứng chỉ tự ký hoặc
+do CA nội bộ cấp, hoặc tên không khớp `proxy_pass` (với nhóm `upstream` thì tên nhóm được kiểm tra), làm handshake thất
+bại. Cấu hình `proxy_ssl_trusted_certificate` và `proxy_ssl_name`, hoặc đặt `proxy_ssl_verify off;` (ở cấp http để có
+hành vi như trước) — xem [Cấu hình](configuration.md#xác-minh-tls-upstream).
+
+**Kết nối vào cổng `proxy_protocol` bị đóng ngay.** Mọi kết nối tới địa chỉ đó phải bắt đầu bằng header PROXY protocol
+— kể cả health check và lệnh thử bằng `curl`. Bật header ở load balancer, hoặc thêm một `listen` riêng không có
+`proxy_protocol` cho các client kết nối trực tiếp.
 
 **504 Gateway Timeout.** Upstream không trả lời trong `proxy_read_timeout` / `proxy_header_timeout` (mặc định 60 s
 cho việc đọc). Chỉ tăng thời gian chờ cho các endpoint chậm.

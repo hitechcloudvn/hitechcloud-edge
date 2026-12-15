@@ -39,12 +39,13 @@ Things to look for in particular:
 |---|---|
 | `worker_processes`, `worker_connections`, `pid`, `error_log` | command-line options `--threads`, `--pid`, `--error-log`; `RUST_LOG` for the level |
 | `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | fixed modern policy (AEAD only, post-quantum key exchange first, no session tickets) |
-| `proxy_ssl_verify on` | not available: upstream certificates are not verified; pin keys with `proxy_ssl_trusted_public_key` or keep upstream TLS on trusted networks |
+| `proxy_ssl_verify`, `proxy_ssl_trusted_certificate`, `proxy_ssl_name` | supported; verification is **on by default** (old configurations often relied on it being off): add `proxy_ssl_verify off;` or a CA with `proxy_ssl_trusted_certificate` where upstreams use self-signed or private certificates |
 | `proxy_next_upstream …` | fixed: connection errors and timeouts move to the next peer |
 | `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | buffering is automatic; the buffered path is used for WAF, error interception and cache |
-| `hash`, `random`, `server … resolve` in `upstream` | rejected — use round-robin, `ip_hash` or `least_conn` (mind its tie-break limitation) |
+| `hash`, `random` in `upstream` | rejected — use round-robin, `ip_hash` or `least_conn` |
+| `server … resolve`, `resolver` | `resolve` is supported and uses the system resolver; the `resolver` directive is ignored — set the interval with `resolver_interval` |
 | `geo` with `ranges`/`proxy`, `geoip2 … source=` | rejected |
-| `listen … proxy_protocol` | accepted but the PROXY header is not read |
+| `listen … proxy_protocol`, `real_ip_header proxy_protocol` | supported (PROXY protocol v1/v2 on TCP listeners) |
 | `ssl_stapling`, `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | not applicable or not available |
 | `proxy_cache_path /some/dir …` | files always go to `/var/cache/hitechcloud-edge/<zone>/` |
 | `access_log … buffer= flush=` | lines are always batched and flushed every second |

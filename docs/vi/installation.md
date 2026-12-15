@@ -53,7 +53,7 @@ sudo dnf install ./hitechcloud-edge-<v>-1.x86_64.rpm
 | `/usr/lib/systemd/system/hitechcloud-edge.service` | unit systemd, **không được bật và không được khởi động** (cổng 80 có thể đang thuộc về máy chủ khác) |
 | `/etc/hitechcloud-edge/hitechcloud-edge.conf` | cấu hình mẫu (giữ nguyên khi nâng cấp) |
 | `/etc/hitechcloud-edge/hitechcloud-edge.env` | tuỳ chọn `serve` bổ sung trong `EDGE_OPTS` (giữ nguyên khi nâng cấp) |
-| `/usr/share/doc/hitechcloud-edge/` | `README.md`, `RELEASE_NOTES.md` và, từ bản phát hành sau 1.3.2, bản tiếng Việt `README.vi.md`, `RELEASE_NOTES.vi.md` (cùng `copyright` trong gói .deb) |
+| `/usr/share/doc/hitechcloud-edge/` | `README.md`, `RELEASE_NOTES.md` và, từ 1.4.0 trở đi, bản tiếng Việt `README.vi.md`, `RELEASE_NOTES.vi.md` (cùng `copyright` trong gói .deb) |
 
 Các thư mục do systemd tạo khi khởi động: `/var/log/hitechcloud-edge` (`LogsDirectory`) và
 `/var/cache/hitechcloud-edge` (`CacheDirectory`).
@@ -68,7 +68,7 @@ cd hitechcloud-edge-v<v>-x86_64-linux-musl
 ```
 
 Tarball Linux chứa binary, `hitechcloud-edge-reload`, `hitechcloud-edge.service`, `hitechcloud-edge.conf`,
-`hitechcloud-edge.env`, `README.md` và `RELEASE_NOTES.md` (cùng các bản `.vi.md` từ bản phát hành sau 1.3.2). Để cài chúng theo cách các gói làm:
+`hitechcloud-edge.env`, `README.md` và `RELEASE_NOTES.md` (cùng các bản `.vi.md` từ 1.4.0 trở đi). Để cài chúng theo cách các gói làm:
 
 ```sh
 sudo install -m 755 hitechcloud-edge hitechcloud-edge-reload /usr/sbin/
