@@ -27,6 +27,7 @@ mô tả phiên bản **1.5.0**.
 | bảo vệ location bằng sub-request, dịch vụ xác thực ngoài hoặc JWT | [Xác thực](auth.md) |
 | truy vết request bằng OpenTelemetry (W3C Trace Context, xuất OTLP) | [OpenTelemetry](opentelemetry.md) |
 | proxy dịch vụ TCP/UDP (cơ sở dữ liệu, DNS, TLS passthrough theo tên máy chủ, PROXY protocol) | [Proxy TCP và UDP](stream.md) |
+| chia lưu lượng theo phần trăm, phát hành canary, nhân bản request sang dịch vụ bóng | [Chia lưu lượng và nhân bản](traffic.md) |
 | drain peer, xoá cache, kiểm tra hoặc reload qua API cục bộ; viết cấu hình bằng JSON | [Admin API và cấu hình JSON](admin-api.md) |
 | chạy chương trình hoặc gọi webhook khi chứng chỉ được gia hạn, peer hỏng, reload lỗi | [Event bus](events.md) |
 | chạy bộ lọc proxy-wasm (WebAssembly) | [Bộ lọc WebAssembly](wasm.md) |

@@ -402,6 +402,63 @@ UDP sessions are not queued.
 Metrics: `hitechcloud_edge_upstream_queue_waiting{upstream}` and
 `hitechcloud_edge_upstream_queue_rejected_total{upstream,reason="full"|"timeout"}`.
 
+### Outlier detection (`outlier_detection`)
+
+```
+upstream app {
+    server 192.0.2.10:8080 slow_start=30s;
+    server 192.0.2.11:8080 slow_start=30s;
+    server 192.0.2.12:8080 slow_start=30s;
+    outlier_detection consecutive_errors=5 consecutive_gateway_errors=3 error_rate=50% min_requests=20 window=10s
+                      latency=800ms base_ejection=30s max_ejection=300s max_ejected=34%;
+}
+```
+
+`outlier_detection [parameters];` (since 1.6.0) watches the result of every attempt on every peer — the response
+status, or a local failure (connection refused, timeout, broken response) — and **ejects** a peer that misbehaves:
+it is not selected until the ejection ends, exactly like a peer failing its health check. Criteria (each can be
+used alone; at least one must be on):
+
+| Parameter | Default | Ejects the peer when… |
+|---|---|---|
+| `consecutive_errors=N` | `5` (`0` = off) | N attempts in a row were failures or 5xx responses |
+| `consecutive_gateway_errors=N` | off | N attempts in a row were failures or 502/503/504 |
+| `error_rate=P%` | off | within `window`, at least `min_requests` attempts were made and P percent of them failed |
+| `latency=T` | off | after `min_requests` attempts in the window, the moving average of its response header time is above T |
+
+Other parameters: `min_requests=20`, `window=10s` (the rate window), `base_ejection=30s`, `max_ejection=300s`,
+`max_ejected=50%`.
+
+- The n-th ejection of a peer lasts `base_ejection × n`, at most `max_ejection`. The multiplier starts over once the
+  peer stayed in service for `max_ejection`.
+- At most `max_ejected` percent of the group (at least one peer) is ejected at the same time, and **never every peer
+  of the group**: a group where everything fails keeps one peer outside outlier ejection instead of answering 502
+  (peers down for `max_fails` or a failed health check are not taken into account).
+- When an ejection ends the peer gets its `slow_start` again (its weight ramps up).
+- Outlier detection is independent of `max_fails`/`fail_timeout` and of health checks; all of them can be used
+  together. Responses with a 5xx status count for outlier detection even when `proxy_next_upstream` does not retry
+  them.
+- Mirror copies (`mirror`) count as attempts on the shadow group's peers.
+- It applies to stream groups too: a failed connection is a failure, an established one a success.
+
+Events: `upstream.peer_down` and `upstream.peer_up` with `"reason": "outlier"` (the down event also carries
+`ejection_s`). Metrics: `hitechcloud_edge_upstream_peer_ejections_total{upstream,peer}` and
+`hitechcloud_edge_upstream_peer_ejected{upstream,peer}` (stream groups: `hitechcloud_edge_stream_upstream_peer_*`).
+
+### Circuit breaker (`circuit_breaker`)
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    circuit_breaker max_requests=2000;
+}
+```
+
+`circuit_breaker max_requests=N;` (since 1.6.0): when the group already has N requests in progress (over all of its
+peers), new requests are refused at once with **503** instead of piling more load on a struggling backend. Unlike
+`queue`, nothing waits. For stream groups the limit counts TCP sessions (refused sessions are closed). Refusals are
+counted in `hitechcloud_edge_upstream_circuit_breaker_rejected_total{upstream}`. Use `max_conns` for a per-peer limit.
+
 ### Retries (`proxy_next_upstream`)
 
 ```

@@ -170,6 +170,7 @@ impl Service {
         if let Err(e) = upstream.connect(peer.addr).await {
             log::error!("stream {}: connect() to {} failed: {e}", srv.name, peer.label());
             peer.report_failure();
+            peer.outcome(crate::proxy::outlier::Outcome::Failure);
             finish(&mut s, 502);
             return None;
         }
@@ -232,6 +233,7 @@ async fn replies(sess: &Sess, sock: &UdpSocket, client: SocketAddr, srv: &Server
             // ICMP port unreachable etc.
             Ok(Err(_)) => {
                 sess.peer.report_failure();
+                sess.peer.outcome(crate::proxy::outlier::Outcome::Failure);
                 return;
             }
             // idle check again (a client datagram may have refreshed `last`)

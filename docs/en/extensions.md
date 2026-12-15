@@ -21,7 +21,7 @@ directives of the compiled-in modules.
 | Finding | 1.5 behaviour |
 |---|---|
 | unknown name | warning `unknown directive "proxy_read_timout" in edge.conf:12 (did you mean "proxy_read_timeout"?); ignored` |
-| known classic directive that changes behaviour but is not implemented (`mirror`, `proxy_set_body`, `secure_link`…) | warning `directive "…" is not implemented in …; ignored` |
+| known classic directive that changes behaviour but is not implemented (`proxy_set_body`, `secure_link`, `ssi`…) | warning `directive "…" is not implemented in …; ignored` |
 | classic tuning directive without effect here (`sendfile`, `proxy_buffers`, `worker_connections`, `ssl_session_cache`…) | accepted silently; `-t --stats` lists them as `accepted without effect` |
 | core directive at a level where it is not allowed (`listen` in a `location`) | warning |
 | module directive at a wrong level or with a wrong number of arguments | **error** (the configuration is refused) |

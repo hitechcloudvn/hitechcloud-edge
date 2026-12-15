@@ -26,7 +26,7 @@ use crate::engine::phase::{self, Decision, Scope};
 use crate::engine::request::{normalize_host, Ctx, ReqInfo, TlsInfo};
 use crate::engine::Runtime;
 use crate::proxy::pass::{self, Fail, Target};
-use crate::proxy::upstream::{parse_time, Peer, Pick, RetryReason, Upstream};
+use crate::proxy::upstream::{parse_time, NoPeer, Peer, Pick, RetryReason, Upstream};
 
 pub struct Edge {
     pub rt: Arc<Runtime>,
@@ -58,6 +58,8 @@ pub struct State {
     pub counted: bool,
     /// custom firewall rules ran (once per main request).
     pub fw_done: bool,
+    /// `mirror` copies were made (once per main request).
+    pub mirrored: bool,
 }
 
 /// the classic server's built-in error page (server_tokens off).
@@ -297,6 +299,10 @@ impl Edge {
                         }
                         ctx.prebody = Some(Bytes::from(buf));
                     }
+                    if !st.mirrored && !ctx.internal {
+                        st.mirrored = true;
+                        self.mirror(session, ctx, &st.scope).await?;
+                    }
                     if let Some(o) = crate::content::try_files(ctx, &st.scope) {
                         decision = match o {
                             crate::content::Outcome::Status(s) => Decision::Respond { status: s, body: None, location: None },
@@ -418,6 +424,116 @@ impl Edge {
         peer
     }
 
+    /// `mirror <uri>…` (precontent, main requests only): a background copy of the request to each `<uri>`
+    /// location; see [`crate::proxy::mirror`].
+    async fn mirror(&self, session: &mut Session, ctx: &mut Ctx, scope: &Scope) -> Result<()> {
+        use crate::proxy::mirror::{self, Result as M};
+        let ds = scope.get(ctx, "mirror");
+        if ds.iter().any(|d| d.arg(0) == Some("off")) {
+            return Ok(());
+        }
+        let uris: Vec<String> = ds.iter().filter_map(|d| d.arg(0)).map(str::to_string).collect();
+        if uris.is_empty() {
+            return Ok(());
+        }
+        let with_body = scope.first(ctx, "mirror_request_body").and_then(|d| d.arg(0)) != Some("off");
+        let h = session.req_header();
+        let length = h.headers.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+        let has_body = length.is_some_and(|n| n > 0) || h.headers.contains_key("transfer-encoding");
+        let mut body = Bytes::new();
+        if with_body && has_body {
+            if length.is_some_and(|n| n > mirror::MAX_BODY as u64) {
+                uris.iter().for_each(|_| mirror::count(M::Skipped));
+                return Ok(());
+            }
+            if ctx.prebody.is_none() {
+                // like the classic module: the body is read before the request goes on (then replayed from memory)
+                let mut buf = Vec::new();
+                while let Some(c) = session.read_request_body().await? {
+                    buf.extend_from_slice(&c);
+                }
+                ctx.prebody = Some(Bytes::from(buf));
+            }
+            body = ctx.prebody.clone().unwrap_or_default();
+            if body.len() > mirror::MAX_BODY {
+                uris.iter().for_each(|_| mirror::count(M::Skipped));
+                return Ok(());
+            }
+        }
+        // the copies are resolved on the request's context: keep what they may change
+        let saved = (ctx.uri.clone(), ctx.args.clone(), ctx.internal, ctx.caps.clone(), ctx.scope_hint.take(), ctx.resp.clone());
+        let saved_vars = (ctx.vars.get("proxy_host").cloned(), ctx.vars.get("proxy_port").cloned());
+        for uri in uris {
+            let uri = crate::engine::vars::Template::new(&uri).eval(ctx);
+            let (p, q) = uri.split_once('?').map(|(p, q)| (p.to_string(), q.to_string())).unwrap_or((uri.clone(), saved.1.clone()));
+            ctx.uri = p;
+            ctx.args = q;
+            ctx.internal = true;
+            ctx.caps = saved.3.clone();
+            match self.mirror_prepare(session, ctx, &body) {
+                Ok(job) => mirror::spawn(job),
+                Err((m, why)) => {
+                    if !why.is_empty() {
+                        log::warn!("mirror \"{uri}\": {why}");
+                    }
+                    mirror::count(m);
+                }
+            }
+        }
+        let (uri0, args0, internal0, caps0, hint0, resp0) = saved;
+        ctx.uri = uri0;
+        ctx.args = args0;
+        ctx.internal = internal0;
+        ctx.caps = caps0;
+        ctx.scope_hint = hint0;
+        ctx.resp = resp0;
+        for (k, v) in [("proxy_host", saved_vars.0), ("proxy_port", saved_vars.1)] {
+            match v {
+                Some(v) => ctx.vars.insert(k.into(), v),
+                None => ctx.vars.remove(k),
+            };
+        }
+        Ok(())
+    }
+
+    /// Resolves the mirror location of `ctx.uri` into a ready copy of the request.
+    fn mirror_prepare(
+        &self,
+        session: &Session,
+        ctx: &mut Ctx,
+        body: &Bytes,
+    ) -> std::result::Result<crate::proxy::mirror::Job, (crate::proxy::mirror::Result, String)> {
+        use crate::proxy::mirror::Result as M;
+        let Decision::Content(scope) = phase::process(ctx) else { return Err((M::Skipped, String::new())) };
+        let t = match pass::target(ctx, &scope) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Err((M::Skipped, "the location has no proxy_pass".into())),
+            Err(e) => return Err((M::Error, e)),
+        };
+        let mut req = pass::upstream_request(ctx, &scope, &t, session.req_header()).map_err(|e| (M::Error, e.to_string()))?;
+        req.remove_header("Transfer-Encoding");
+        if body.is_empty() {
+            req.remove_header("Content-Length");
+        } else {
+            let _ = req.insert_header("Content-Length", body.len().to_string());
+        }
+        if t.upstream.circuit_open() {
+            return Err((M::Dropped, String::new()));
+        }
+        let (key, route) = pick_attrs(ctx, &t.upstream);
+        let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
+        let p = t.upstream.select(&pk, &[]).ok_or((M::Error, "no live upstreams".to_string()))?;
+        Ok(crate::proxy::mirror::Job {
+            connector: self.connector.clone(),
+            peer: Self::make_peer(&t, &p),
+            upstream_peer: p,
+            req,
+            body: body.clone(),
+            timeout: t.connect_timeout + t.read_timeout,
+            keepalive: Some(t.upstream.keepalive_timeout),
+        })
+    }
+
     /// `auth_request <uri>`: a subrequest to `<uri>` (usually an `internal` location with `proxy_pass`, or one that
     /// answers with `return`) decides on access — 2xx allows, 401 and 403 are passed to the client (401 with the
     /// subrequest's `WWW-Authenticate`), anything else is a 500. `auth_request_set $var <value>` evaluates values
@@ -535,6 +651,7 @@ impl Edge {
         match tokio::time::timeout(t.read_timeout + t.connect_timeout, attempt).await {
             Ok(Ok((s, h, reusable))) => {
                 p.report_success();
+                p.outcome(crate::proxy::outlier::Outcome::Status(h.status.as_u16()));
                 p.observe_header(started.elapsed());
                 if reusable {
                     self.connector.release_http_session(s, &peer, Some(t.upstream.keepalive_timeout)).await;
@@ -544,10 +661,12 @@ impl Edge {
             }
             Ok(Err(e)) => {
                 p.report_failure();
+                p.outcome(crate::proxy::outlier::Outcome::Failure);
                 Err(format!("upstream {}: {e}", p.label()))
             }
             Err(_) => {
                 p.report_failure();
+                p.outcome(crate::proxy::outlier::Outcome::Failure);
                 Err(format!("upstream {}: timed out", p.label()))
             }
         }
@@ -654,12 +773,16 @@ impl Edge {
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let (mut up, peer, p, started) = loop {
             let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
-            let Ok(p) = t.upstream.reserve(&pk, &tried).await else {
-                let scope = st.scope.clone();
-                return Ok(Some(match phase::error_page(ctx, &scope, 502) {
-                    Some(x) => x,
-                    None => (None, Decision::Respond { status: 502, body: None, location: None }),
-                }));
+            let p = match t.upstream.reserve(&pk, &tried).await {
+                Ok(p) => p,
+                Err(why) => {
+                    let scope = st.scope.clone();
+                    let status = why.status();
+                    return Ok(Some(match phase::error_page(ctx, &scope, status) {
+                        Some(x) => x,
+                        None => (None, Decision::Respond { status, body: None, location: None }),
+                    }));
+                }
             };
             tried.push(p.addr);
             sticky_cookie(ctx, &t.upstream, &p, route.as_deref());
@@ -696,6 +819,7 @@ impl Edge {
             match attempt.await {
                 Ok(mut s) => {
                     let status = s.response_header().map(|h| h.status.as_u16()).unwrap_or(0);
+                    p.outcome(crate::proxy::outlier::Outcome::Status(status));
                     if t.next.retry_status(status, &ctx.method) && next_attempt(&t, tried.len(), since, RetryReason::Status) {
                         // proxy_next_upstream http_*: 500/502/503/504/429 also count as a peer failure
                         if matches!(status, 500 | 502 | 503 | 504 | 429) {
@@ -734,6 +858,7 @@ impl Edge {
                         continue;
                     }
                     p.report_failure();
+                    p.outcome(crate::proxy::outlier::Outcome::Failure);
                     log::error!("upstream {} failed: {e}", p.label());
                     ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
                         Some(prev) => format!("{prev}, {}", p.label()),
@@ -1026,7 +1151,8 @@ impl ProxyHttp for Edge {
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
         let p = t.upstream.reserve(&pk, &st.tried).await.map_err(|why| {
-            let mut e = Error::explain(ErrorType::ConnectNoRoute, why.to_string());
+            let kind = if why == NoPeer::CircuitOpen { ErrorType::HTTPStatus(503) } else { ErrorType::ConnectNoRoute };
+            let mut e = Error::explain(kind, why.to_string());
             e.esource = ErrorSource::Upstream;
             e
         })?;
@@ -1091,6 +1217,7 @@ impl ProxyHttp for Edge {
         }
         if let Some(p) = &st.peer {
             p.report_success();
+            p.outcome(crate::proxy::outlier::Outcome::Status(resp.status.as_u16()));
             if let Some(s) = st.upstream_start {
                 p.observe_header(s.elapsed());
             }
@@ -1108,6 +1235,7 @@ impl ProxyHttp for Edge {
     fn fail_to_connect(&self, _session: &mut Session, _peer: &HttpPeer, st: &mut State, mut e: Box<Error>) -> Box<Error> {
         if let Some(p) = &st.peer {
             p.report_failure();
+            p.outcome(crate::proxy::outlier::Outcome::Failure);
         }
         // the request was not sent: any method may go to the next peer
         if let Some(t) = &st.target {
@@ -1135,6 +1263,7 @@ impl ProxyHttp for Edge {
                 let since = st.first_try.unwrap_or_else(Instant::now);
                 if t.next.retry_error(fail_kind(&e), true, method) && next_attempt(t, st.tried.len(), since, RetryReason::of(fail_kind(&e))) {
                     p.report_failure();
+                    p.outcome(crate::proxy::outlier::Outcome::Failure);
                     e.set_retry(true);
                 }
             }
@@ -1163,6 +1292,7 @@ impl ProxyHttp for Edge {
         if let Some(p) = &st.peer {
             if code == 502 || code == 504 {
                 p.report_failure();
+                p.outcome(crate::proxy::outlier::Outcome::Failure);
             }
         }
         if code > 0 && st.ctx.is_some() && session.response_written().is_none() {

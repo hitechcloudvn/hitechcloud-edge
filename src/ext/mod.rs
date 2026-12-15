@@ -748,7 +748,7 @@ mod tests {
         let r = check(
             "events { worker_connections 1024; }
              http {
-               sendfile on; mirror /m;
+               sendfile on; secure_link $arg_s;
                map $x $y { default 1; bot 2; }
                server { listen 80; location / { proxy_cache_lockk on; proxy_pass http://a; } }
                upstream a { server 127.0.0.1:1; zone a 64k; }
@@ -757,7 +757,7 @@ mod tests {
         );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
-        assert!(r.warnings[0].starts_with("directive \"mirror\" is not implemented in t:3"), "{}", r.warnings[0]);
+        assert!(r.warnings[0].starts_with("directive \"secure_link\" is not implemented in t:3"), "{}", r.warnings[0]);
         assert_eq!(r.warnings[1], "unknown directive \"proxy_cache_lockk\" in t:5 (did you mean \"proxy_cache_lock\"?); ignored");
         assert_eq!(r.no_effect.get("sendfile"), Some(&1));
         assert_eq!(r.no_effect.get("worker_connections"), Some(&1));

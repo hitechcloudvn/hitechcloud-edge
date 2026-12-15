@@ -226,6 +226,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
             let _ = writeln!(o, "hitechcloud_edge_upstream_queue_rejected_total{{upstream=\"{n}\",reason=\"full\"}} {}", l(&q.overflows));
             let _ = writeln!(o, "hitechcloud_edge_upstream_queue_rejected_total{{upstream=\"{n}\",reason=\"timeout\"}} {}", l(&q.timeouts));
         }
+        outlier(&mut o, "upstream", u);
         if let Some(lr) = &u.learn {
             let _ = writeln!(o, "hitechcloud_edge_upstream_sticky_sessions{{upstream=\"{}\",zone=\"{}\"}} {}", u.name, lr.zone, lr.sessions());
         }
@@ -314,7 +315,12 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
                 let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_active{{{lbl}}} {}", l(&p.active));
                 let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_up{{{lbl}}} {}", p.usable() as u8);
             }
+            outlier(&mut o, "stream_upstream", u);
         }
+    }
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_mirror_requests_total counter");
+    for r in crate::proxy::mirror::Result::ALL {
+        let _ = writeln!(o, "hitechcloud_edge_mirror_requests_total{{result=\"{}\"}} {}", r.name(), crate::proxy::mirror::counted(r));
     }
     crate::events::metrics(&mut o);
     #[cfg(feature = "wasm")]
@@ -368,5 +374,20 @@ impl pingora::apps::http_app::ServeHttp for Admin {
             .header("X-Robots-Tag", "noindex, nofollow, noarchive")
             .body(body.into_bytes())
             .unwrap()
+    }
+}
+
+/// `outlier_detection` / `circuit_breaker` series of a group (`prefix`: "upstream" or "stream_upstream").
+fn outlier(o: &mut String, prefix: &str, u: &crate::proxy::upstream::Upstream) {
+    use std::fmt::Write;
+    if u.outlier.is_some() {
+        for p in u.peers().iter() {
+            let lbl = format!("upstream=\"{}\",peer=\"{}\"", u.name, p.label());
+            let _ = writeln!(o, "hitechcloud_edge_{prefix}_peer_ejections_total{{{lbl}}} {}", p.outlier.ejections.load(Ordering::Relaxed));
+            let _ = writeln!(o, "hitechcloud_edge_{prefix}_peer_ejected{{{lbl}}} {}", p.ejected() as u8);
+        }
+    }
+    if let Some(b) = &u.breaker {
+        let _ = writeln!(o, "hitechcloud_edge_{prefix}_circuit_breaker_rejected_total{{upstream=\"{}\"}} {}", u.name, b.rejected.load(Ordering::Relaxed));
     }
 }

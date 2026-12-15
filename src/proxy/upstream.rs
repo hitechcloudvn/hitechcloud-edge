@@ -122,6 +122,9 @@ pub struct Peer {
     pub header_count: AtomicU64,
     pub ewma_header_us: AtomicU64,
     pub ewma_last_us: AtomicU64,
+    /// Outlier detection state, and the group's detector (set when the group has `outlier_detection`).
+    pub outlier: super::outlier::PeerOutlier,
+    outlier_group: std::sync::OnceLock<Arc<super::outlier::OutlierGroup>>,
 }
 
 /// [`Peer::admin_state`]: as configured.
@@ -184,6 +187,17 @@ impl Peer {
     pub fn available(&self) -> bool {
         if self.is_down() || !self.healthy.load(Ordering::Relaxed) {
             return false;
+        }
+        if let Some(g) = self.outlier_group.get() {
+            match self.outlier.check_expired(g) {
+                super::outlier::Ejection::Ejected => return false,
+                super::outlier::Ejection::Ended => {
+                    self.mark_recovered();
+                    log::info!("upstream \"{}\": peer {} is back after an outlier ejection", self.group, self.label());
+                    crate::events::emit(crate::events::Kind::PeerUp, serde_json::json!({"upstream": &*self.group, "peer": self.label(), "reason": "outlier"}));
+                }
+                super::outlier::Ejection::InService => {}
+            }
         }
         let mut du = self.down_until.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(t) = *du {
@@ -273,6 +287,24 @@ impl Peer {
         self.fails.store(0, Ordering::Relaxed);
     }
 
+    /// Outcome of an attempt for outlier detection (no-op without `outlier_detection`).
+    pub fn outcome(&self, o: super::outlier::Outcome) {
+        let Some(g) = self.outlier_group.get() else { return };
+        let ewma = Duration::from_micros(self.ewma_header_us.load(Ordering::Relaxed));
+        if let Some(d) = self.outlier.record(g, o, ewma) {
+            log::warn!("upstream \"{}\": peer {} ejected for {:?} (outlier detection)", self.group, self.label(), d);
+            crate::events::emit(
+                crate::events::Kind::PeerDown,
+                serde_json::json!({"upstream": &*self.group, "peer": self.label(), "reason": "outlier", "ejection_s": d.as_secs()}),
+            );
+        }
+    }
+
+    /// Currently ejected by outlier detection.
+    pub fn ejected(&self) -> bool {
+        self.outlier.is_ejected()
+    }
+
     /// Time to the response header (metrics + least_time header).
     pub fn observe_header(&self, d: Duration) {
         let us = d.as_micros().min(u64::MAX as u128) as u64;
@@ -359,6 +391,8 @@ impl PeerParams {
             header_count: AtomicU64::new(0),
             ewma_header_us: AtomicU64::new(0),
             ewma_last_us: AtomicU64::new(0),
+            outlier: Default::default(),
+            outlier_group: Default::default(),
         })
     }
 
@@ -612,6 +646,18 @@ pub enum NoPeer {
     QueueFull,
     /// Waited `queue … timeout=` in vain.
     QueueTimeout,
+    /// `circuit_breaker max_requests` reached (503).
+    CircuitOpen,
+}
+
+impl NoPeer {
+    /// Status answered to the client.
+    pub fn status(self) -> u16 {
+        match self {
+            NoPeer::CircuitOpen => 503,
+            _ => 502,
+        }
+    }
 }
 
 impl std::fmt::Display for NoPeer {
@@ -620,6 +666,7 @@ impl std::fmt::Display for NoPeer {
             NoPeer::Unavailable => "no live upstreams",
             NoPeer::QueueFull => "upstream queue is full",
             NoPeer::QueueTimeout => "upstream queue timed out",
+            NoPeer::CircuitOpen => "upstream circuit breaker is open",
         })
     }
 }
@@ -676,6 +723,10 @@ pub struct Upstream {
     pub learn: Option<Learn>,
     /// `queue`: requests wait for a peer below `max_conns`.
     pub queue: Option<Queue>,
+    /// `outlier_detection`.
+    pub outlier: Option<Arc<super::outlier::OutlierGroup>>,
+    /// `circuit_breaker`.
+    pub breaker: Option<super::outlier::Breaker>,
     slot_free: Arc<tokio::sync::Notify>,
     pub health: Arc<HealthCheck>,
     /// A `health_check` line is present (stream groups are only checked then).
@@ -891,6 +942,8 @@ impl Upstream {
         let mut learn = None;
         let mut sticky_lines = 0;
         let mut queue = None;
+        let mut outlier = None;
+        let mut breaker = None;
         let slot_free = Arc::new(tokio::sync::Notify::new());
         let mut health = None;
         let (mut keepalive_timeout, mut resolve_interval) = (Duration::from_secs(60), default_interval);
@@ -981,6 +1034,8 @@ impl Upstream {
                     }
                 }
                 "queue" => queue = Some(Queue::parse(c)?),
+                "outlier_detection" => outlier = Some(Arc::new(super::outlier::OutlierGroup::new(super::outlier::OutlierConf::parse(c)?))),
+                "circuit_breaker" => breaker = Some(super::outlier::Breaker::parse(c)?),
                 "health_check" => health = Some(HealthCheck::parse(c)?),
                 // `keepalive N` sizes the shared connection pool (Upstreams::pool_size)
                 "keepalive" => {
@@ -1010,6 +1065,8 @@ impl Upstream {
             sticky_route,
             learn,
             queue,
+            outlier,
+            breaker,
             slot_free,
             health_configured: health.is_some(),
             health: Arc::new(health.unwrap_or_default()),
@@ -1057,6 +1114,14 @@ impl Upstream {
             }
             ring.sort_by_key(|(h, _)| *h);
             *self.ring.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(ring);
+        }
+        if let Some(g) = &self.outlier {
+            for p in &v {
+                let _ = p.outlier_group.set(g.clone());
+            }
+            g.peers.store(v.len(), Ordering::Relaxed);
+            // peers that went away (re-resolved names) no longer hold an ejection slot
+            g.ejected.store(v.iter().filter(|p| p.ejected()).count(), Ordering::Relaxed);
         }
         *self.peers.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(v);
     }
@@ -1114,6 +1179,8 @@ impl Upstream {
             sticky_route: Vec::new(),
             learn: None,
             queue: None,
+            outlier: None,
+            breaker: None,
             health: Arc::new(HealthCheck::default()),
             health_configured: false,
             peers: Default::default(),
@@ -1224,7 +1291,17 @@ impl Upstream {
         self.peers().iter().any(|p| !p.is_down() && !p.draining() && !exclude.contains(&p.addr) && !p.has_capacity())
     }
 
-    /// [`Upstream::select`], waiting in the `queue` (if any) while every peer is at `max_conns`.
+    /// `circuit_breaker`: the group already carries `max_requests` (counted as refused).
+    pub fn circuit_open(&self) -> bool {
+        let Some(b) = &self.breaker else { return false };
+        let active: u64 = self.peers().iter().map(|p| p.active.load(Ordering::Relaxed)).sum();
+        if active < b.max_requests {
+            return false;
+        }
+        b.rejected.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
     /// [`Upstream::select_wait`] and take a request slot on the chosen peer (released with [`Peer::release`]). A
     /// request that loses the race for a peer's last `max_conns` slot chooses again (and waits in the `queue`).
     pub async fn reserve(&self, k: &Pick<'_>, exclude: &[SocketAddr]) -> Result<Arc<Peer>, NoPeer> {
@@ -1237,7 +1314,11 @@ impl Upstream {
         }
     }
 
+    /// [`Upstream::select`], waiting in the `queue` (if any) while every peer is at `max_conns`.
     pub async fn select_wait(&self, k: &Pick<'_>, exclude: &[SocketAddr]) -> Result<Arc<Peer>, NoPeer> {
+        if self.circuit_open() {
+            return Err(NoPeer::CircuitOpen);
+        }
         if let Some(p) = self.select(k, exclude) {
             return Ok(p);
         }
