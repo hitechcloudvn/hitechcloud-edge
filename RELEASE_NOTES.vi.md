@@ -35,6 +35,22 @@
   - `edge-build` (`crates/edge-build`): build binary tuỳ biến kèm crate module bổ sung (`--with crate[@version]`,
     `crate=path:DIR`, `crate=git:URL[#REF]`; mã nguồn từ tag phát hành, URL Git hoặc thư mục).
   - Module ví dụ `examples/modules/hello` (`--features example-module`); kho mã nay là một Cargo workspace.
+- **Chứng chỉ tự động (ACME)** (mốc M2; [docs/vi/acme.md](docs/vi/acme.md)): `acme on;` trong server thay cho
+  `ssl_certificate`. HTTP-01 (trả lời trên mọi listener HTTP thường, trước rewrite và chuyển hướng), TLS-ALPN-01
+  (RFC 8737) và DNS-01 (wildcard) với các nhà cung cấp DNS `cpanel` (UAPI), `cloudflare`, `rfc2136` (TSIG) và
+  `exec`, cùng provider từ module. Gia hạn theo ACME Renewal Information (RFC 9773) khi CA hỗ trợ, nếu không thì
+  theo `acme_renew_before` (30 ngày); nhiều CA theo thứ tự (`acme_ca`, external account binding); thư mục lưu trữ
+  dùng chung cho mọi process trên máy có khoá (một process đặt đơn, mọi process nạp file mới không cần khởi động
+  lại); chứng chỉ tự ký tạm đến khi có chứng chỉ đầu tiên; sự kiện trong log và qua `acme_hook`; metrics
+  `hitechcloud_edge_acme_*`. Secret trong tham số đọc được bằng `env:TÊN` / `file:ĐƯỜNG_DẪN`. Được kiểm trong CI với
+  Pebble.
+- **Header, CORS, header bảo mật** ([docs/vi/headers.md](docs/vi/headers.md)), dưới dạng module có sẵn
+  `http.middleware.headers` viết bằng `edge-api`: `header [+|?|-]tên giá_trị` cho mọi mã trạng thái (đặt, thêm,
+  mặc định, xoá), `request_header` (biến, request tới upstream, FastCGI), `cors` (edge trả lời preflight, origin
+  chính xác và wildcard, credentials), `security_headers [strict]` (nosniff, Referrer-Policy, X-Frame-Options, HSTS
+  trên HTTPS, COOP và Permissions-Policy với `strict`). Directive lõi `alt_svc auto|off|"…"`.
+- `edge-api` 0.1 có thêm (kèm cài đặt mặc định, tương thích): `Exchange::set_request_header`, `Module::dns_provider`
+  và trait `DnsProvider`.
 
 # hitechcloud-edge v1.4.1
 

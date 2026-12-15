@@ -349,6 +349,13 @@ pub trait Module: Send + Sync + 'static {
     /// Called once per configuration load, after the directives were checked against
     /// [`Module::directives`]. Returns the module's compiled state.
     fn provision(&self, cx: &ProvisionCx) -> Result<Box<dyn Instance>, ConfigError>;
+
+    /// A DNS provider of this module for `acme_dns <name> key=value…;` (ACME DNS-01). `None`: the module has no
+    /// provider of that name.
+    fn dns_provider(&self, name: &str, params: &[(String, String)]) -> Option<Result<Box<dyn DnsProvider>, ConfigError>> {
+        let _ = (name, params);
+        None
+    }
 }
 
 /// The compiled state of a module for one configuration.
@@ -424,6 +431,11 @@ pub trait Exchange: Send {
     fn eval(&mut self, template: &str) -> String;
     /// Adds a header field to the response that will be sent (any status).
     fn add_response_header(&mut self, name: &str, value: &str);
+    /// Replaces a request header field for the rest of the processing: variables (`$http_…`), the request sent to
+    /// the upstream and FastCGI parameters. An empty value removes the field.
+    fn set_request_header(&mut self, name: &str, value: &str) {
+        let _ = (name, value);
+    }
 }
 
 /// Header fields of the response being sent.
@@ -456,6 +468,23 @@ pub trait Hooks: Send + Sync + 'static {
     /// Final header fields of every response of this scope (proxied, static, error pages, `return`).
     fn on_response_headers(&self, x: &mut dyn Exchange, resp: &mut dyn ResponseHeaders) {
         let _ = (x, resp);
+    }
+}
+
+/// A DNS provider for ACME DNS-01 challenges: creates and deletes the `_acme-challenge` TXT records.
+///
+/// Implemented by the edge for its built-in providers; a module adds providers with [`Module::dns_provider`].
+#[async_trait]
+pub trait DnsProvider: Send + Sync + 'static {
+    /// Creates the TXT record `name` (fully qualified, without the trailing dot, e.g. `_acme-challenge.example.com`)
+    /// with `value`. Returns an identifier given back to [`DnsProvider::cleanup`].
+    async fn present(&self, name: &str, value: &str) -> Result<String, String>;
+    /// Deletes the record created by [`DnsProvider::present`].
+    async fn cleanup(&self, name: &str, value: &str, id: &str) -> Result<(), String>;
+    /// How long to wait after `present` before asking the CA to validate (propagation to the authoritative
+    /// servers); `acme_dns_propagation` overrides it.
+    fn propagation(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(30)
     }
 }
 

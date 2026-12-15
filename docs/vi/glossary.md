@@ -9,7 +9,12 @@ upstream, cache, proxy, log…) giữ nguyên tiếng Anh, lần đầu xuất h
 | Tiếng Việt | English | Nghĩa |
 |---|---|---|
 | access log (log truy cập) | access log | mỗi request một dòng |
+| ACME | ACME | giao thức (RFC 8555) lấy chứng chỉ tự động từ CA; xem `acme` |
+| ARI (thông tin gia hạn ACME) | ARI (ACME Renewal Information) | cửa sổ gia hạn do CA đề xuất (RFC 9773) |
+| challenge (thử thách ACME) | challenge (ACME) | bằng chứng kiểm soát một tên: `http-01`, `tls-alpn-01`, `dns-01` |
 | chuẩn bị (provisioning) | provisioning | biến các directive của module thành trạng thái đã biên dịch khi nạp cấu hình |
+| chứng chỉ tạm | placeholder certificate | chứng chỉ tự ký được phục vụ đến khi CA cấp chứng chỉ thật |
+| CORS | CORS | chia sẻ tài nguyên khác nguồn: header `Access-Control-*`, request preflight `OPTIONS` |
 | edge-api | edge-api | crate mà module cài đặt: định danh, directive, provisioning, hook |
 | edge-build | edge-build | công cụ build edge kèm các crate module bổ sung |
 | hook (điểm móc) | hook | hàm của module được gọi tại một điểm cố định khi xử lý request (`on_access`, `on_response_headers`) |
@@ -17,6 +22,7 @@ upstream, cache, proxy, log…) giữ nguyên tiếng Anh, lần đầu xuất h
 | cổng quản trị | admin listener | địa chỉ `--metrics`, phục vụ `/metrics`, `/status`, `/xdp/top` |
 | khối | block | `tên { … }` trong file cấu hình |
 | module | module | crate biên dịch vào binary, sở hữu directive và chạy hook |
+| nhà cung cấp DNS | DNS provider | mã tạo bản ghi TXT `_acme-challenge` cho `dns-01` (`acme_dns`) |
 | sổ đăng ký directive | directive registry | bảng mọi directive đã biết (lõi và module), dùng để kiểm cấu hình |
 | đường proxy có đệm | buffered proxy path | đọc hết body request trước khi chuyển tiếp (WAF, cache, chặn lỗi upstream) |
 | burst (độ vượt) | burst | số request được phép vượt tốc độ trong `limit_req` |

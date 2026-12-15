@@ -31,7 +31,8 @@ pub struct Compiled {
 
 /// The modules of this binary (first-party and from `edge-build`).
 pub fn compiled() -> Vec<Compiled> {
-    generated::modules().into_iter().map(|(module, krate)| Compiled { module, krate }).collect()
+    let first_party = [crate::mods::headers::module()].into_iter().map(|module| Compiled { module, krate: "hitechcloud-edge" });
+    first_party.chain(generated::modules().into_iter().map(|(module, krate)| Compiled { module, krate })).collect()
 }
 
 /// What to do with directives the registry does not know (`--unknown-directives`, main-level
@@ -215,6 +216,13 @@ struct Step {
     hooks: Arc<dyn Hooks>,
 }
 
+impl Registry {
+    /// DNS provider `name` of a compiled-in module (ACME DNS-01).
+    pub fn dns_provider(&self, name: &str, params: &[(String, String)]) -> Option<Result<Box<dyn edge_api::DnsProvider>, String>> {
+        self.modules.iter().find_map(|m| m.module.dns_provider(name, params)).map(|r| r.map_err(|e| e.to_string()))
+    }
+}
+
 /// Provisioned modules and the hook pipelines of the configuration.
 #[derive(Default)]
 pub struct Extensions {
@@ -363,6 +371,16 @@ impl edge_api::Exchange for Exch<'_> {
     }
     fn add_response_header(&mut self, name: &str, value: &str) {
         self.0.extra_headers.push((name.to_string(), value.to_string()));
+    }
+    fn set_request_header(&mut self, name: &str, value: &str) {
+        let n = name.to_ascii_lowercase();
+        let h = &mut self.0.req.headers;
+        h.retain(|(k, _)| *k != n);
+        if !value.is_empty() {
+            h.push((n.clone(), value.to_string()));
+        }
+        self.0.req_edits.retain(|(k, _)| *k != n);
+        self.0.req_edits.push((n, value.to_string()));
     }
 }
 

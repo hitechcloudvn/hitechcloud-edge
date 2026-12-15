@@ -198,6 +198,9 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_module_responses_total{{{m}}} {}", l(&st.access_responses));
         let _ = writeln!(o, "hitechcloud_edge_module_panics_total{{{m}}} {}", l(&st.panics));
     }
+    if let Some(a) = &rt.acme {
+        a.metrics(&mut o);
+    }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_cache_requests_total counter");
     let mut zs: Vec<_> = rt.cache_zones.0.values().collect();
     zs.sort_by(|a, b| a.name.cmp(&b.name));

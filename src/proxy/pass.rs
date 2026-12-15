@@ -477,6 +477,16 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
             req.append_header(name.clone(), value.clone()).map_err(|e| e.to_string())?;
         }
     }
+    // module request_header changes win over the client's fields and proxy_set_header (framing fields excepted)
+    for (n, v) in &ctx.req_edits {
+        if HOP.contains(&n.as_str()) || n == "content-length" || n == "host" {
+            continue;
+        }
+        req.remove_header(n.as_str());
+        if !v.is_empty() {
+            req.append_header(n.clone(), v.as_str()).map_err(|e| e.to_string())?;
+        }
+    }
     if let Some(cl) = client.headers.get("content-length") {
         req.insert_header("Content-Length", cl.clone()).map_err(|e| e.to_string())?;
     } else if client.headers.get("transfer-encoding").is_some() {
@@ -486,6 +496,24 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
 }
 
 const DEFAULT_HIDE: &[&str] = &["date", "server", "x-pad", "x-accel-expires", "x-accel-redirect", "x-accel-limit-rate", "x-accel-buffering", "x-accel-charset"];
+
+/// `alt_svc auto | off | "<value>"` (default off): advertises HTTP/3 when the response has no `Alt-Svc` yet;
+/// `auto` uses the port of the server's `quic` listen.
+fn alt_svc(ctx: &Ctx, scope: &Scope, resp: &mut ResponseHeader) {
+    let Some(v) = scope.first(ctx, "alt_svc").and_then(|d| d.arg(0)) else { return };
+    if v == "off" || resp.headers.contains_key("alt-svc") {
+        return;
+    }
+    let value = if v == "auto" {
+        match ctx.server.listens.iter().find(|l| l.quic) {
+            Some(l) => format!("h3=\":{}\"; ma=86400", l.addr.port()),
+            None => return,
+        }
+    } else {
+        v.to_string()
+    };
+    let _ = resp.insert_header("Alt-Svc", value);
+}
 
 /// Statuses for which add_header applies without "always".
 fn add_header_status(s: u16) -> bool {
@@ -573,6 +601,7 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
             let _ = resp.append_header(n.to_string(), v);
         }
     }
+    alt_svc(ctx, scope, resp);
     crate::ext::response_headers(ctx, scope, resp);
     // 1xx/204/304 carry no body: no Content-Length / Transfer-Encoding (RFC 9110 §8.6, RFC 9113 §8.1.1).
     if status == 204 || status == 304 || status < 200 {

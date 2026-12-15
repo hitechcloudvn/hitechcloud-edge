@@ -34,6 +34,22 @@
   - `edge-build` (`crates/edge-build`): custom binaries with extra module crates (`--with crate[@version]`,
     `crate=path:DIR`, `crate=git:URL[#REF]`; sources from a release tag, a Git URL or a directory).
   - Example module `examples/modules/hello` (`--features example-module`); the repository is now a Cargo workspace.
+- **Automatic certificates (ACME)** (milestone M2; [docs/en/acme.md](docs/en/acme.md)): `acme on;` in a server
+  replaces `ssl_certificate`. HTTP-01 (answered on every plain-HTTP listener before rewrites and redirects),
+  TLS-ALPN-01 (RFC 8737) and DNS-01 (wildcards) with the DNS providers `cpanel` (UAPI), `cloudflare`, `rfc2136`
+  (TSIG) and `exec`, plus providers from modules. Renewal by ACME Renewal Information (RFC 9773) when the CA offers
+  it, otherwise `acme_renew_before` (30 days); several CAs in order (`acme_ca`, external account binding); storage
+  shared by every process of the host with a lock (one process orders, all reload the new files without restart);
+  self-signed placeholder until the first certificate; events in the log and through `acme_hook`; metrics
+  `hitechcloud_edge_acme_*`. Secrets in parameters can be read with `env:NAME` / `file:PATH`. Tested in CI against
+  Pebble.
+- **Headers, CORS, security headers** ([docs/en/headers.md](docs/en/headers.md)), as the built-in module
+  `http.middleware.headers` written with `edge-api`: `header [+|?|-]name value` for every status (set, append,
+  default, remove), `request_header` (variables, upstream request, FastCGI), `cors` (preflight answered by the
+  edge, exact and wildcard origins, credentials), `security_headers [strict]` (nosniff, Referrer-Policy,
+  X-Frame-Options, HSTS on HTTPS, COOP and Permissions-Policy with `strict`). Core directive `alt_svc auto|off|"…"`.
+- `edge-api` 0.1 gains (with default implementations, compatible): `Exchange::set_request_header`,
+  `Module::dns_provider` and the `DnsProvider` trait.
 
 # hitechcloud-edge v1.4.1
 

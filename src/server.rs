@@ -806,6 +806,13 @@ impl ProxyHttp for Edge {
         if crate::engine::request::normalize_uri(&ctx.uri).is_none() {
             return self.serve(session, st, Decision::Respond { status: 400, body: None, location: None }, None).await;
         }
+        // ACME HTTP-01 validations answer before rewrites and redirects (port 80 often only redirects)
+        if let Some(a) = &ctx.rt.acme {
+            if let Some(body) = ctx.uri.starts_with("/.well-known/acme-challenge/").then(|| a.http01(&ctx.uri)).flatten() {
+                ctx.extra_headers.push(("Content-Type".into(), "text/plain".into()));
+                return self.serve(session, st, Decision::Respond { status: 200, body: Some(body), location: None }, None).await;
+            }
+        }
         let d = phase::process(ctx);
         if let Decision::Content(s) = &d {
             st.scope = s.clone();

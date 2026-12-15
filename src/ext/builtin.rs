@@ -287,6 +287,18 @@ const CORE: &[DirectiveSpec] = &[
     noop("variables_hash_bucket_size", H),
     // response headers and body filters
     d("add_header", HSLI),
+    // ACME (automatic certificates)
+    d("acme", S),
+    d("acme_ca", H),
+    d("acme_email", H),
+    d("acme_storage", H),
+    d("acme_renew_before", H),
+    d("acme_key_type", H),
+    d("acme_hook", H),
+    d("acme_challenge", HS),
+    d("acme_dns", HS),
+    d("acme_dns_propagation", HS),
+    d("alt_svc", HSL),
     d("gzip", HSLI),
     d("gzip_types", HSL),
     d("gzip_comp_level", HSL),
