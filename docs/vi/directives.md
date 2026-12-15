@@ -300,8 +300,8 @@ Xem [Log](logging.md).
 
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
-| `wasm_plugin <tên> <file> sha256=<hex> [memory=] [timeout=] [fuel=] [vm_config=] [instances=];` | http | — | Nạp module proxy-wasm đã ghim. Từ 1.5.0. Xem [Bộ lọc WebAssembly](wasm.md). |
-| `wasm_filter <tên> [config=] [fail=closed\|open] [vars=…] \| off;` | http, server, loc | — | Chạy plugin trên request và response; lặp được. |
+| `wasm_plugin <tên> <file> sha256=<hex> [memory=] [timeout=] [fuel=] [vm_config=] [instances=] [http_calls=host:cổng,…];` | http | — | Nạp module proxy-wasm đã ghim; `http_calls=` cho phép đích của `proxy_http_call` (1.5.1). Từ 1.5.0. Xem [Bộ lọc WebAssembly](wasm.md). |
+| `wasm_filter <tên> [config=] [fail=closed\|open] [vars=…] [body=off\|request\|response\|both] [body_limit=1m] \| off;` | http, server, loc | — | Chạy plugin trên request và response; lặp được. `body=`/`body_limit=` từ 1.5.1. |
 
 ## Stream (TCP/UDP)
 

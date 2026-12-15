@@ -25,6 +25,15 @@ directives or parameters is used.
   (read the session, set variables, reject) and `on_stream_close`; metrics `hitechcloud_edge_module_calls_total{phase="stream_connect"}`,
   `hitechcloud_edge_module_stream_rejects_total`. The example module gained `hello_stream_set` / `hello_stream_reject`.
   In a TCP stream server, `return` now runs after `ssl_preread` and the module hooks.
+- **proxy-wasm** (feature `wasm`): request and response bodies (`wasm_filter … body=request|response|both
+  body_limit=1m`: `proxy_on_request_body` / `proxy_on_response_body` once with the whole buffered body, buffer
+  get/set, local responses in the body phase; a larger request body gets 413, a larger response body passes
+  unchanged), `proxy_http_call` to the authorities allowed by `wasm_plugin … http_calls=` (none = refused) with
+  `proxy_on_http_call_response`, timers (`proxy_on_tick`) and shared queues (`proxy_on_queue_ready`) on a root VM per
+  filter, shared data CAS fixes. Metrics for HTTP calls, call errors and body overflows.
+- **Module hooks for `return`**: access hooks (and wasm filters) now also run for locations that answer with
+  `return` or a `rewrite … redirect`. `edge-api` 0.1.3 adds the body hooks `Hooks::request_body_limit`,
+  `on_request_body`, `response_body` / `BodyFilter` (default methods; bodies are buffered only where a hook asks).
 
 # hitechcloud-edge v1.5.0
 

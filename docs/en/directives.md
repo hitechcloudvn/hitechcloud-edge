@@ -300,8 +300,8 @@ See [Logging](logging.md).
 
 | Directive | Context | Default | Description |
 |---|---|---|---|
-| `wasm_plugin <name> <file> sha256=<hex> [memory=] [timeout=] [fuel=] [vm_config=] [instances=];` | http | — | Loads a pinned proxy-wasm module. Since 1.5.0. See [WebAssembly filters](wasm.md). |
-| `wasm_filter <name> [config=] [fail=closed\|open] [vars=…] \| off;` | http, server, loc | — | Runs the plugin on requests and responses; repeatable. |
+| `wasm_plugin <name> <file> sha256=<hex> [memory=] [timeout=] [fuel=] [vm_config=] [instances=] [http_calls=host:port,…];` | http | — | Loads a pinned proxy-wasm module; `http_calls=` allows `proxy_http_call` targets (1.5.1). Since 1.5.0. See [WebAssembly filters](wasm.md). |
+| `wasm_filter <name> [config=] [fail=closed\|open] [vars=…] [body=off\|request\|response\|both] [body_limit=1m] \| off;` | http, server, loc | — | Runs the plugin on requests and responses; repeatable. `body=`/`body_limit=` since 1.5.1. |
 
 ## Stream (TCP/UDP)
 

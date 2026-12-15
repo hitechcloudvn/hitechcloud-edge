@@ -24,6 +24,15 @@ Hoàn thiện các phần còn hở của 1.5. Cấu hình hiện có không đ�
   phiên, đặt biến, từ chối) và `on_stream_close`; metric `hitechcloud_edge_module_calls_total{phase="stream_connect"}`,
   `hitechcloud_edge_module_stream_rejects_total`. Module ví dụ có thêm `hello_stream_set` / `hello_stream_reject`.
   Trong server stream TCP, `return` nay chạy sau `ssl_preread` và hook module.
+- **proxy-wasm** (feature `wasm`): body request và response (`wasm_filter … body=request|response|both
+  body_limit=1m`: `proxy_on_request_body` / `proxy_on_response_body` một lần với toàn bộ body đã đệm, đọc/ghi buffer,
+  trả lời cục bộ trong pha body; body request lớn hơn nhận 413, body response lớn hơn đi qua nguyên vẹn),
+  `proxy_http_call` tới các authority được phép bởi `wasm_plugin … http_calls=` (không khai báo = từ chối) cùng
+  `proxy_on_http_call_response`, timer (`proxy_on_tick`) và shared queue (`proxy_on_queue_ready`) trên một root VM
+  cho mỗi filter, sửa CAS của shared data. Metric cho HTTP call, lỗi call và body vượt giới hạn.
+- **Hook module cho `return`**: hook access (và bộ lọc wasm) nay chạy cả với location trả lời bằng `return` hoặc
+  `rewrite … redirect`. `edge-api` 0.1.3 thêm hook body `Hooks::request_body_limit`, `on_request_body`,
+  `response_body` / `BodyFilter` (phương thức mặc định; body chỉ được đệm ở nơi có hook yêu cầu).
 
 # hitechcloud-edge v1.5.0
 
