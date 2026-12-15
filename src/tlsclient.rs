@@ -62,12 +62,10 @@ fn system_roots() -> Arc<RootCertStore> {
     static R: OnceLock<Arc<RootCertStore>> = OnceLock::new();
     R.get_or_init(|| {
         let mut roots = RootCertStore::empty();
-        let found = rustls_native_certs::load_native_certs();
-        for e in &found.errors {
-            log::warn!("system trust store: {e}");
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if roots.is_empty() {
+            log::warn!("system trust store: no usable certificate found (verification against it will fail)");
         }
-        let (added, ignored) = roots.add_parsable_certificates(found.certs);
-        log::debug!("system trust store: {added} certificates ({ignored} ignored)");
         Arc::new(roots)
     })
     .clone()

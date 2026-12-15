@@ -145,7 +145,8 @@ impl App {
                 break;
             }
             let pick = Pick { client: s.client.ip(), key: key.as_deref(), route: None };
-            let Ok(peer) = up.select_wait(&pick, &tried).await else { break };
+            // the slot is taken here (atomically) and released on a failed attempt or at the session end
+            let Ok(peer) = up.reserve(&pick, &tried).await else { break };
             tried.push(peer.addr);
             peer.requests.fetch_add(1, Ordering::Relaxed);
             let t0 = Instant::now();
@@ -178,6 +179,7 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     log::error!("stream {}: connect() to {} failed: {e}", srv.name, peer.label());
+                    peer.release();
                     peer.report_failure();
                     if attempt + 1 < tries {
                         up.retries.retried(RetryReason::Error);
@@ -185,6 +187,7 @@ impl App {
                 }
                 Err(_) => {
                     log::error!("stream {}: upstream {} timed out while connecting", srv.name, peer.label());
+                    peer.release();
                     peer.report_failure();
                     if attempt + 1 < tries {
                         up.retries.retried(RetryReason::Timeout);
@@ -193,7 +196,6 @@ impl App {
             }
         }
         let Some((mut upc, peer)) = conn else { return 502 };
-        peer.acquire();
         let _peer_active = Release(&peer);
         if !first.is_empty() {
             if upc.write_all(&first).await.is_err() {

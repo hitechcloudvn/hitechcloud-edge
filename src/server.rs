@@ -654,7 +654,7 @@ impl Edge {
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let (mut up, peer, p, started) = loop {
             let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
-            let Ok(p) = t.upstream.select_wait(&pk, &tried).await else {
+            let Ok(p) = t.upstream.reserve(&pk, &tried).await else {
                 let scope = st.scope.clone();
                 return Ok(Some(match phase::error_page(ctx, &scope, 502) {
                     Some(x) => x,
@@ -663,8 +663,7 @@ impl Edge {
             };
             tried.push(p.addr);
             sticky_cookie(ctx, &t.upstream, &p, route.as_deref());
-            // counted against max_conns until the request ends (released in `logging`)
-            p.acquire();
+            // counted against max_conns (slot taken by `reserve`) until the request ends (released in `logging`)
             if let Some(old) = st.peer.replace(p.clone()) {
                 old.release();
             }
@@ -1026,7 +1025,7 @@ impl ProxyHttp for Edge {
         let ctx = st.ctx.as_mut().expect("ctx");
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
-        let p = t.upstream.select_wait(&pk, &st.tried).await.map_err(|why| {
+        let p = t.upstream.reserve(&pk, &st.tried).await.map_err(|why| {
             let mut e = Error::explain(ErrorType::ConnectNoRoute, why.to_string());
             e.esource = ErrorSource::Upstream;
             e
@@ -1034,7 +1033,6 @@ impl ProxyHttp for Edge {
         st.tried.push(p.addr);
         st.first_try.get_or_insert_with(Instant::now);
         sticky_cookie(ctx, &t.upstream, &p, route.as_deref());
-        p.acquire();
         p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let peer = Self::make_peer(t, &p);
         let a = p.label();

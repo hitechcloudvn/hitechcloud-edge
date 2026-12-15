@@ -202,7 +202,17 @@ impl Peer {
         self.max_conns == 0 || self.active.load(Ordering::Relaxed) < self.max_conns
     }
 
-    /// One more active request on this peer (paired with [`Peer::release`]).
+    /// Takes a request slot if the peer is below `max_conns`, atomically: concurrent requests cannot both take the
+    /// last slot (paired with [`Peer::release`]).
+    pub fn try_acquire(&self) -> bool {
+        if self.max_conns == 0 {
+            self.acquire();
+            return true;
+        }
+        self.active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < self.max_conns).then_some(n + 1)).is_ok()
+    }
+
+    /// One more active request on this peer, without a limit check (paired with [`Peer::release`]).
     pub fn acquire(&self) {
         self.active.fetch_add(1, Ordering::Relaxed);
     }
@@ -1215,6 +1225,18 @@ impl Upstream {
     }
 
     /// [`Upstream::select`], waiting in the `queue` (if any) while every peer is at `max_conns`.
+    /// [`Upstream::select_wait`] and take a request slot on the chosen peer (released with [`Peer::release`]). A
+    /// request that loses the race for a peer's last `max_conns` slot chooses again (and waits in the `queue`).
+    pub async fn reserve(&self, k: &Pick<'_>, exclude: &[SocketAddr]) -> Result<Arc<Peer>, NoPeer> {
+        loop {
+            let p = self.select_wait(k, exclude).await?;
+            if p.try_acquire() {
+                return Ok(p);
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
     pub async fn select_wait(&self, k: &Pick<'_>, exclude: &[SocketAddr]) -> Result<Arc<Peer>, NoPeer> {
         if let Some(p) = self.select(k, exclude) {
             return Ok(p);
