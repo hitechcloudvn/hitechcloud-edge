@@ -6,8 +6,10 @@ Toàn bộ directive mà hitechcloud-edge 1.4.0 hỗ trợ, nhóm theo chủ đ�
 `server`, `location` (`loc`), `if`, `upstream`. "—" ở cột Mặc định nghĩa là "không đặt". Quy ước cú pháp được
 giải thích trong [hướng dẫn đọc tài liệu](README.md#quy-ước).
 
-Các directive không có trong danh sách này được bộ phân tích cú pháp chấp nhận và **bỏ qua** (không báo lỗi, không có
-tác dụng). Các directive ghi *chấp nhận, không có tác dụng* chỉ được nhận diện để tương thích.
+Mọi directive được đối chiếu với sổ đăng ký directive ([Module](extensions.md#sổ-đăng-ký-directive)): tên không có
+trong danh sách này và các directive cổ điển chưa được triển khai được báo bằng cảnh báo (hoặc lỗi khi đặt
+`unknown_directives error;`) và bị bỏ qua. Các directive ghi *chấp nhận, không có tác dụng* chỉ được nhận diện để
+tương thích (`-t --stats` liệt kê). Directive của các module đã biên dịch vào được `list-modules` liệt kê.
 
 ## Lõi và dòng lệnh
 
@@ -15,6 +17,7 @@ tác dụng). Các directive ghi *chấp nhận, không có tác dụng* chỉ �
 |---|---|---|---|
 | `include <file or glob>;` | mọi ngữ cảnh | — | Chèn file vào đúng vị trí lúc đọc cấu hình (đường dẫn tương đối tính từ thư mục cấu hình). |
 | `log_timezone local \| utc;` | main | `local` | Múi giờ của log daemon / log lỗi. `--log-timezone` ghi đè giá trị này. Xem [Log](logging.md). |
+| `unknown_directives warn \| error \| ignore;` | main | `warn` | Cách báo directive không biết và chưa triển khai; `--unknown-directives` ghi đè giá trị này. Từ 1.5.0. Xem [Module](extensions.md#sổ-đăng-ký-directive). |
 | `events { }` | main | — | Chấp nhận, không có tác dụng. |
 | `http { }` | main | — | Bắt buộc, đúng một lần. |
 | `worker_processes`, `pid`, `error_log`, `load_module`, `user`… | main | — | Chấp nhận, không có tác dụng (dùng `--threads`, `--pid`, `--error-log`). |

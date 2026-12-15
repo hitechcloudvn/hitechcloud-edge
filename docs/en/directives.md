@@ -6,8 +6,10 @@ All directives supported by hitechcloud-edge 1.4.0, grouped by topic. **Context*
 `server`, `location` (`loc`), `if`, `upstream`. "—" in the Default column means "not set". Syntax conventions are
 explained in [the documentation guide](README.md#conventions).
 
-Directives not listed here are accepted by the parser and **ignored** (no error, no effect). Directives marked
-*accepted, no effect* are recognised for compatibility only.
+Every directive is checked against the directive registry ([Modules](extensions.md#the-directive-registry)):
+names not listed here and classic directives that are not implemented are reported with a warning (or an error
+with `unknown_directives error;`) and ignored. Directives marked *accepted, no effect* are recognised for
+compatibility only (listed by `-t --stats`). Directives of compiled-in modules are listed by `list-modules`.
 
 ## Core and command line
 
@@ -15,6 +17,7 @@ Directives not listed here are accepted by the parser and **ignored** (no error,
 |---|---|---|---|
 | `include <file or glob>;` | any | — | Inserts files in place at parse time (relative to the configuration directory). |
 | `log_timezone local \| utc;` | main | `local` | Time zone of the daemon/error log. `--log-timezone` overrides it. See [Logging](logging.md). |
+| `unknown_directives warn \| error \| ignore;` | main | `warn` | How unknown and unimplemented directives are reported; `--unknown-directives` overrides it. Since 1.5.0. See [Modules](extensions.md#the-directive-registry). |
 | `events { }` | main | — | Accepted, no effect. |
 | `http { }` | main | — | Required, exactly once. |
 | `worker_processes`, `pid`, `error_log`, `load_module`, `user`… | main | — | Accepted, no effect (use `--threads`, `--pid`, `--error-log`). |

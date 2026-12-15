@@ -1,0 +1,14 @@
+[package]
+name = "edge-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Module API of hitechcloud-edge: module identity, directive registry, typed configuration and request hooks"
+license = "Apache-2.0"
+repository = "https://github.com/hitechcloudvn/hitechcloud-edge"
+readme = "README.md"
+keywords = ["proxy", "web-server", "plugin", "pingora"]
+categories = ["web-programming::http-server", "network-programming"]
+
+[dependencies]
+async-trait = "0.1"

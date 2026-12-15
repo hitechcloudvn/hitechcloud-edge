@@ -573,6 +573,7 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
             let _ = resp.append_header(n.to_string(), v);
         }
     }
+    crate::ext::response_headers(ctx, scope, resp);
     // 1xx/204/304 carry no body: no Content-Length / Transfer-Encoding (RFC 9110 §8.6, RFC 9113 §8.1.1).
     if status == 204 || status == 304 || status < 200 {
         resp.remove_header("Content-Length");

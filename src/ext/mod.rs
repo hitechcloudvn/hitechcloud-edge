@@ -1,0 +1,494 @@
+//! Module system: directive registry (core table + modules), configuration check, module provisioning and the
+//! per-location hook pipelines.
+//!
+//! Modules are compiled in (see `build.rs`: the module table is generated from the `example-module` feature and the
+//! `EDGE_MODULES` variable that `edge-build` sets). At load time every directive of the configuration is checked
+//! against the registry; each module is provisioned once and asked for its hooks at every server and location.
+//! Locations whose pipeline is empty are not in the table, so requests there pay one hash lookup at most.
+
+pub mod builtin;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use edge_api::{Block, ConfigDirective, Contexts, DirectiveSpec, Flow, Hooks, Instance, Module, ProvisionCx, Response, Support};
+use futures_util::FutureExt;
+
+use crate::conf::model::{Http, Location};
+use crate::conf::parse::Directive;
+use crate::engine::request::Ctx;
+
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/modules.rs"));
+}
+
+/// A compiled-in module and the crate it comes from.
+pub struct Compiled {
+    pub module: Box<dyn Module>,
+    pub krate: &'static str,
+}
+
+/// The modules of this binary (first-party and from `edge-build`).
+pub fn compiled() -> Vec<Compiled> {
+    generated::modules().into_iter().map(|(module, krate)| Compiled { module, krate }).collect()
+}
+
+/// What to do with directives the registry does not know (`--unknown-directives`, main-level
+/// `unknown_directives`). 1.5 default: warn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownPolicy {
+    Ignore,
+    Warn,
+    Error,
+}
+
+impl UnknownPolicy {
+    pub fn parse(v: &str) -> Option<UnknownPolicy> {
+        match v {
+            "ignore" => Some(UnknownPolicy::Ignore),
+            "warn" => Some(UnknownPolicy::Warn),
+            "error" => Some(UnknownPolicy::Error),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Owner {
+    Core,
+    Module(usize),
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    spec: &'static DirectiveSpec,
+    owner: Owner,
+}
+
+/// Every known directive: the core table plus the directives of the compiled-in modules.
+pub struct Registry {
+    by_name: HashMap<&'static str, Vec<Entry>>,
+    modules: Vec<Compiled>,
+}
+
+/// Result of the configuration check.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Refuse the configuration.
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Directives accepted without effect, with their number of uses (`-t --stats`).
+    pub no_effect: BTreeMap<&'static str, usize>,
+}
+
+impl Registry {
+    pub fn new(modules: Vec<Compiled>) -> Result<Registry, String> {
+        let mut by_name: HashMap<&'static str, Vec<Entry>> = HashMap::new();
+        for spec in builtin::all() {
+            by_name.entry(spec.name).or_default().push(Entry { spec, owner: Owner::Core });
+        }
+        for (i, m) in modules.iter().enumerate() {
+            let id = m.module.info().id;
+            if m.module.info().api.major != edge_api::API_VERSION.major {
+                return Err(format!("module {id} was built against edge-api {}, this edge provides {}", m.module.info().api, edge_api::API_VERSION));
+            }
+            for spec in m.module.directives() {
+                if let Some(prev) = by_name.get(spec.name).and_then(|v| v.first()) {
+                    let other = match prev.owner {
+                        Owner::Core => "the core".to_string(),
+                        Owner::Module(j) => format!("module {}", modules[j].module.info().id),
+                    };
+                    return Err(format!("directive \"{}\" of module {id} is already declared by {other}", spec.name));
+                }
+                by_name.entry(spec.name).or_default().push(Entry { spec, owner: Owner::Module(i) });
+            }
+        }
+        Ok(Registry { by_name, modules })
+    }
+
+    /// Checks names, levels and (for module directives) the number of arguments of the whole tree.
+    pub fn check(&self, tree: &[Directive], policy: UnknownPolicy) -> Report {
+        let mut r = Report::default();
+        self.walk(tree, Contexts::MAIN, policy, &mut r);
+        r
+    }
+
+    fn walk(&self, ds: &[Directive], ctx: Contexts, policy: UnknownPolicy, r: &mut Report) {
+        for d in ds {
+            let Some(entries) = self.by_name.get(d.name.as_str()) else {
+                let msg = format!("unknown directive \"{}\" in {}{}", d.name, d.at(), self.suggest(&d.name));
+                match policy {
+                    UnknownPolicy::Ignore => {}
+                    UnknownPolicy::Warn => r.warnings.push(format!("{msg}; ignored")),
+                    UnknownPolicy::Error => r.errors.push(msg),
+                }
+                continue;
+            };
+            // Names used at several levels (server in http and in upstream) have one entry per meaning.
+            let Some(e) = entries.iter().find(|e| e.spec.contexts.contains(ctx)).or(entries.first()) else { continue };
+            let module = matches!(e.owner, Owner::Module(_));
+            if !e.spec.contexts.contains(ctx) {
+                let msg = format!("\"{}\" directive is not allowed in {} context in {}", d.name, ctx.name(), d.at());
+                if module {
+                    r.errors.push(msg);
+                } else if policy != UnknownPolicy::Ignore {
+                    r.warnings.push(msg);
+                }
+            }
+            if module && !e.spec.args.accepts(d.args.len()) {
+                r.errors.push(format!("invalid number of arguments in \"{}\" directive in {}", d.name, d.at()));
+            }
+            match e.spec.support {
+                Support::Supported => {}
+                Support::NoEffect => *r.no_effect.entry(e.spec.name).or_default() += 1,
+                Support::Unsupported => {
+                    if policy != UnknownPolicy::Ignore {
+                        r.warnings.push(format!("directive \"{}\" is not implemented in {}; ignored", d.name, d.at()));
+                    }
+                }
+            }
+            if e.spec.block == Block::Directives {
+                let inner = match d.name.as_str() {
+                    "http" => Contexts::HTTP,
+                    "server" => Contexts::SERVER,
+                    "location" => Contexts::LOCATION,
+                    "if" => Contexts::IF,
+                    "upstream" => Contexts::UPSTREAM,
+                    "events" => Contexts::EVENTS,
+                    "limit_except" => Contexts::LIMIT_EXCEPT,
+                    // a module block: its children are checked as module directives of the same level
+                    _ => ctx,
+                };
+                self.walk(d.children(), inner, policy, r);
+            }
+        }
+    }
+
+    /// ` (did you mean "x"?)` for a close known name.
+    fn suggest(&self, name: &str) -> String {
+        let limit = (name.len() / 4).clamp(1, 3);
+        self.by_name
+            .keys()
+            .map(|k| (distance(name, k), *k))
+            .filter(|(dist, _)| *dist <= limit)
+            .min()
+            .map(|(_, k)| format!(" (did you mean \"{k}\"?)"))
+            .unwrap_or_default()
+    }
+}
+
+/// Levenshtein distance (short directive names only).
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + usize::from(ca != *cb)).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Converts the parser's directives to the API's view.
+pub fn to_api(ds: &[Directive]) -> Vec<ConfigDirective> {
+    ds.iter()
+        .map(|d| ConfigDirective { name: d.name.clone(), args: d.args.clone(), children: to_api(d.children()), file: d.file.clone(), line: d.line })
+        .collect()
+}
+
+/// Counters of one module (metrics).
+#[derive(Default)]
+pub struct Stats {
+    pub access_calls: AtomicU64,
+    pub access_responses: AtomicU64,
+    pub header_calls: AtomicU64,
+    pub panics: AtomicU64,
+}
+
+/// One hook of a pipeline.
+#[derive(Clone)]
+struct Step {
+    module: usize,
+    hooks: Arc<dyn Hooks>,
+}
+
+/// Provisioned modules and the hook pipelines of the configuration.
+#[derive(Default)]
+pub struct Extensions {
+    /// (id, version, crate, api) of every module, in table order.
+    pub info: Vec<(String, String, String, String)>,
+    pub stats: Vec<Stats>,
+    /// Instances, kept alive for the lifetime of the configuration.
+    _instances: Vec<Box<dyn Instance>>,
+    /// Pipeline per server / location, keyed by the address of the `Arc<Server>` / `Arc<Location>`.
+    pipelines: HashMap<usize, Arc<[Step]>>,
+}
+
+impl std::fmt::Debug for Extensions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Extensions").field("modules", &self.info).field("pipelines", &self.pipelines.len()).finish()
+    }
+}
+
+impl Extensions {
+    /// Provisions every module of `reg` and compiles the pipelines of every server and location.
+    pub fn build(reg: Registry, http: &Http, conf_dir: &str, check_only: bool) -> Result<Extensions, String> {
+        let modules = reg.modules;
+        if modules.is_empty() {
+            return Ok(Extensions::default());
+        }
+        let main = to_api(&http.main);
+        let http_ds = to_api(&http.directives);
+        let cx = ProvisionCx::new(&main, &http_ds, conf_dir, check_only);
+        let mut instances = Vec::with_capacity(modules.len());
+        for m in &modules {
+            let inst = m.module.provision(&cx).map_err(|e| format!("{}: {e}", m.module.info().id))?;
+            instances.push(inst);
+        }
+        let mut pipelines = HashMap::new();
+        for s in &http.servers {
+            let server_ds = to_api(&s.directives);
+            let levels: [&[ConfigDirective]; 2] = [&server_ds, &http_ds];
+            add_pipeline(&mut pipelines, Arc::as_ptr(s) as usize, &instances, &levels, &modules)?;
+            let mut outer: Vec<Vec<ConfigDirective>> = Vec::new();
+            for l in s.locations.iter().chain(s.named.values()) {
+                walk_location(l, &mut outer, &server_ds, &http_ds, &instances, &modules, &mut pipelines)?;
+            }
+        }
+        let info = modules
+            .iter()
+            .map(|m| {
+                let i = m.module.info();
+                (i.id.to_string(), i.version.to_string(), m.krate.to_string(), i.api.to_string())
+            })
+            .collect();
+        let stats = modules.iter().map(|_| Stats::default()).collect();
+        Ok(Extensions { info, stats, _instances: instances, pipelines })
+    }
+
+    fn pipeline(&self, ctx: &Ctx, scope: &crate::engine::phase::Scope) -> Option<Arc<[Step]>> {
+        if self.pipelines.is_empty() {
+            return None;
+        }
+        let key = match scope.chain.last() {
+            Some(l) => Arc::as_ptr(l) as usize,
+            None => Arc::as_ptr(&ctx.server) as usize,
+        };
+        self.pipelines.get(&key).cloned()
+    }
+}
+
+fn walk_location(
+    l: &Arc<Location>,
+    outer: &mut Vec<Vec<ConfigDirective>>,
+    server_ds: &[ConfigDirective],
+    http_ds: &[ConfigDirective],
+    instances: &[Box<dyn Instance>],
+    modules: &[Compiled],
+    pipelines: &mut HashMap<usize, Arc<[Step]>>,
+) -> Result<(), String> {
+    let own = to_api(&l.directives);
+    {
+        let mut levels: Vec<&[ConfigDirective]> = vec![&own];
+        levels.extend(outer.iter().rev().map(Vec::as_slice));
+        levels.push(server_ds);
+        levels.push(http_ds);
+        add_pipeline(pipelines, Arc::as_ptr(l) as usize, instances, &levels, modules)?;
+    }
+    outer.push(own);
+    for c in &l.children {
+        walk_location(c, outer, server_ds, http_ds, instances, modules, pipelines)?;
+    }
+    outer.pop();
+    Ok(())
+}
+
+fn add_pipeline(
+    pipelines: &mut HashMap<usize, Arc<[Step]>>,
+    key: usize,
+    instances: &[Box<dyn Instance>],
+    levels: &[&[ConfigDirective]],
+    modules: &[Compiled],
+) -> Result<(), String> {
+    let scope = edge_api::Scope::new(levels);
+    let mut steps = Vec::new();
+    for (i, inst) in instances.iter().enumerate() {
+        if let Some(h) = inst.hooks(&scope).map_err(|e| format!("{}: {e}", modules[i].module.info().id))? {
+            steps.push(Step { module: i, hooks: h });
+        }
+    }
+    if !steps.is_empty() {
+        pipelines.insert(key, steps.into());
+    }
+    Ok(())
+}
+
+/// [`edge_api::Exchange`] over the request context.
+struct Exch<'a>(&'a mut Ctx);
+
+impl edge_api::Exchange for Exch<'_> {
+    fn method(&self) -> &str {
+        &self.0.method
+    }
+    fn uri(&self) -> &str {
+        &self.0.uri
+    }
+    fn query(&self) -> &str {
+        &self.0.args
+    }
+    fn host(&self) -> &str {
+        &self.0.host
+    }
+    fn scheme(&self) -> &str {
+        self.0.scheme()
+    }
+    fn client_addr(&self) -> std::net::SocketAddr {
+        self.0.remote
+    }
+    fn request_header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.0.req.header(&name)
+    }
+    fn request_headers(&self) -> Vec<(&str, &str)> {
+        self.0.req.headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect()
+    }
+    fn var(&mut self, name: &str) -> Option<String> {
+        crate::engine::vars::Resolver::var(self.0, name)
+    }
+    fn eval(&mut self, template: &str) -> String {
+        crate::engine::vars::Template::new(template).eval(self.0)
+    }
+    fn add_response_header(&mut self, name: &str, value: &str) {
+        self.0.extra_headers.push((name.to_string(), value.to_string()));
+    }
+}
+
+/// [`edge_api::ResponseHeaders`] over a Pingora response header.
+struct Resp<'a>(&'a mut pingora::http::ResponseHeader);
+
+impl edge_api::ResponseHeaders for Resp<'_> {
+    fn status(&self) -> u16 {
+        self.0.status.as_u16()
+    }
+    fn get(&self, name: &str) -> Option<String> {
+        self.0.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+    }
+    fn set(&mut self, name: &str, value: &str) {
+        if let Err(e) = self.0.insert_header(name.to_string(), value.to_string()) {
+            log::warn!("module response header {name}: {e}");
+        }
+    }
+    fn append(&mut self, name: &str, value: &str) {
+        if let Err(e) = self.0.append_header(name.to_string(), value.to_string()) {
+            log::warn!("module response header {name}: {e}");
+        }
+    }
+    fn remove(&mut self, name: &str) {
+        self.0.remove_header(name);
+    }
+}
+
+/// Runs the access hooks of the scope. `Some(response)` = answer with it.
+pub async fn access(ctx: &mut Ctx, scope: &crate::engine::phase::Scope) -> Option<Response> {
+    let rt = ctx.rt.clone();
+    let steps = rt.ext.pipeline(ctx, scope)?;
+    for s in steps.iter() {
+        let stats = &rt.ext.stats[s.module];
+        stats.access_calls.fetch_add(1, Ordering::Relaxed);
+        let mut x = Exch(ctx);
+        match std::panic::AssertUnwindSafe(s.hooks.on_access(&mut x)).catch_unwind().await {
+            Ok(Flow::Continue) => {}
+            Ok(Flow::Respond(r)) => {
+                stats.access_responses.fetch_add(1, Ordering::Relaxed);
+                return Some(r);
+            }
+            Err(_) => {
+                stats.panics.fetch_add(1, Ordering::Relaxed);
+                log::error!("module {}: panic in the access hook ({} {})", rt.ext.info[s.module].0, ctx.method, ctx.uri);
+                return Some(Response::status(500));
+            }
+        }
+    }
+    None
+}
+
+/// Runs the response-header hooks of the scope (last step of every response).
+pub fn response_headers(ctx: &mut Ctx, scope: &crate::engine::phase::Scope, resp: &mut pingora::http::ResponseHeader) {
+    let rt = ctx.rt.clone();
+    let Some(steps) = rt.ext.pipeline(ctx, scope) else { return };
+    for s in steps.iter() {
+        let stats = &rt.ext.stats[s.module];
+        stats.header_calls.fetch_add(1, Ordering::Relaxed);
+        let mut x = Exch(ctx);
+        let mut r = Resp(resp);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.hooks.on_response_headers(&mut x, &mut r))).is_err() {
+            stats.panics.fetch_add(1, Ordering::Relaxed);
+            log::error!("module {}: panic in the response header hook", rt.ext.info[s.module].0);
+        }
+    }
+}
+
+/// `hitechcloud-edge list-modules`.
+pub fn list_modules() -> String {
+    use std::fmt::Write;
+    let mut o = String::new();
+    let core = builtin::all().count();
+    let _ = writeln!(o, "edge-api {}", edge_api::API_VERSION);
+    let _ = writeln!(o, "core\t{}\t{core} directives", env!("CARGO_PKG_VERSION"));
+    for m in compiled() {
+        let i = m.module.info();
+        let names: Vec<&str> = m.module.directives().iter().map(|d| d.name).collect();
+        let _ = writeln!(o, "{}\t{}\tapi {}\tcrate {}\t{}\t{}", i.id, i.version, i.api, m.krate, i.description, names.join(" "));
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conf::parse::parse_text;
+
+    fn check(src: &str, policy: UnknownPolicy) -> Report {
+        let tree = parse_text(src, "t", std::path::Path::new("/tmp")).unwrap();
+        Registry::new(Vec::new()).unwrap().check(&tree, policy)
+    }
+
+    #[test]
+    fn unknown_directives_warn_with_suggestion() {
+        let r = check(
+            "events { worker_connections 1024; }
+             http {
+               sendfile on; proxy_cookie_flags ~ secure;
+               map $x $y { default 1; bot 2; }
+               server { listen 80; location / { proxy_cache_lockk on; proxy_pass http://a; } }
+               upstream a { server 127.0.0.1:1; zone a 64k; }
+             }",
+            UnknownPolicy::Warn,
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
+        assert!(r.warnings[0].starts_with("directive \"proxy_cookie_flags\" is not implemented in t:3"), "{}", r.warnings[0]);
+        assert_eq!(r.warnings[1], "unknown directive \"proxy_cache_lockk\" in t:5 (did you mean \"proxy_cache_lock\"?); ignored");
+        assert_eq!(r.no_effect.get("sendfile"), Some(&1));
+        assert_eq!(r.no_effect.get("worker_connections"), Some(&1));
+        let strict = check("http { server { foo_bar 1; } }", UnknownPolicy::Error);
+        assert_eq!(strict.errors, ["unknown directive \"foo_bar\" in t:1"]);
+        assert!(check("http { server { foo_bar 1; } }", UnknownPolicy::Ignore).warnings.is_empty());
+    }
+
+    #[test]
+    fn context_warnings_for_core_directives() {
+        let r = check("http { server { listen 80; location / { listen 81; } } }", UnknownPolicy::Warn);
+        assert_eq!(r.warnings, ["\"listen\" directive is not allowed in location context in t:1"]);
+    }
+
+    #[test]
+    fn edit_distance() {
+        assert_eq!(distance("gzip_typs", "gzip_types"), 1);
+        assert_eq!(distance("abc", "abc"), 0);
+        assert_eq!(distance("", "ab"), 2);
+    }
+}

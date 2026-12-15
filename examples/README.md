@@ -18,6 +18,7 @@
 | [rules.d/10-example.rules](rules.d/10-example.rules) | custom firewall rules | luật tường lửa tuỳ biến |
 | [cdn-ips.d/example-cdn.list](cdn-ips.d/example-cdn.list) | trusted CDN address list | danh sách IP CDN tin cậy |
 | [h3get.rs](h3get.rs) | HTTP/3 test client: `cargo run --release --example h3get -- -I https://example.com/` | client HTTP/3 để kiểm tra |
+| [modules/hello](modules/hello) | example module crate (edge-api): `cargo build --features example-module`, or with `edge-build` | crate module ví dụ (edge-api): `cargo build --features example-module`, hoặc dùng `edge-build` |
 
 Try one without touching the installed configuration / Thử mà không đụng tới cấu hình đang chạy:
 

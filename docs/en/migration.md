@@ -31,7 +31,9 @@ sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf --stats
 - directives **listed** there work as documented;
 - directives listed as **accepted, no effect** need no change, but the behaviour they configured is either built in
   (TLS policy) or not available;
-- directives **not listed** are ignored silently — decide for each one whether its behaviour matters.
+- directives **not listed** are reported by `-t` (`unknown directive …` or `… is not implemented`) and ignored —
+  decide for each one whether its behaviour matters; `--stats` also prints the directives accepted without effect.
+  Once the warnings are resolved, `unknown_directives error;` keeps new ones out.
 
 Things to look for in particular:
 

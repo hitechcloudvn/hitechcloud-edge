@@ -20,6 +20,7 @@ used in examples. It describes version **1.4.0**.
 | configure access logs, the daemon log, the log time zone | [Logging](logging.md) |
 | check, reload, upgrade or roll back; read metrics and health endpoints | [Operations](operations.md) |
 | run in a container or on Kubernetes (image, Helm chart, Kustomize, probes, hot reload, ingress controller) | [Kubernetes](kubernetes.md) |
+| add features with modules, build a custom binary (`edge-build`), understand directive warnings | [Modules and custom builds](extensions.md) |
 | build the binary or the packages myself | [Building from source](building.md) |
 | understand the CI checks and how a release is published | [CI/CD and releases](ci-release.md) |
 | fix an error message or an unexpected behaviour | [Troubleshooting / FAQ](troubleshooting.md) |

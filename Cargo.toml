@@ -11,7 +11,17 @@ readme = "README.md"
 name = "hitechcloud-edge"
 path = "src/main.rs"
 
+[workspace]
+# The edge binary (this package), the module API, the custom-build tool and the example module. The ingress
+# controller is a separate package with its own lock file; vendored crates are path dependencies, not members.
+members = [".", "crates/edge-api", "crates/edge-build", "examples/modules/hello"]
+exclude = ["ingress", "vendor"]
+
 [dependencies]
+# Module API (crates/edge-api): modules built into custom binaries implement it (see docs/en/extensions.md).
+edge-api = { path = "crates/edge-api", version = "0.1" }
+# Example module (examples/modules/hello), compiled in only with the `example-module` feature (tests, docs).
+edge-mod-hello = { path = "examples/modules/hello", optional = true }
 pingora = { version = "0.9.1", features = ["proxy", "lb", "cache", "rustls"] }
 async-trait = "0.1"
 tokio = { version = "1", features = ["full"] }
@@ -55,8 +65,12 @@ default = ["modsecurity"]
 # ModSecurity v3 through libmodsecurity (dynamic by default; MODSECURITY_STATIC=1 links it statically, see build.rs).
 # Without it `modsecurity on` is rejected by the configuration check.
 modsecurity = []
+# Builds the example module of examples/modules/hello into the binary (tests of the module system).
+example-module = ["dep:edge-mod-hello"]
 
 [patch.crates-io]
+# Module crates of custom builds depend on edge-api from crates.io; this makes them use the same crate as the edge.
+edge-api = { path = "crates/edge-api" }
 h2 = { path = "vendor/h2" }
 pingora = { path = "vendor/pingora" }
 pingora-cache = { path = "vendor/pingora-cache" }

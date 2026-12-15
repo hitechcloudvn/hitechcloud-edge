@@ -6,6 +6,7 @@ mod cdn;
 mod conf;
 mod content;
 mod engine;
+mod ext;
 mod fastcgi;
 mod firewall;
 mod geoip;
@@ -179,11 +180,14 @@ usage: hitechcloud-edge -t [-c FILE]                    check the configuration 
        hitechcloud-edge serve [-c FILE] [OPTIONS]        run the server
        hitechcloud-edge run [-c FILE] [OPTIONS]          run the server under a supervisor that reloads it without
                                                          downtime when the configuration changes (containers)
+       hitechcloud-edge list-modules                     list the modules compiled into this binary
        hitechcloud-edge -v | --version
 
 serve options: -d (daemon), -u (take over the sockets of the running process), --threads N, --metrics ADDR,
   --xdp IFACE (Linux), --pid FILE, --upgrade-sock FILE, --error-log FILE, --log-timezone local|utc,
   --grace S, --shutdown-timeout S, --port-offset N, --log-format text|json
+check and serve options: --unknown-directives warn|error|ignore (default warn, or the main-level
+  `unknown_directives` directive), --stats (with -t: directive counts and directives without effect)
 run options: --watch-interval S (default 2), --watch PATH (more files or directories to watch; repeatable)
 default FILE: /etc/hitechcloud-edge/hitechcloud-edge.conf
 ";
@@ -199,6 +203,10 @@ fn main() {
             print!("{USAGE}");
             return;
         }
+        Some("list-modules") => {
+            print!("{}", ext::list_modules());
+            return;
+        }
         _ => {}
     }
     init_logger(&args);
@@ -211,6 +219,13 @@ fn main() {
     util::set_conf_dir(&prefix.to_string_lossy());
     match conf::parse::parse_file(&conf_path, &prefix) {
         Ok(tree) => {
+            let registry = match check_directives(&args, &tree) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("hitechcloud-edge: [emerg] {e}");
+                    std::process::exit(1);
+                }
+            };
             let http = match conf::model::Http::build(&tree) {
                 Ok(h) => h,
                 Err(e) => {
@@ -223,7 +238,8 @@ fn main() {
                 std::process::exit(1);
             }
             let sockets = if args.iter().any(|a| a == "--sockets") { Some(http.sockets()) } else { None };
-            match engine::Runtime::build(http) {
+            let serving = args.get(1).map(String::as_str) == Some("serve");
+            match engine::Runtime::build_with(http, registry, !serving) {
                 Ok(rt) => {
                     if args.get(1).map(String::as_str) == Some("serve") {
                         serve(&args, rt);
@@ -270,6 +286,34 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// Checks every directive against the registry (core + compiled-in modules): unknown or unimplemented directives
+/// are reported according to `--unknown-directives` / `unknown_directives` (default `warn`); module directives in a
+/// wrong place or with a wrong number of arguments are errors.
+fn check_directives(args: &[String], tree: &[conf::parse::Directive]) -> Result<ext::Registry, String> {
+    let (value, source) = match opt(args, "--unknown-directives") {
+        Some(v) => (Some(v.to_string()), "--unknown-directives"),
+        None => (tree.iter().rev().find(|d| d.name == "unknown_directives").and_then(|d| d.arg(0)).map(str::to_string), "unknown_directives"),
+    };
+    let policy = match value {
+        Some(v) => ext::UnknownPolicy::parse(&v).ok_or_else(|| format!("invalid value \"{v}\" in \"{source}\" (expected warn, error or ignore)"))?,
+        None => ext::UnknownPolicy::Warn,
+    };
+    let registry = ext::Registry::new(ext::compiled())?;
+    let report = registry.check(tree, policy);
+    for w in &report.warnings {
+        eprintln!("hitechcloud-edge: [warn] {w}");
+    }
+    if args.iter().any(|a| a == "--stats") && !report.no_effect.is_empty() {
+        let list: Vec<String> = report.no_effect.iter().map(|(k, v)| format!("{k}({v})")).collect();
+        eprintln!("hitechcloud-edge: [info] accepted without effect: {}", list.join(" "));
+    }
+    if let Some(e) = report.errors.first() {
+        let more = if report.errors.len() > 1 { format!(" (and {} more)", report.errors.len() - 1) } else { String::new() };
+        return Err(format!("{e}{more}"));
+    }
+    Ok(registry)
 }
 
 /// Daemon/error log (stderr, `daemon.log` when daemonized): `[2026-12-15T12:01:28.855+07:00 WARN  target] message`.

@@ -170,7 +170,7 @@ impl Supervisor {
         let mut c = Command::new(&self.exe);
         c.arg("-t").arg("-c").arg(&self.opts.conf);
         // the server's own log options apply to the check output too
-        for flag in ["--log-format", "--log-timezone"] {
+        for flag in ["--log-format", "--log-timezone", "--unknown-directives"] {
             if let Some(i) = self.opts.serve_args.iter().position(|a| a == flag) {
                 if let Some(v) = self.opts.serve_args.get(i + 1) {
                     c.arg(flag).arg(v);

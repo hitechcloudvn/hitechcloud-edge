@@ -11,7 +11,8 @@ Ba workflow GitHub Actions nằm trong `.github/workflows/`.
 | `fmt` | `cargo fmt --check` |
 | `audit` | `cargo audit` (advisory của RustSec) trên `Cargo.lock` và `ingress/Cargo.lock`: có lỗ hổng thì job thất bại, crate không còn được bảo trì chỉ được báo. Crate vendored (`vendor/`) không được xét và được theo dõi thủ công trong [Rà soát Pingora upstream](upstream-pingora.md) |
 | `licenses` | `cargo deny check licenses` cho edge và ingress controller: mọi crate trong file lock phải có giấy phép thuộc danh sách cho phép trong `deny.toml` (các giấy phép dễ dãi tương thích Apache-2.0, giấy phép của dự án) |
-| `build-test` | build libmodsecurity v3.0.17 (có cache), `cargo clippy -D warnings` có và không có feature `modsecurity`, `cargo build --release --locked`, `cargo test --release --locked`, smoke test: `--version`, `-t -c deploy/ci/minimal.conf`, khởi động `serve` và gửi request tới `http://127.0.0.1:18080/` |
+| `build-test` | build libmodsecurity v3.0.17 (có cache), `cargo clippy -D warnings` có và không có feature `modsecurity`, `cargo build --release --locked`, `cargo test --release --locked`, test hệ thống module (`--features example-module --test extensions`, các crate `edge-api`/`edge-build`/ví dụ; clippy toàn workspace), smoke test: `--version`, `-t -c deploy/ci/minimal.conf`, khởi động `serve` và gửi request tới `http://127.0.0.1:18080/` |
+| `edge-build` | build tuỳ biến bằng `edge-build` với một crate module nằm ngoài kho, phụ thuộc `edge-api` từ crates.io; kiểm `list-modules`, `-t --unknown-directives error` và một request do module trả lời |
 
 Workflow cũng có thể chạy thủ công (`workflow_dispatch`). Một pull request chỉ được merge khi mọi job đều xanh.
 Code scanning của GitHub (CodeQL) cũng chạy trên các pull request.

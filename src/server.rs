@@ -250,6 +250,13 @@ impl Edge {
                         decision = Decision::Respond { status: code, body: None, location: None };
                         continue;
                     }
+                    // module access hooks (forward auth, JWT, …): after the built-in checks, before the content
+                    if let Some(r) = crate::ext::access(ctx, &st.scope).await {
+                        ctx.extra_headers.extend(r.headers);
+                        let body = (!r.body.is_empty()).then(|| String::from_utf8_lossy(&r.body).into_owned());
+                        decision = Decision::Respond { status: r.status, body, location: None };
+                        continue;
+                    }
                     if let Some(o) = crate::content::try_files(ctx, &st.scope) {
                         decision = match o {
                             crate::content::Outcome::Status(s) => Decision::Respond { status: s, body: None, location: None },

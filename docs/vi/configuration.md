@@ -21,9 +21,10 @@ sudo hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf
 cơ sở dữ liệu GeoIP) và kiểm tra các luật tường lửa tuỳ biến. Lệnh in `… syntax is ok` và thoát với mã 0, hoặc in một
 dòng `[emerg]` kèm tên file và số dòng rồi thoát với mã 1.
 
-> **Lưu ý** Các directive mà chương trình không biết được **chấp nhận và bỏ qua**, nên lỗi gõ sai tên directive sẽ
-> không được báo. Hãy dùng [Tra cứu directive](directives.md) và, khi chuyển đổi cấu hình, danh sách `--stats` mô tả
-> trong [Chuyển đổi cấu hình](migration.md).
+> **Lưu ý** Từ 1.5.0 mọi directive được đối chiếu với sổ đăng ký directive: tên không biết (gõ sai) hoặc directive
+> cổ điển chưa được triển khai sẽ sinh một dòng `[warn]` nêu file, số dòng và directive gần đúng nhất; cấu hình vẫn
+> được chấp nhận trừ khi đặt `unknown_directives error;` (hoặc `--unknown-directives error`). Xem
+> [Module và bản build tuỳ biến](extensions.md#sổ-đăng-ký-directive).
 
 ## Cú pháp
 

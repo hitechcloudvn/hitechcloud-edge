@@ -32,7 +32,9 @@ hoặc `--help` đều chạy bước kiểm tra (theo quy ước dùng `-t`).
 | `--port-offset N` | `0` | cộng `N` vào mọi cổng lắng nghe (chạy instance thứ hai cạnh production để thử nghiệm) |
 
 Tuỳ chọn chẩn đoán cho `-t`: `--sockets` in các socket lắng nghe và số server trên mỗi socket; `--stats` in các bộ
-đếm (map, geo, GeoIP) và số lần xuất hiện của từng directive. `--plain-tls` (dùng với `serve`) phục vụ các socket
+đếm (map, geo, GeoIP), số lần xuất hiện của từng directive và các directive được chấp nhận nhưng không có tác dụng;
+`--unknown-directives warn|error|ignore` quy định cách báo directive không biết (xem [Module](extensions.md)).
+`hitechcloud-edge list-modules` liệt kê các module đã biên dịch vào binary. `--plain-tls` (dùng với `serve`) phục vụ các socket
 lắng nghe TLS dưới dạng HTTP thường và chỉ dành cho thử nghiệm.
 
 Biến môi trường:

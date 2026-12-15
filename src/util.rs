@@ -23,6 +23,11 @@ pub fn set_conf_dir(dir: &str) {
     let _ = CONF_DIR.set(dir.trim_end_matches('/').to_string());
 }
 
+/// Directory of the loaded configuration file.
+pub fn conf_dir() -> String {
+    CONF_DIR.get().cloned().unwrap_or_else(|| "/etc/hitechcloud-edge".to_string())
+}
+
 /// Absolute path for a path written in the configuration.
 pub fn conf_path(p: &str) -> String {
     if p.starts_with('/') {

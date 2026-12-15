@@ -19,9 +19,13 @@ names are never translated.
 | context | ngữ cảnh | where a directive may appear (`main`, `http`, `server`, `location`, `if`, `upstream`) |
 | daemon log / error log | log daemon / log lỗi | operational messages of the process |
 | directive | directive | one configuration statement |
+| directive registry | sổ đăng ký directive | table of every known directive (core and modules) used to check the configuration |
 | dry run | chạy thử (dry run) | count and log without enforcing |
+| edge-api | edge-api | the crate modules implement: identity, directives, provisioning, hooks |
+| edge-build | edge-build | tool that builds the edge with extra module crates |
 | firewall rule | luật tường lửa | wirefilter expression in `rules.d/*.rules` |
 | graceful shutdown | dừng êm | stop accepting, finish in-flight requests |
+| hook | hook (điểm móc) | function of a module called at a fixed point of request processing (`on_access`, `on_response_headers`) |
 | hot reload / hot upgrade | nạp lại nóng / nâng cấp nóng | new process takes over listening sockets without dropping connections |
 | include | include (nhúng file) | insert other files at parse time |
 | inheritance | kế thừa | inner levels use outer values unless they set their own |
@@ -30,11 +34,13 @@ names are never translated.
 | listener / listening socket | socket lắng nghe | address and port the server accepts on |
 | location | location | URI space inside a server |
 | micro-cache | micro-cache | very short cache of public pages |
+| module | module | crate compiled into the binary that owns directives and runs hooks |
 | mutual TLS (mTLS) | TLS hai chiều (mTLS) | client authenticates with a certificate |
 | named location | location có tên | `location @name`, only for internal redirects |
 | passive health check | kiểm tra sức khoẻ thụ động | marking a peer down after failed requests |
 | peer | peer (máy chủ upstream) | one server of an upstream group |
 | post-quantum | hậu lượng tử | resistant to quantum computers (ML-KEM) |
+| provisioning | chuẩn bị (provisioning) | turning a module's directives into compiled state when the configuration is loaded |
 | rate limiting | giới hạn tốc độ | limiting requests per key and time |
 | real client address | IP thật của client | address restored from a trusted header |
 | release | bản phát hành | tagged version with packages |
