@@ -1,0 +1,18 @@
+# Behind a cloud load balancer that sends the PROXY protocol (v1 or v2) header: the listeners expect it and the
+# client address comes from it ($proxy_protocol_addr, real_ip_header proxy_protocol).
+# Enable PROXY protocol on the load balancer with the provider's Service annotation, for example:
+#   service.beta.kubernetes.io/aws-load-balancer-proxy-protocol: "*"
+#   service.beta.kubernetes.io/do-loadbalancer-enable-proxy-protocol: "true"
+#   load-balancer.hetzner.cloud/uses-proxyprotocol: "true"
+# Every connection to port 8080 must then start with a PROXY header (kubectl port-forward will not work).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+configMapGenerator:
+  - name: hitechcloud-edge
+    behavior: replace
+    files:
+      - hitechcloud-edge.conf
+    options:
+      disableNameSuffixHash: true

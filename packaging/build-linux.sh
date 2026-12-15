@@ -47,6 +47,14 @@ fi
 
 BIN="target/$TARGET/release/hitechcloud-edge"
 strip "$BIN"
+# Kubernetes ingress controller (separate crate, shipped in the container image built from the gnu tarballs)
+ING=""
+if [ "$LIBC" = gnu ] && [ -f ingress/Cargo.toml ]; then
+  (cd ingress && cargo build --release --locked --target "$TARGET")
+  ING="ingress/target/$TARGET/release/hitechcloud-edge-ingress"
+  strip "$ING"
+  "$ING" --version
+fi
 file "$BIN"
 if [ "$LIBC" = gnu ]; then
   # only the C/C++ runtime may be dynamic
@@ -82,6 +90,7 @@ wait "$PID" || true
 NAME="hitechcloud-edge-$VERSION-$ARCH-linux-$LIBC"
 mkdir -p "dist/$NAME"
 cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md "dist/$NAME/"
+[ -z "$ING" ] || cp "$ING" "dist/$NAME/"
 cp packaging/hitechcloud-edge.service packaging/hitechcloud-edge-reload packaging/hitechcloud-edge.conf \
   packaging/hitechcloud-edge.env "dist/$NAME/"
 tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
@@ -95,5 +104,6 @@ if [ "$LIBC" = gnu ]; then
 fi
 if [ -n "${HOST_UID:-}" ]; then
   chown -R "$HOST_UID" dist target
+  [ ! -d ingress/target ] || chown -R "$HOST_UID" ingress/target
 fi
 ls -l dist

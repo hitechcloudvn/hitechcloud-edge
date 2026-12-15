@@ -428,6 +428,7 @@ mod tests {
             started_wall: SystemTime::now(),
             connection: 1,
             connection_requests: 1,
+            proxy_protocol: None,
         };
         let remote = req.peer;
         Ctx::new(rt.clone(), req, server, remote)

@@ -1,0 +1,18 @@
+# DaemonSet behind a NodePort Service keeping the client address (CI: helm lint / template / kubeconform).
+kind: DaemonSet
+service:
+  type: NodePort
+  externalTrafficPolicy: Local
+  nodePorts:
+    http: 30080
+    https: 30443
+tls:
+  enabled: true
+  existingSecret: edge-example-com-tls
+nodeSelector:
+  example.com/edge: "true"
+tolerations:
+  - key: example.com/edge
+    operator: Exists
+    effect: NoSchedule
+logFormat: text

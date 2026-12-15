@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! # comment
-//! block      ip.src in {203.0.113.0/24} and http.host eq "my.hitechcloud.vn"
+//! block      ip.src in {203.0.113.0/24} and http.host eq "admin.example.com"
 //! block=444  http.request.uri.path matches "^/wp-(login|admin)"
 //! log        ip.src.country in {"CN" "RU"} and http.request.uri.path contains "/manage"
 //! allow      ip.src in {198.51.100.10}

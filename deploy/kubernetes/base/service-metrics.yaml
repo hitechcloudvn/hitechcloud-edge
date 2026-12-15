@@ -1,0 +1,16 @@
+# Admin port (/metrics, /healthz, /readyz, /status) for Prometheus; not exposed by the public Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: hitechcloud-edge-metrics
+  labels:
+    hitechcloud-edge/service: metrics
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: edge
+  ports:
+    - name: admin
+      port: 9180
+      targetPort: admin
+      protocol: TCP

@@ -63,9 +63,9 @@ Workflow phát hành build các gói Linux trong container để kết quả ch�
 
 ```sh
 # bản build glibc 2.28 với ModSecurity tĩnh, .tar.gz + .deb + .rpm
-docker run --rm -v "$PWD:/src" almalinux:8 sh /src/packaging/build-linux.sh gnu v1.3.2
+docker run --rm -v "$PWD:/src" almalinux:8 sh /src/packaging/build-linux.sh gnu v1.4.0
 # bản build musl tĩnh hoàn toàn, không có ModSecurity, .tar.gz
-docker run --rm -v "$PWD:/src" alpine:3.22 sh /src/packaging/build-linux.sh musl v1.3.2
+docker run --rm -v "$PWD:/src" alpine:3.22 sh /src/packaging/build-linux.sh musl v1.4.0
 ls dist/
 ```
 

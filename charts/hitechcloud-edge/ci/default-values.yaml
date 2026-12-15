@@ -1,0 +1,2 @@
+# Chart defaults (helm lint / helm template / kubeconform in CI).
+{}

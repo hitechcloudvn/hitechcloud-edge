@@ -3,7 +3,7 @@
 > Tiếng Việt: [../vi/README.md](../vi/README.md)
 
 This page explains how the documentation is organised, which page answers which question, and the conventions
-used in examples. It describes version **1.3.2**.
+used in examples. It describes version **1.4.0**.
 
 ## Which page do I need?
 
@@ -18,16 +18,17 @@ used in examples. It describes version **1.3.2**.
 | limit requests or connections per client | [Rate limiting](rate-limiting.md) |
 | enable ModSecurity or write custom firewall rules | [WAF and firewall rules](waf.md) |
 | configure access logs, the daemon log, the log time zone | [Logging](logging.md) |
-| check, reload, upgrade or roll back; read metrics | [Operations](operations.md) |
+| check, reload, upgrade or roll back; read metrics and health endpoints | [Operations](operations.md) |
+| run in a container or on Kubernetes (image, Helm chart, Kustomize, probes, hot reload, ingress controller) | [Kubernetes](kubernetes.md) |
 | build the binary or the packages myself | [Building from source](building.md) |
 | understand the CI checks and how a release is published | [CI/CD and releases](ci-release.md) |
 | fix an error message or an unexpected behaviour | [Troubleshooting / FAQ](troubleshooting.md) |
 | move an existing block/directive configuration to hitechcloud-edge | [Migration](migration.md) |
 | know what a term means (and its Vietnamese equivalent) | [Glossary](glossary.md) |
-| see which upstream Pingora fixes were applied (maintainers) | [Upstream Pingora review](upstream-pingora.md) |
+| see which upstream Pingora fixes and security advisories were handled (maintainers) | [Upstream Pingora review](upstream-pingora.md) and the [full review of 15/12/2026](upstream-pingora-review-20261215.md) |
 
-Suggested reading order for a new operator: Getting started → Installation → Configuration → Operations, then
-the topic pages you need. The [Directive reference](directives.md) is meant to be searched, not read end to end.
+Suggested reading order for a new operator: Getting started → Installation → Configuration → Operations (or
+Kubernetes), then the topic pages you need. The [Directive reference](directives.md) is meant to be searched, not read end to end.
 
 ## Where the documentation lives
 

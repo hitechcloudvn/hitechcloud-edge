@@ -49,7 +49,9 @@ regex captures (`$1`…`$9`, named groups) are available as well.
 | `$edge_cdn` | `1` when the peer is in a CDN address list, else empty |
 | `$edge_cdn_name` | Name of that list (file name without `.list`) |
 | `$edge_fw_rule` | Id of the custom firewall rule that matched (see [WAF](waf.md#custom-firewall-rules)) |
-| `$edge_version` | hitechcloud-edge version (e.g. `1.3.2`) |
+| `$proxy_protocol_addr`, `$proxy_protocol_port` | Client address/port from the PROXY protocol header (`listen … proxy_protocol`); empty without a header or for `UNKNOWN`/`LOCAL` |
+| `$proxy_protocol_server_addr`, `$proxy_protocol_server_port` | Destination address/port from the PROXY protocol header |
+| `$edge_version` | hitechcloud-edge version (e.g. `1.4.0`) |
 | `$pid` | Process id |
 
 ## TLS

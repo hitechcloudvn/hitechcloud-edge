@@ -1,0 +1,29 @@
+# hitechcloud-edge — namespace-agnostic base (Deployment + Service + ConfigMap + PDB + HPA + NetworkPolicy).
+#   kubectl apply -k deploy/kubernetes/base -n edge      (or: kustomize build deploy/kubernetes/base)
+# The ConfigMap name has no hash suffix on purpose: `hitechcloud-edge run` hot reloads the mounted file, so a
+# configuration change must not roll the pods.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/name: hitechcloud-edge
+      app.kubernetes.io/instance: hitechcloud-edge
+    includeSelectors: true
+    includeTemplates: true
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - service-metrics.yaml
+  - pdb.yaml
+  - hpa.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: hitechcloud-edge
+    files:
+      - hitechcloud-edge.conf
+    options:
+      disableNameSuffixHash: true
+images:
+  - name: ghcr.io/hitechcloudvn/hitechcloud-edge
+    newTag: "1.4.1"

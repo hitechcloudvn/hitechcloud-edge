@@ -1,0 +1,27 @@
+hitechcloud-edge {{ .Chart.AppVersion }} is deployed as a {{ .Values.kind }} ({{ include "hitechcloud-edge.fullname" . }}) in namespace {{ .Release.Namespace }}.
+
+Service: {{ .Values.service.type }} {{ include "hitechcloud-edge.fullname" . }} (port {{ .Values.service.ports.http }} -> {{ .Values.containerPorts.http }}{{ if .Values.tls.enabled }}, {{ .Values.service.ports.https }} -> {{ .Values.containerPorts.https }}{{ end }}{{ if and .Values.tls.enabled .Values.tls.http3 }}, UDP {{ .Values.service.ports.https }}{{ end }}).
+{{- if eq .Values.service.type "LoadBalancer" }}
+  kubectl -n {{ .Release.Namespace }} get svc {{ include "hitechcloud-edge.fullname" . }} -w     # wait for EXTERNAL-IP
+{{- end }}
+{{- if .Values.proxyProtocol.enabled }}
+  PROXY protocol is ON: every connection to the listeners must start with a PROXY header (configure the load
+  balancer for it; direct requests and kubectl port-forward to port {{ .Values.containerPorts.http }} will fail).
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "hitechcloud-edge.fullname" . }} 8080:{{ .Values.service.ports.http }} &
+  curl -i http://127.0.0.1:8080/
+{{- end }}
+
+Admin listener (port {{ .Values.containerPorts.admin }}, not exposed by the main Service): /metrics /healthz /readyz /status
+  kubectl -n {{ .Release.Namespace }} port-forward {{ lower .Values.kind }}/{{ include "hitechcloud-edge.fullname" . }} 9180:{{ .Values.containerPorts.admin }}
+
+Configuration: ConfigMap {{ include "hitechcloud-edge.fullname" . }} (mounted at /etc/hitechcloud-edge/conf).
+  Changes are validated and hot reloaded by `hitechcloud-edge run` without restarting the pods (the kubelet
+  propagates ConfigMap updates within about a minute). An invalid configuration is rejected and logged; the
+  previous one keeps serving:
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }} -c edge --tail=50
+{{- if .Values.ingressController.enabled }}
+
+Ingress controller: Ingress objects with ingressClassName: {{ .Values.ingressController.ingressClass.name }} are served
+(controller {{ .Values.ingressController.ingressClass.controllerValue }}).
+{{- end }}

@@ -81,6 +81,13 @@ bí mật và dữ liệu cá nhân ngoài log.
   `local` và `utc`.
 - Khi không có `-d`, log được ghi ra standard error, nên dưới systemd log nằm trong journal
   (`journalctl -u hitechcloud-edge`); unit đóng gói sẵn dùng `-d`, nên log nằm trong `daemon.log`.
+- **JSON** (từ 1.4.0, cho các bộ thu thập log của container): `--log-format json` hoặc biến môi trường
+  `EDGE_LOG_FORMAT=json` ghi mỗi dòng một đối tượng JSON thay cho định dạng text (tuỳ chọn được ưu tiên; mặc định
+  `text`). Mốc thời gian theo cùng quy tắc múi giờ:
+
+  ```
+  {"time":"2026-12-15T05:01:28.855Z","level":"WARN","target":"pingora_proxy","msg":"upstream 192.0.2.10:8080 failed: …"}
+  ```
 
 ## Chuyển log đi nơi khác
 

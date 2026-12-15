@@ -114,11 +114,39 @@ listen 127.0.0.1:8080;
 | `http2` | offer HTTP/2 through ALPN (same as `http2 on;` in the server) |
 | `quic` | HTTP/3 on a UDP socket with the same address |
 | `default_server` (or `default`) | server used when no `server_name` matches on this socket |
-| `proxy_protocol` | accepted, **not implemented** (the PROXY protocol header is not read) |
+| `proxy_protocol` | every connection must start with a PROXY protocol header (v1 text or v2 binary); see [PROXY protocol](#proxy-protocol) |
 | others (`reuseport`, `backlog=`, `ipv6only=`, `fastopen=`…) | accepted and ignored; IPv6 sockets are always IPv6-only and TCP Fast Open is always enabled |
 
 A port alone (`listen 80`) or `*:80` binds all IPv4 addresses only; add `listen [::]:80` for IPv6. A server without
 `listen` listens on `*:80`.
+
+### PROXY protocol
+
+A load balancer that works at the TCP level (L4) hides the client address. With the PROXY protocol it sends a
+short header with the original addresses before the client's data:
+
+```
+set_real_ip_from 10.0.0.0/8;          # addresses of the load balancer
+real_ip_header proxy_protocol;         # $remote_addr = address from the header
+
+server {
+    listen 80 proxy_protocol;
+    listen 443 ssl proxy_protocol;
+    …
+}
+```
+
+- Versions 1 (text) and 2 (binary) are recognised, with TCP over IPv4 or IPv6. `UNKNOWN` (v1) and `LOCAL` (v2,
+  e.g. health checks of the load balancer) are accepted without an address: the connection keeps its peer address.
+- Supported on TCP listeners, cleartext and TLS (the header comes before the TLS handshake); not on `quic`.
+- The parameter applies to the whole socket: if one server sets it on an address, every connection to that address
+  must start with the header. A connection without a valid header, or whose header does not arrive within 5
+  seconds, is closed.
+- The values are in `$proxy_protocol_addr`, `$proxy_protocol_port`, `$proxy_protocol_server_addr` and
+  `$proxy_protocol_server_port` (see [Variables](variables.md)). `$remote_addr` stays the load balancer's address
+  unless `real_ip_header proxy_protocol;` is set and the peer matches `set_real_ip_from` (or a CDN list).
+- Enable the header on the load balancer too, and only accept it from the load balancer: anyone who can connect to
+  a `proxy_protocol` port directly can claim any address.
 
 ### server_name and server selection
 
@@ -220,7 +248,7 @@ geoip2 /usr/share/GeoIP/GeoLite2-Country.mmdb {
 
 ```
 upstream app {
-    least_conn;                          # or ip_hash; default: weighted round-robin
+    least_conn;                          # one method per block; default: weighted round-robin
     server 192.0.2.10:8080 weight=3;
     server 192.0.2.11:8080 max_fails=3 fail_timeout=30s;
     server 192.0.2.12:8080 backup;
@@ -230,31 +258,189 @@ upstream app {
 }
 ```
 
-- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down]`; defaults `weight=1`,
-  `max_fails=1`, `fail_timeout=10s`, port 80. Host names are resolved once when the configuration is loaded.
-- Methods:
-  - **weighted round-robin** (default) — smooth weighted distribution;
-  - **`ip_hash`** — the first three octets of an IPv4 client (or the whole IPv6 address) pick the peer;
-  - **`least_conn`** — the peer with the fewest active requests relative to its weight.
-- `backup` peers are used only when no primary peer is usable; `down` peers never.
-- **Passive health**: `max_fails` failures (connection error or timeout) within `fail_timeout` mark the peer
-  unavailable for `fail_timeout` (`max_fails=0` disables this).
-- **Active health checks** are always on: every 5 seconds each peer receives a TCP connect (2 s timeout); two
-  failures in a row mark it unhealthy, one success marks it healthy again.
-- If every peer is marked failed, one is still tried instead of answering 502 at once, so a backend that has just
-  restarted is used again immediately.
-- A connection error or timeout moves the request to the next peer; a reused keepalive connection that the
-  peer had already closed is retried transparently for idempotent methods.
-- `keepalive N` enables a pool of idle connections (`keepalive_timeout`, default 60 s). `keepalive_requests`,
-  `keepalive_time` and `zone` are accepted and ignored; `hash`, `random` and other methods are rejected.
-- `proxy_pass http://192.0.2.10:8080` without an `upstream` block creates an implicit group with a keepalive pool
-  of 32.
+- `server <address>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down]
+  [resolve]`; defaults `weight=1`, `max_fails=1`, `fail_timeout=10s`, port 80. Host names are resolved once when the
+  configuration is loaded, unless the `resolve` parameter is given (see
+  [Re-resolving host names](#re-resolving-host-names-resolve)). Other parameters are rejected.
 
-> **Limitation — `least_conn` tie-break (1.3.2).** When several peers have the same load (for example at low
-> traffic, when all have zero active requests), `least_conn` always picks the **first** of them instead of
-> rotating among them. Traffic below one request per peer at a time therefore goes almost entirely to the first
-> peer. Until this is fixed, prefer the default round-robin for small groups, or order peers so that the first one
-> can carry the base load.
+| Parameter | Meaning |
+|---|---|
+| `weight=N` | relative weight, 1 to 10000 |
+| `max_fails=N` | failures within `fail_timeout` that mark the peer unavailable for `fail_timeout` (default 1; `0` = no passive accounting) |
+| `fail_timeout=T` | window and duration of the passive failure state (default `10s`) |
+| `max_conns=N` | cap on the active requests of the peer (`0` = none); a peer at its cap is skipped, and when every peer is at its cap the request gets 502 |
+| `slow_start=T` | after the peer comes back (end of a `fail_timeout`, or passing health checks again) its weight grows linearly from 1 to `weight` over `T`; not applied at start |
+| `backup` | used only when no primary peer is usable |
+| `down` | never used (and not health-checked) |
+| `resolve` | keep the host name and look it up again every `resolver_interval` |
+
+### Load-balancing methods
+
+One method per `upstream` block; a second one is rejected with `load balancing method redefined`.
+
+| Method | Selection |
+|---|---|
+| (none) | **smooth weighted round-robin** |
+| `least_conn;` | fewest active requests relative to the weight; ties (for example idle peers at low traffic) rotate by weighted round-robin |
+| `ip_hash;` | the first three octets of an IPv4 client (or the whole IPv6 address) pick the peer |
+| `hash <key>;` | the key — any text with variables, e.g. `$request_uri`, `$arg_user`, `$cookie_session` — picks the peer by a modulo over the weight-expanded peer list; when that peer is unusable the key is rehashed to another one |
+| `hash <key> consistent;` | consistent hashing (ketama ring, 160 points per weight unit): adding or removing a peer moves only about 1/n of the keys |
+| `random;` | a random peer, in proportion to the weights |
+| `random two [least_conn \| least_time=header \| least_time=last_byte];` | "power of two choices": two random peers, the better one by the given criterion wins (default `least_conn`) |
+| `least_time header \| last_byte [inflight];` | lowest moving average of the time to the response header (`header`) or to the last byte (`last_byte`), multiplied by (active requests + 1), per weight; peers never measured are tried first. `inflight` is accepted (active requests always count) |
+
+- The moving averages used by `least_time` (and `random two least_time=…`) are exponential (each new sample weighs
+  1/4); they are exported as metrics (see [Operations](operations.md#metrics-and-status)).
+- `backup` peers are used, by weighted round-robin, when no primary peer is usable — with every method.
+- **Passive health**: `max_fails` failures (connection error, timeout, or a status listed in `proxy_next_upstream`
+  among `http_500`/`502`/`503`/`504`/`429`) within `fail_timeout` mark the peer unavailable for `fail_timeout`.
+- If every peer is marked failed, one is still tried (the one with the fewest active requests, never above its
+  `max_conns`) instead of answering 502 at once, so a backend that has just restarted is used again immediately.
+- `proxy_pass http://192.0.2.10:8080` without an `upstream` block creates an implicit group with one peer (and the
+  default TCP health check).
+
+### Health checks
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    server 192.0.2.11:8080;
+    health_check interval=5s timeout=2s fails=2 passes=1 uri=/healthz status=200-399 host=app.example.com body=ok;
+}
+```
+
+`health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name]
+[body=text];` inside `upstream` sets the active checks of the group (`rise=`/`fall=` are aliases of
+`passes=`/`fails=`):
+
+- Without `uri=`: a TCP connect check. With `uri=`: a plain HTTP/1.1 `GET` (`Connection: close`, `User-Agent:
+  hitechcloud-edge-health-check`, `Host` = `host=` or the peer address). The peer is healthy when the status is in
+  `status=` (a code, a range or a list: `200`, `200-399`, `200,204,301-302`) and, with `body=`, the first 64 KiB of the
+  body contain that text. `host=` and `body=` need `uri=`.
+- `port=` checks another port of the peer (for example a separate plain-text health port).
+- `fails` consecutive failed checks mark a peer unhealthy, `passes` consecutive successes mark it healthy again.
+- HTTP checks are plain text only: for TLS peers use a TCP check or `port=` of a plain-text health endpoint.
+- Without the directive every group — also the implicit ones of `proxy_pass host:port` — gets TCP checks every 5 s
+  (2 s timeout, `fails=2`, `passes=1`), as before 1.4.0.
+- Checks of one group run concurrently; peers marked `down` are not checked.
+
+### Session persistence (`sticky`)
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    server 192.0.2.11:8080;
+    sticky cookie srv_id expires=1h path=/ httponly secure samesite=lax;
+}
+```
+
+`sticky cookie <name> [expires=T|max] [domain=D] [path=/] [httponly] [secure] [samesite=strict|lax|none];` pins a
+client to a peer:
+
+- The response gets `Set-Cookie: <name>=<route>` when the request did not already carry the cookie for the chosen
+  peer. The route is 16 hexadecimal characters, a hash of the peer address — stable across reloads and across
+  instances. Without `expires=` the cookie is a session cookie.
+- A request with the cookie goes to that peer while it is usable; otherwise the normal method chooses a peer and a
+  new cookie is set.
+- Only `sticky cookie` is implemented; `sticky route` and `sticky learn` are rejected.
+
+### Retries (`proxy_next_upstream`)
+
+```
+location / {
+    proxy_pass http://app;
+    proxy_next_upstream error timeout http_502 http_503;
+    proxy_next_upstream_tries 3;
+    proxy_next_upstream_timeout 10s;
+}
+```
+
+- `proxy_next_upstream error | timeout | invalid_header | http_500 | http_502 | http_503 | http_504 | http_403 |
+  http_404 | http_429 | non_idempotent | off …;` (http, server, location; default `error timeout`) chooses which
+  failures pass the request to the next peer.
+- `proxy_next_upstream_tries N` limits the attempts, the first one included (`0` = unlimited);
+  `proxy_next_upstream_timeout T` limits the time spent on retries (`0` = unlimited). In any case at most 16 attempts
+  are made per request.
+- Connection failures are always retried (the request has not been sent yet). After the request was sent, `POST`,
+  `PATCH` and `LOCK` are retried only with `non_idempotent`.
+- `http_500`, `http_502`, `http_503`, `http_504` and `http_429` also count as a passive failure of the peer
+  (`max_fails`); `http_403` and `http_404` do not.
+- Listing any `http_*` makes the location buffer the request body, because the status must be seen before answering
+  (upgrade/websocket requests excepted). In streaming mode an error after the response has started is never retried;
+  request bodies over 64 KiB are not replayed.
+- A reused keepalive connection that the peer had already closed is retried transparently for idempotent methods.
+
+> **Note — upgrading from 1.3.x.** Before 1.4.0 a timeout was not retried (504 at once) and `proxy_next_upstream*`
+> had no effect. The default `timeout` class now passes timeouts to the next peer, like the classic server; set
+> `proxy_next_upstream error;` to keep the old behaviour.
+
+### Upstream connection reuse
+
+- Connections to the peers are pooled whether or not `keepalive` is set. `keepalive N` sizes the shared pool of idle
+  connections: the sum over all groups, at least 1024.
+- `keepalive_timeout T` (default `60s`): idle time of a pooled connection.
+- `keepalive_requests N` (default `1000`, `0` = unlimited): the N-th request on an upstream connection is sent with
+  `Connection: close`.
+- `keepalive_time T` (default `1h`): maximum lifetime of an upstream connection (same mechanism).
+- `zone` is accepted and has no effect: the state is per process and needs no shared memory. `queue` is not
+  implemented.
+
+### Re-resolving host names (`resolve`)
+
+```
+http {
+    resolver_interval 5s;                                        # default 5s; also allowed inside upstream
+    upstream app {
+        least_conn;
+        server app.internal.example.com:8080 resolve max_fails=2;
+        keepalive 32;
+    }
+}
+```
+
+- `server <name>:<port> resolve` keeps the name and looks it up again every `resolver_interval` through the system
+  resolver (`/etc/hosts`, `/etc/resolv.conf`). Every address returned becomes a peer with the parameters of the
+  line, so a name with several addresses (for example a Kubernetes headless Service, one address per ready pod)
+  spreads the load over all of them. `resolve` with an IP address is rejected by the configuration check.
+- Peers whose address is still returned keep their counters and health state; new addresses are added and
+  missing ones removed without a reload.
+- A failed lookup keeps the previous addresses. A name that cannot be resolved at start gives an empty group
+  (the check prints a warning, not an error); requests get 502 (`no live upstreams` in the error log) until the
+  name resolves.
+- The current number of peers is in the metric `hitechcloud_edge_upstream_peers{upstream="…"}`
+  ([Operations](operations.md#metrics-and-status)).
+
+### Full example
+
+```
+upstream app {
+    hash $cookie_session consistent;
+    server 192.0.2.10:8080 weight=2 max_conns=200 slow_start=30s;
+    server 192.0.2.11:8080 max_conns=200 slow_start=30s;
+    server 198.51.100.10:8080 backup;
+    health_check interval=3s fails=3 passes=2 uri=/healthz status=200 body=ok;
+    sticky cookie srv_id path=/ httponly secure samesite=lax;
+    keepalive 64;
+    keepalive_requests 1000;
+    keepalive_time 1h;
+}
+
+server {
+    listen 443 ssl;
+    server_name example.com;
+    location / {
+        proxy_pass http://app;
+        proxy_set_header Host $host;
+        proxy_next_upstream error timeout http_502 http_503;
+        proxy_next_upstream_tries 2;
+    }
+}
+```
+
+Requests with the `srv_id` cookie stay on their peer; the others are spread by the session cookie on a consistent
+ring. A peer that fails its checks (or answers 502/503 `max_fails` times) is skipped on the ring and, when it is back, takes
+traffic again gradually over 30 s. Per-peer counters are in the `hitechcloud_edge_upstream_peer_*` metrics
+([Operations](operations.md#metrics-and-status)).
 
 ## Proxying
 
@@ -274,15 +460,39 @@ location /api/ {
 - With a URI part in `proxy_pass`, the matched location prefix is replaced by it; without one the original
   request URI is sent (or the rewritten URI after `rewrite`). With variables in `proxy_pass`, the URI part is sent
   as written.
-- Request headers: the client's headers are passed (minus hop-by-hop headers), `proxy_set_header` adds or
-  replaces; defaults are `Host: $proxy_host` and `Connection: close`. A header set to an empty value is not sent.
-  Multiple `Cookie` fields from HTTP/2 and HTTP/3 clients are joined into one header.
+- Request headers: the client's headers are passed (minus hop-by-hop headers and, since 1.4.0, the fields the client
+  names in its `Connection` header, except `upgrade`), `proxy_set_header` adds or replaces; defaults are
+  `Host: $proxy_host` and `Connection: close`. A header set to an empty value is not sent. Multiple `Cookie` fields from HTTP/2 and HTTP/3 clients are joined into one header.
 - Response headers `Date`, `Server`, `X-Pad` and `X-Accel-*` from the upstream are hidden (see
   `proxy_hide_header`, `proxy_pass_header`); `Location` is rewritten by `proxy_redirect default`.
-- **HTTPS upstreams** (`proxy_pass https://…`) send SNI but do **not verify the upstream certificate**. Use them on
-  trusted networks, or pin the key with `proxy_ssl_trusted_public_key` (RFC 7250 raw public keys).
+- **HTTPS upstreams** (`proxy_pass https://…`) send SNI and, since 1.4.0, **verify the upstream certificate**
+  (chain and name) against the system trust store — see [Upstream TLS verification](#upstream-tls-verification).
 - `proxy_intercept_errors on` lets `error_page` replace upstream error responses; such locations, and locations with
   ModSecurity or `proxy_cache`, use a buffered path (the request body is read completely before it is sent).
+
+### Upstream TLS verification
+
+```
+location / {
+    proxy_pass https://backend.internal.example.com;
+    proxy_ssl_verify on;                                           # default since 1.4.0
+    proxy_ssl_trusted_certificate /etc/hitechcloud-edge/ssl/internal-ca.pem;   # instead of the system store
+    proxy_ssl_name backend.internal.example.com;                   # SNI and name checked
+}
+```
+
+- `proxy_ssl_verify on | off` (http, server, location; default `on`): the upstream certificate must chain to a
+  trusted CA and match the name; otherwise the connection fails and the client gets 502.
+- `proxy_ssl_trusted_certificate <file.pem>`: CA certificates used **instead of** the system trust store.
+- `proxy_ssl_name <name>`: the name sent as SNI and verified; default the host of `proxy_pass` (for an
+  `upstream` group, its name). Variables are not supported.
+- `proxy_ssl_trusted_public_key <file>` (RFC 7250 raw public keys) pins the exact key and replaces the chain
+  verification when it is set.
+
+> **Note — upgrading from 1.3.x.** Before 1.4.0 upstream certificates were never verified. Upstreams with
+> self-signed or private-CA certificates now fail with 502 until you configure `proxy_ssl_trusted_certificate`
+> (or a pinned key), or turn verification off. `proxy_ssl_verify off;` at http level restores the previous
+> behaviour for the whole configuration.
 
 FastCGI (`fastcgi_pass`, `fastcgi_param`, `fastcgi_split_path_info`, `fastcgi_index`, `fastcgi_cache`) and static
 files (`root`, `alias`, `index`, `try_files`, `expires`, single `Range` requests, `ETag`/`Last-Modified`/304) follow
@@ -324,6 +534,10 @@ HTTP/2 flow control is tuned at http level: `http2_initial_window_size` (default
 the window grows with the measured bandwidth × round-trip time, which makes large uploads fast).
 `early_hints` controls whether 103 Early Hints and other 1xx responses from the upstream are forwarded.
 
+An HTTP/2 connection without open streams is closed after `keepalive_timeout` (http level, default 75 s; before
+1.4.0 it stayed open until the client closed it). `keepalive_requests <n>` at http level limits the number of
+requests served on one client connection (no limit by default).
+
 ## HTTP/3
 
 ```
@@ -345,6 +559,9 @@ server {
 - Browsers use HTTP/3 only after it is advertised: the server does **not** add `Alt-Svc` by itself. Add it with
   `add_header` as above when the UDP port is reachable.
 - Servers with `ssl_verify_client` are not offered over QUIC (clients fall back to TCP).
+- A request whose `Host` header differs from `:authority`, that carries several `Host` headers, userinfo in the
+  authority, or no authority at all is rejected (RFC 9114 §4.3.1), so the virtual host, the WAF and the upstream
+  always see the same host.
 - Protection: address validation (Retry) when more than 512 handshakes are in progress, 10 s handshake timeout;
   the idle timeout is `keepalive_timeout` (default 75 s) and the header timeout `client_header_timeout`
   (default 60 s), both read from the http level.

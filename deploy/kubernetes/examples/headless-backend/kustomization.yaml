@@ -1,0 +1,28 @@
+# Demo: the edge proxies to a backend through its headless Service; `server ... resolve;` re-resolves the pod
+# addresses every resolver_interval, so scaling the backend changes the upstream group without a reload.
+#   kubectl apply -k deploy/kubernetes/examples/headless-backend
+#   kubectl -n edge-demo port-forward svc/hitechcloud-edge 8080:80 &
+#   for i in 1 2 3 4; do curl -s http://127.0.0.1:8080/hostname; echo; done     # different backend pods
+#   kubectl -n edge-demo scale deploy/demo-backend --replicas=5                  # picked up within ~5 s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: edge-demo
+resources:
+  - namespace.yaml
+  - ../../base
+  - backend.yaml
+configMapGenerator:
+  - name: hitechcloud-edge
+    behavior: replace
+    files:
+      - hitechcloud-edge.conf
+    options:
+      disableNameSuffixHash: true
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: hitechcloud-edge
+      spec:
+        type: ClusterIP

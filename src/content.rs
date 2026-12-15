@@ -96,6 +96,13 @@ pub fn real_ip(ctx: &mut Ctx) {
     if cdn.is_none() && !r.trusted.iter().any(|c| c.contains(peer)) {
         return;
     }
+    // `real_ip_header proxy_protocol`: the address of the PROXY protocol header (listen ... proxy_protocol).
+    if r.header == "proxy_protocol" {
+        if let Some(p) = ctx.req.proxy_protocol {
+            ctx.remote = p.src;
+        }
+        return;
+    }
     let Some(v) = ctx.req.header(&r.header).map(str::to_string) else { return };
     let addrs: Vec<&str> = v.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     // From the right: skip trusted addresses when recursive, else take the last one.

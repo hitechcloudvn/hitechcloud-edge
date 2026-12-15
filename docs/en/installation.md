@@ -53,7 +53,7 @@ sudo dnf install ./hitechcloud-edge-<v>-1.x86_64.rpm
 | `/usr/lib/systemd/system/hitechcloud-edge.service` | systemd unit, **not enabled and not started** (port 80 may belong to another server) |
 | `/etc/hitechcloud-edge/hitechcloud-edge.conf` | sample configuration (kept on upgrade) |
 | `/etc/hitechcloud-edge/hitechcloud-edge.env` | extra `serve` options in `EDGE_OPTS` (kept on upgrade) |
-| `/usr/share/doc/hitechcloud-edge/` | `README.md`, `RELEASE_NOTES.md` and, from the release after 1.3.2, their Vietnamese versions `README.vi.md`, `RELEASE_NOTES.vi.md` (plus `copyright` in the .deb) |
+| `/usr/share/doc/hitechcloud-edge/` | `README.md`, `RELEASE_NOTES.md` and, from 1.4.0 on, their Vietnamese versions `README.vi.md`, `RELEASE_NOTES.vi.md` (plus `copyright` in the .deb) |
 
 Directories created at start by systemd: `/var/log/hitechcloud-edge` (`LogsDirectory`) and
 `/var/cache/hitechcloud-edge` (`CacheDirectory`).
@@ -68,7 +68,7 @@ cd hitechcloud-edge-v<v>-x86_64-linux-musl
 ```
 
 Linux tarballs contain the binary, `hitechcloud-edge-reload`, `hitechcloud-edge.service`,
-`hitechcloud-edge.conf`, `hitechcloud-edge.env`, `README.md` and `RELEASE_NOTES.md` (plus the `.vi.md` versions from the release after 1.3.2). To install them the way the
+`hitechcloud-edge.conf`, `hitechcloud-edge.env`, `README.md` and `RELEASE_NOTES.md` (plus the `.vi.md` versions from 1.4.0 on). To install them the way the
 packages do:
 
 ```sh

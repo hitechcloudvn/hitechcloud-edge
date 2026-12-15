@@ -1,4 +1,4 @@
-# Upstream Pingora: triage of issues / discussions and patches (v1.3.0)
+# Upstream Pingora: triage of issues / discussions and patches (v1.3.0, v1.4.0)
 
 > Vietnamese version: [../vi/upstream-pingora.md](../vi/upstream-pingora.md)
 
@@ -10,6 +10,54 @@ Classified by how edge uses Pingora: HTTP/1.1 + HTTP/2 proxying via `ProxyHttp`,
 sides, the connector keepalive pool, hot upgrade via fd hand-over, websocket, timeouts. Edge does **not** use:
 pingora-cache / memory-cache / RTCache (own cache), Pingora's load balancer / ketama / health check (own
 upstreams), pingora-limits, header-serde, h2 upstream, custom L4, s2n / OpenSSL / BoringSSL.
+
+## v1.4.0 (15/12/2026): security + full review
+
+The latest Pingora release is still **0.9.1** (03/11/2026) — there is no newer release to move to; edge keeps
+vendoring 0.9.1 + the patches below. Full review of 615 PRs, 524 issues, 50 discussions and 8 GHSAs (every state):
+details in [upstream-pingora-review-20261215.md](upstream-pingora-review-20261215.md); main finding: tag 0.9.1 =
+0.9.0 + 9 cherry-picks, so the syncs into `main` from 11/09 to 31/10 are not in 0.9.1.
+
+### Security
+
+`cargo audit` (advisory-db 15/12/2026) on `Cargo.lock`: **0 vulnerabilities**; 4 *unmaintained* warnings (not
+vulnerabilities, no direct replacement): chrono 0.4.46 (RUSTSEC-2026-0543), derivative 2.2.0 (RUSTSEC-2024-0388),
+rustls-pemfile 2.2.0 (RUSTSEC-2025-0134), unsafe-libyaml 0.2.11 (RUSTSEC-2024-0449). `cargo audit` does not look at
+crates vendored through `[patch]` (path), so the advisories of pingora-*, h2, quinn-proto and TinyUFO were checked by
+hand against the vendored versions. CI runs `cargo audit` (job `audit`) on every PR.
+
+| Advisory | Crate / severity | Affects edge? | Handling |
+|---|---|---|---|
+| GHSA-vx4q-2c55-cvmg / CVE-2026-105299 / RUSTSEC-2026-0390 | pingora-proxy < 0.9.0, high: header fields nominated by the client in `Connection` forwarded to HTTP/1 upstreams | Partly: the vendored 0.9.1 is fixed, but edge **builds** the upstream request itself from the client's original headers (`src/proxy/pass.rs`), so Pingora's filter does not apply. Edge already dropped the client's `Connection` header and set its own `Connection` (the main attack scenario cannot happen), but still forwarded the nominated fields | v1.4.0: drop the fields the client nominates in `Connection` (RFC 9110 §7.6.1; except `upgrade`, to keep websocket working as before; at most 32 options). Test `connection_nominated_fields` |
+| GHSA-mgg9-6xw2-jfgp / CVE-2026-105298 / RUSTSEC-2026-0388 | pingora-core/proxy < 0.9.0, medium: HTTP/2 `:authority` different from `Host` → cache poisoning / host-based ACL bypass | HTTP/1.1 + HTTP/2: no (vendored is fixed, `validate_request_authority`). **HTTP/3: yes** — the QUIC listener is edge's own code; the virtual host was chosen by `Host` while ModSecurity/upstream saw `:authority` | v1.4.0: the HTTP/3 listener rejects `Host` ≠ `:authority`, several `Host`, userinfo, missing authority (RFC 9114 §4.3.1). Test `ambiguous_authority_rejected` |
+| GHSA-7gpj-mj4q-x62x / CVE-2026-105297 / RUSTSEC-2026-0389 | pingora-core < 0.8.1, high: HTTP/2 memory exhaustion (header list / concurrent streams) | No (vendored 0.9.1 has default limits). Edge's HTTP/3 has `max_field_section_size` and 128 bidirectional streams | — |
+| GHSA-f93w-pcj3-rggc / CVE-2026-2836 / RUSTSEC-2026-0035 | pingora-cache ≤ 0.7.0, high: default cache key | No: edge does not use pingora-cache (own cache, key configured with `proxy_cache_key`/`fastcgi_cache_key`) | — |
+| GHSA-hj7x-879w-vrp7 / CVE-2026-2835 / RUSTSEC-2026-0033 | pingora-core ≤ 0.7.0, critical: HTTP/1.0 + Transfer-Encoding smuggling | No (fixed in 0.8.0 ⊂ 0.9.1) | — |
+| GHSA-xq2h-p299-vjwv / CVE-2026-2833 / RUSTSEC-2026-0034 | pingora-core ≤ 0.7.0, critical: smuggling through an early Upgrade | No (0.8.0 ⊂ 0.9.1; plus 8f6abe2/69b58ed already vendored) | — |
+| GHSA-393w-9x6h-8gc7 / CVE-2025-8671 / RUSTSEC-2025-0070 | pingora-core < 0.6.0, high: HTTP/2 MadeYouReset | No (0.6.0 ⊂ 0.9.1; vendored h2 0.4.21 ≥ 0.4.12) | — |
+| GHSA-93c7-7xqw-w357 / CVE-2025-4366 / RUSTSEC-2025-0037 | pingora-core < 0.5.0, high: request smuggling (cache) | No | — |
+| RUSTSEC-2026-0258, -2024-0332, -2024-0003, -2023-0034 | h2 | No: vendored h2 0.4.21 ≥ every fix (0.4.16) | — |
+| RUSTSEC-2026-0037/-0185/-0338…-0343/-0523/-0524, -2024-0373, -2023-0063 | quinn-proto | No: pinned `=0.11.19` ≥ every fix (0.11.19) | — |
+| 11 RUSTSEC tracking issues on the upstream repo (#856 #843 #788 #772 #553 #552 #533 #463 #450 #373 #158) | rand, rustls-webpki, lru, rustls-pemfile, paste, protobuf, ring, derivative, atty, proc-macro-error, yaml-rust | No vulnerability in edge's lock (crates still present are at fixed versions; the ring advisory was withdrawn) | See section 7 of the [review](upstream-pingora-review-20261215.md) |
+
+### Patches applied in v1.4.0
+
+| Item | Kind | Change | Test |
+|---|---|---|---|
+| GHSA-mgg9 (HTTP/3) | security, own fix | `src/h3/session.rs::request_header` | `h3::session::tests::ambiguous_authority_rejected` |
+| GHSA-vx4q (Connection) | security, own fix | `src/proxy/pass.rs::connection_nominated` | `proxy::pass::tests::connection_nominated_fields` |
+| PR #1209 / issue #1208 | HTTP/1 bug (fragmented request line + URI with spaces → 400) | verbatim backport into `vendor/pingora-core/.../v1/server.rs` | upstream test `read_request_fragmented_illegal_uri` |
+| Commit 10a8345 (issue #935) | defensive: an empty write in chunked mode no longer produces an early `0\r\n\r\n` | backport `vendor/pingora-core/.../v1/body.rs` | upstream test `write_body_chunked_ignores_empty_chunk` |
+| PR #1003 (core part) | feature: PreTlsProcess also runs on cleartext listeners | `vendor/pingora-core/src/listeners/mod.rs` — groundwork for the PROXY protocol | `tests/kubernetes.rs` |
+| PR #764 / issue #132 | feature: PROXY protocol v1/v2 | own implementation (`src/proxyproto.rs`) following #1003 + `SocketDigest::extensions`, #764 not backported | `proxyproto::tests::*`, `tests/kubernetes.rs` |
+| #899/#977 (`h2_idle_timeout`), `keepalive_request_limit` | options available but not set by edge | `keepalive_timeout` (default 75 s) closes idle HTTP/2 connections; `keepalive_requests` (http) limits the requests per connection | — |
+| least_conn ties picked the first peer | edge bug | ties → smooth WRR | `least_conn_ties_rotate` |
+| Issue #222 / discussion (DNS discovery) | feature | `server name:port resolve` + `resolver_interval` | `resolve_lines_update_peers`, `tests/kubernetes.rs` |
+| Issues #41 (Kubernetes ingress), #619 (automatic certificate reload), #690 (listener changes without SIGHUP) | feature | `hitechcloud-edge run` (supervisor + zero-downtime reload when files change), `/healthz` `/readyz`, image, Helm, ingress controller MVP — see [Kubernetes](kubernetes.md) | `tests/kubernetes.rs`, CI kind |
+
+Not backported (reasons in the review): #1106 (keep accepting during graceful shutdown: 960 lines, conflicts — on
+Kubernetes use preStop + readiness), #764 (done differently), #1198 (vendor already has #815), crates edge does not
+use (lru/ketama/limits/cache/header-serde), OpenSSL/BoringSSL/s2n.
 
 ## 7 main requests
 
@@ -82,7 +130,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 1145 | chrono 0.4.45 | open issue | Not relevant | Dependency; edge manages its own lock |  |
 | 1144 | Let services share a runtime | open issue | Not relevant | Not done: edge runs one service per listener, no shared runtime needed |  |
 | 1143 | HTTP/1 body writer: Content-Length bodies are not flushed until the last byte, so slow downloads stall | open issue | Bug affecting edge | Already present (PR #1147) |  |
-| 1141 | rustls counterpart of upstream_tls_verify_callback | open issue | Not relevant | Not done: edge has upstream verify off (reference behaviour proxy_ssl_verify off) |  |
+| 1141 | rustls counterpart of upstream_tls_verify_callback | open issue | Not relevant | Not needed: since v1.4.0 edge verifies upstream certificates itself with rustls (`proxy_ssl_verify`, default on; `proxy_ssl_trusted_certificate`, `proxy_ssl_name`); before v1.4.0 verification was off |  |
 | 1140 | HTTP/2 responses that end in trailers never reach response_body_filter with end_of_stream = true | open issue | Bug affecting edge | Not done: PR #1166 conflicts heavily; only affects HTTP/2 trailers (gRPC) — edge does not proxy gRPC yet. Needs a decision if gRPC is enabled |  |
 | 1139 | No way to set an upgraded tunnel's read timeout, or end it from the application | open issue | Not relevant | Not done: websocket tunnels already follow read/write timeouts (reference behaviour) |  |
 | 1134 | Make connector tests independent of TEST-NET and Class E addresses | open issue | Not relevant | Upstream internal tests |  |
@@ -139,7 +187,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 930 | Is there any plan to implement an io-uring based gateway | open issue | Not relevant | io_uring — no |  |
 | 927 | Finishing TODO in pingora-core rustls listeners to avoid panicking | open issue | Not relevant | Edge uses its own Acceptor::from_selector, does not go through this panic path |  |
 | 925 | Finishing TODO in pingora-header-serde for checking if path is a file + avoiding panics | open issue | Not relevant | header-serde |  |
-| 921 | Avoid panics by removing unwraps during HttpPeer and HttpHealthCheck initialization | open issue | Not relevant | Edge builds HttpPeer from an already-resolved SocketAddr, no DNS unwrap |  |
+| 921 | Avoid panics by removing unwraps during HttpPeer and HttpHealthCheck initialization | open issue | Not relevant | Edge builds HttpPeer from an already-resolved SocketAddr, no DNS unwrap (also with `server … resolve`, v1.4.0: names are resolved by edge's own periodic task) |  |
 | 919 | Malformed HTTP requests bypass ProxyHttp layer, preventing custom error handling and logging | open issue | Useful feature | Already present (PR #1004) |  |
 | 906 | RUSTSEC-2026-0173: proc-macro-error2 is unmaintained | open issue | Not relevant | Dependency |  |
 | 892 | HTTP/2 multiple Cookie headers not concatenated when proxied to HTTP/1.1 upstream (RFC 9113 §8.2.3) | open issue | Bug affecting edge | Patched in edge: multiple Cookie fields (h2/h3) joined with "; " when sent to an HTTP/1.1 upstream | `314c2da` |
@@ -164,7 +212,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 704 | Add way to swap Flate2 feature zlib-ng => zlib-rs | open issue | Not relevant | Dependency |  |
 | 703 | Feature Request: Using rustls, add support for verify_cert and verify_hostname | open issue | Bug affecting edge | Already present (PR #1154) |  |
 | 694 | ExecutionPhase after server runtime has been created could usefully include current Tokio runtime handle. | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
-| 690 | Feature Request: Dynamic listener updates without SIGHUP restart | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
+| 690 | Feature Request: Dynamic listener updates without SIGHUP restart | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp). v1.4.0: `hitechcloud-edge run` reloads on file changes without SIGHUP (socket hand-over) |  |
 | 686 | `ProxyHttp` types don't implement `Debug` trait | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 676 | Unclear how to get request host | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 674 | Never send incorrect requests to upstream servers, ever. | open issue | Not relevant | General discussion |  |
@@ -173,7 +221,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 653 | Question: how to dynamically route a request to an instance of HttpProxy<SV>? | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 647 | Provide `ProxyHttp` method to take ownership of the `downstream_session` in case of skipping proxying (`response_sent`) | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 636 | Prometheus not show any values in http://localhost:1234/metrics | open issue | Not relevant | Docs / question |  |
-| 619 | Feature Request: Automatic In-Memory TLS Certificate Reload Based on File Changes | open issue | Not relevant | Edge hot-reloads (fd hand-over) |  |
+| 619 | Feature Request: Automatic In-Memory TLS Certificate Reload Based on File Changes | open issue | Not relevant | Edge hot-reloads (fd hand-over); v1.4.0: `hitechcloud-edge run` does it automatically when certificate files change |  |
 | 611 | Support loading TLS certificates from in-memory strings | open issue | Not relevant | Edge loads certs itself |  |
 | 607 | Contributing new TLS implementation (s2n-tls) | open issue | Not relevant | Platform/backend not used |  |
 | 602 | Adopt Criterion.rs for Benchmarks | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
@@ -184,7 +232,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 588 | Security Visibility | open issue | Not relevant | Docs / question |  |
 | 587 | Add associated type and methods to the DynamicCert and ProxyHttp trait for retrieving and reusing meta info of the stream | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 571 | Enable to close tcp socket for stale websocket connection | open issue | Not relevant | Already present (PR #1127 raw fd) |  |
-| 570 | Result from a DNS lookup or similar operation causes panic | open issue | Not relevant | Edge resolves upstreams at config load |  |
+| 570 | Result from a DNS lookup or similar operation causes panic | open issue | Not relevant | Edge resolves upstreams at config load, or periodically with `server … resolve` (v1.4.0; a failed lookup keeps the previous addresses, no panic) |  |
 | 568 | sfv 0.11 breaks pingora cargo build | open issue | Not relevant | Dependency / advisory of an upstream crate that is not on edge's runtime path |  |
 | 566 | Allow mutable reference gathering for custom ShutdownSignalWatch implementation | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 547 | Be able to get the SNI from the HTTP filter context | open issue | Useful feature | Already present (PR #880) |  |
@@ -235,7 +283,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 232 | ServerConf::from_yaml() & Co. should be implemented via a trait | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 230 | pinogra_core::protocols::http get back the underlying stream | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 225 | Support observe backend health status | open issue | Not relevant | Pingora load balancer not used (edge has its own upstreams) |  |
-| 222 | Support DNS Discover  | open issue | Not relevant | Pingora load balancer not used (edge has its own upstreams) |  |
+| 222 | Support DNS Discover  | open issue | Not relevant | Pingora load balancer not used (edge has its own upstreams). Done in edge v1.4.0: `server … resolve` + `resolver_interval` |  |
 | 213 | Support more tcp socket option | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 212 | Potential memory leakage issues in ConnectionPool | open issue | Bug affecting edge | Fixed in 0.9.0 (#748 closed) |  |
 | 210 | Disk cache | open issue | Not relevant | pingora-cache / memory-cache not used (edge has its own cache) |  |
@@ -256,7 +304,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 144 | Implement least connection load balancing algorithm | open issue | Not relevant | Pingora load balancer not used (edge has its own upstreams) |  |
 | 137 | Add implementation of Storage based on pingora_memory_cache crate to use in HttpProxy | open issue | Not relevant | pingora-cache / memory-cache not used (edge has its own cache) |  |
 | 133 | Implement the FastCGI protocol | open issue | Not relevant | Edge has its own FastCGI |  |
-| 132 | HAProxy PROXY protocol v1/v2 support | open issue | Useful feature | Not done: no front load balancer sends PROXY protocol yet; groundwork in place (#1188 extensions). Needs a decision |  |
+| 132 | HAProxy PROXY protocol v1/v2 support | open issue | Useful feature | Done in v1.4.0: `listen … proxy_protocol` (v1/v2, own implementation on the #1003 pre-TLS callback + #1188 extensions), `real_ip_header proxy_protocol` |  |
 | 125 | Header Availability with HTTP and HTTPS Request | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 122 | Add phase link in QuickStart. | open issue | Not relevant | Docs / question |  |
 | 119 | SSL connection metadata should be available to request filters | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
@@ -268,7 +316,7 @@ handled via #1188/#1189/#1169). "Not done" comes with a reason; most are crates/
 | 87 | Include rate limiting documentation | open issue | Not relevant | Docs / question |  |
 | 51 | Use GCD to reduce memory usage for WRR | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
 | 47 | Replace BLAKE-2 with BLAKE-3 | open issue | Not relevant | API feature/ergonomics not needed by edge (edge builds its own logic on ProxyHttp) |  |
-| 41 | Kubernetes Ingress Controller | open issue | Not relevant | Platform/backend not used |  |
+| 41 | Kubernetes Ingress Controller | open issue | Not relevant | Platform/backend not used. Edge v1.4.0 ships its own ingress controller MVP (`hitechcloud-edge-ingress`, see [Kubernetes](kubernetes.md)) |  |
 | 40 | serve static file | open issue | Not relevant | Edge has its own static file serving |  |
 | 17 | proxy-wasm support | open issue | Not relevant | Platform/backend not used |  |
 | 1142 | HTTP/1.1 proxy: upgraded (WebSocket) tunnel closes right after the 101 when the pre-upgrade body end marker is read late | closed issue after 0.9.1 | Bug affecting edge | Duplicate of #1050; already present (8f6abe2) |  |

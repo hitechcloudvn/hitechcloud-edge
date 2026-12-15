@@ -2,7 +2,7 @@
 
 > Tiếng Việt: [../vi/directives.md](../vi/directives.md)
 
-All directives supported by hitechcloud-edge 1.3.2, grouped by topic. **Context** abbreviations: `main`, `http`,
+All directives supported by hitechcloud-edge 1.4.0, grouped by topic. **Context** abbreviations: `main`, `http`,
 `server`, `location` (`loc`), `if`, `upstream`. "—" in the Default column means "not set". Syntax conventions are
 explained in [the documentation guide](README.md#conventions).
 
@@ -24,7 +24,7 @@ Directives not listed here are accepted by the parser and **ignored** (no error,
 | Directive | Context | Default | Description |
 |---|---|---|---|
 | `server { }` | http | — | Virtual host. |
-| `listen <addr>[:port] [ssl] [http2] [quic] [default_server] [proxy_protocol];` | server | `*:80` | Listening socket. `proxy_protocol` and other parameters are accepted, no effect. See [Configuration](configuration.md#listen). |
+| `listen <addr>[:port] [ssl] [http2] [quic] [default_server] [proxy_protocol];` | server | `*:80` | Listening socket. `proxy_protocol`: connections must start with a PROXY protocol v1/v2 header (TCP only). Other parameters are accepted, no effect. See [Configuration](configuration.md#listen). |
 | `server_name <name>…;` | server | `""` | Exact, `*.wildcard`, `.domain`, `prefix.*`, `~regex`. The first name is `$server_name`. |
 | `http2 on \| off;` | http, server | `off` | Offer HTTP/2 through ALPN on TLS sockets. |
 | `underscores_in_headers on \| off;` | http, server | `off` | Keep request headers whose name contains `_`. |
@@ -33,7 +33,8 @@ Directives not listed here are accepted by the parser and **ignored** (no error,
 | `client_body_timeout <time>;` | http, server | `60s` | Time between two reads of the request body (HTTP/1.1, HTTP/2); → 408. Not applied to websocket upgrades. |
 | `send_timeout <time>;` | http, server | `60s` | Time between two writes of the response. |
 | `client_header_timeout <time>;` | http | `60s` | HTTP/3 only: time to receive the request header. |
-| `keepalive_timeout <time>;` | http | `75s` | HTTP/3 only: QUIC idle timeout. |
+| `keepalive_timeout <time>;` | http | `75s` | Idle timeout of HTTP/2 connections (no open stream) and of QUIC (HTTP/3) connections. |
+| `keepalive_requests <n>;` | http | — | Maximum number of requests on one client connection (no limit when not set). |
 | `http2_initial_window_size <size>;` | http | `1m` | HTTP/2 stream receive window. |
 | `http2_connection_window_size <size>;` | http | `4m` | HTTP/2 connection receive window (at least the stream window). |
 | `http2_max_window_size <size>;` | http | `16m` | Upper bound for the adaptive window. |
@@ -77,7 +78,7 @@ Directives not listed here are accepted by the parser and **ignored** (no error,
 | Directive | Context | Default | Description |
 |---|---|---|---|
 | `set_real_ip_from <cidr>;` | http, server | — | Trusted proxy addresses (in addition to CDN lists). |
-| `real_ip_header <header>;` | http, server | `X-Real-IP` | Header holding the client address. |
+| `real_ip_header <header> \| proxy_protocol;` | http, server | `X-Real-IP` | Header holding the client address; `proxy_protocol` takes the address of the PROXY protocol header (`listen … proxy_protocol`). |
 | `real_ip_recursive on \| off;` | http, server | `off` | Skip trusted addresses from the right of the header. |
 
 The three directives are read from the server if it has any, otherwise from `http`.
@@ -97,26 +98,41 @@ The three directives are read from the server if it has any, otherwise from `htt
 | `proxy_send_timeout <time>;` | http, server, loc | `60s` | Time between two writes to the upstream. |
 | `proxy_header_timeout <time>;` | http, server, loc | — | Total time to receive the upstream response header after the request was sent (HTTP/1 upstreams); → 504. |
 | `proxy_intercept_errors on \| off;` | http, server, loc | `off` | Let `error_page` handle upstream errors (buffered path). |
+| `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Failures that pass the request to the next peer. `POST`/`PATCH`/`LOCK` already sent are retried only with `non_idempotent`; any `http_*` buffers the request body. Since 1.4.0 (before: fixed, timeouts not retried). See [Configuration](configuration.md#retries-proxy_next_upstream). |
+| `proxy_next_upstream_tries <n>;` | http, server, loc | `0` | Maximum attempts, the first one included (`0` = unlimited; never more than 16). |
+| `proxy_next_upstream_timeout <time>;` | http, server, loc | `0` | Maximum time spent on retries (`0` = unlimited). |
 | `proxy_buffering on \| off;` | http, server, loc | `on` | Accepted, no effect yet (the buffered path is chosen by WAF, error interception or cache). |
 | `proxy_ssl_sigalgs <list>;` | http, server, loc | backend default | Signature algorithms offered to TLS upstreams, e.g. `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
 | `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Same as `proxy_ssl_sigalgs` (other commands are rejected). |
-| `proxy_ssl_trusted_public_key <file.pem>…;` | http, server, loc | — | Accept only these raw public keys (RFC 7250, TLS 1.3) from the upstream. |
+| `proxy_ssl_verify on \| off;` | http, server, loc | `on` | Verify the certificate chain and name of TLS upstreams (since 1.4.0; before, never verified). See [Configuration](configuration.md#upstream-tls-verification). |
+| `proxy_ssl_trusted_certificate <file.pem>;` | http, server, loc | system trust store | CA certificates used for the verification instead of the system store. |
+| `proxy_ssl_name <name>;` | http, server, loc | host of `proxy_pass` | Name sent as SNI and verified. No variables. |
+| `proxy_ssl_trusted_public_key <file.pem>…;` | http, server, loc | — | Accept only these raw public keys (RFC 7250, TLS 1.3) from the upstream; replaces the chain verification. |
 | `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | See [Cache](#cache). |
 
-Upstream TLS certificates are not verified (`proxy_ssl_verify` and related directives are accepted, no effect).
-The retry policy is fixed (connection error or timeout → next peer); `proxy_next_upstream*` are accepted, no effect.
+Other `proxy_ssl_*` directives (`proxy_ssl_certificate`, `proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) are
+accepted, no effect.
 
 ## Upstream block
 
 | Directive | Context | Default | Description |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Group of peers. |
-| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [backup] [down];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. Other parameters are rejected. |
-| `least_conn;` | upstream | — | Fewest active requests / weight. See the tie-break limitation in [Configuration](configuration.md#upstreams-and-load-balancing). |
-| `ip_hash;` | upstream | — | Client address hash. |
-| `keepalive <n>;` | upstream | `0` | Idle connection pool. |
+| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` caps active requests (`0` = none); `slow_start` ramps the weight up after the peer comes back; `resolve` (host names only) re-resolves the name every `resolver_interval`, each address becomes a peer. Other parameters are rejected. See [Configuration](configuration.md#upstreams-and-load-balancing). |
+| (no method) | upstream | smooth weighted round-robin | Default method. Only one method per block (`load balancing method redefined`). See [Configuration](configuration.md#load-balancing-methods). |
+| `least_conn;` | upstream | — | Fewest active requests / weight; ties rotate (smooth weighted round-robin). |
+| `ip_hash;` | upstream | — | Client address hash (first three IPv4 octets, whole IPv6 address). |
+| `hash <key> [consistent];` | upstream | — | Hash of a key with variables (`$request_uri`, `$cookie_…`); `consistent`: ketama ring, adding or removing a peer moves about 1/n of the keys. |
+| `random [two [least_conn \| least_time=header \| least_time=last_byte]];` | upstream | — | Weighted random peer; `two`: the better of two random peers (default `least_conn`). |
+| `least_time header \| last_byte [inflight];` | upstream | — | Lowest moving average of the time to header / last byte × (active + 1) / weight. |
+| `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text];` | upstream | TCP check every 5 s, `fails=2 passes=1` | Active health checks: TCP connect, or plain HTTP/1.1 `GET` with `uri=`. `rise=`/`fall=` are aliases. See [Configuration](configuration.md#health-checks). |
+| `sticky cookie <name> [expires=T\|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict\|lax\|none];` | upstream | — | Session persistence by cookie. `sticky route`/`learn` are not supported. See [Configuration](configuration.md#session-persistence-sticky). |
+| `resolver_interval <time>;` | http, upstream | `5s` | How often `server … resolve` names are looked up again (system resolver). See [Configuration](configuration.md#re-resolving-host-names-resolve). |
+| `keepalive <n>;` | upstream | `0` | Sizes the shared idle-connection pool (sum over groups, at least 1024); connections are pooled in any case. |
 | `keepalive_timeout <time>;` | upstream | `60s` | Idle time of pooled connections. |
-| `keepalive_requests`, `keepalive_time`, `zone` | upstream | — | Accepted, no effect. Any other directive in `upstream` is rejected. |
+| `keepalive_requests <n>;` | upstream | `1000` | Requests per upstream connection; the last one is sent with `Connection: close` (`0` = unlimited). |
+| `keepalive_time <time>;` | upstream | `1h` | Maximum lifetime of an upstream connection. |
+| `zone` | upstream | — | Accepted, no effect (state is per process). Any other directive in `upstream` (`queue`…) is rejected. |
 
 ## FastCGI
 

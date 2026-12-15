@@ -7,12 +7,13 @@
 ```
 hitechcloud-edge -t [-c FILE]                 kiểm tra cấu hình và luật tường lửa
 hitechcloud-edge serve [-c FILE] [OPTIONS]    chạy máy chủ
+hitechcloud-edge run [-c FILE] [OPTIONS]      chạy máy chủ dưới một tiến trình giám sát tự nạp lại khi file thay đổi
 hitechcloud-edge -v | --version
 hitechcloud-edge -h | --help
 ```
 
-`FILE` mặc định là `/etc/hitechcloud-edge/hitechcloud-edge.conf`. Mọi đối số đầu tiên khác `serve`, `--version` hoặc
-`--help` đều chạy bước kiểm tra (theo quy ước dùng `-t`).
+`FILE` mặc định là `/etc/hitechcloud-edge/hitechcloud-edge.conf`. Mọi đối số đầu tiên khác `serve`, `run`, `--version`
+hoặc `--help` đều chạy bước kiểm tra (theo quy ước dùng `-t`).
 
 | Tuỳ chọn của `serve` | Mặc định | Ý nghĩa |
 |---|---|---|
@@ -25,6 +26,7 @@ hitechcloud-edge -h | --help
 | `--upgrade-sock FILE` | `/run/hitechcloud-edge-upgrade.sock` | socket dùng để bàn giao các socket lắng nghe |
 | `--error-log FILE` | `/var/log/hitechcloud-edge/daemon.log` | log daemon khi chạy `-d` |
 | `--log-timezone local\|utc` | `local` | múi giờ của log daemon |
+| `--log-format text\|json` | `text` | định dạng log daemon; `json` ghi mỗi dòng một đối tượng (hoặc `EDGE_LOG_FORMAT=json`, xem [Log](logging.md#log-daemon--log-lỗi)) |
 | `--grace S` | `30` | số giây tiến trình cũ tiếp tục phục vụ sau tín hiệu nâng cấp/dừng |
 | `--shutdown-timeout S` | `30` | số giây tối đa cho dừng êm |
 | `--port-offset N` | `0` | cộng `N` vào mọi cổng lắng nghe (chạy instance thứ hai cạnh production để thử nghiệm) |
@@ -41,6 +43,37 @@ Biến môi trường:
 | `HITECHCLOUD_EDGE_RULES_DIR` | thư mục luật tường lửa (mặc định `/etc/hitechcloud-edge/rules.d`) |
 | `HITECHCLOUD_EDGE_CDN_DIR` | thư mục danh sách IP CDN (mặc định `/etc/hitechcloud-edge/cdn-ips.d`) |
 | `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG` | ghi đè đường dẫn `SecAuditLog` của ModSecurity |
+| `EDGE_LOG_FORMAT` | `json` = giống `--log-format json` (tuỳ chọn được ưu tiên) |
+
+## Tiến trình giám sát (`run`)
+
+`hitechcloud-edge run` dành cho container (chạy làm PID 1) và các môi trường không có trình quản lý dịch vụ. Lệnh nhận
+mọi tuỳ chọn của `serve` cùng với:
+
+| Tuỳ chọn của `run` | Mặc định | Ý nghĩa |
+|---|---|---|
+| `--watch-interval S` | `2` | chu kỳ quét tính bằng giây (0.1 đến 3600) |
+| `--watch PATH` | — | thêm một file hoặc thư mục cần theo dõi (lặp lại được) |
+
+Cách hoạt động:
+
+- Lệnh khởi động `serve` như tiến trình con và quét đệ quy thư mục chứa file cấu hình (đi theo symlink, nên thấy được
+  các lần cập nhật ConfigMap và Secret của Kubernetes) cùng mọi đường dẫn `--watch`. Socket, `*.log`, `*.pid`,
+  `*.sock` và các file `--pid`/`--upgrade-sock` được bỏ qua.
+- Khi tập file thay đổi rồi đứng yên thêm một chu kỳ, cấu hình mới được kiểm tra như `-t`. Nếu hợp lệ, một tiến trình
+  `serve -u` mới nhận các socket lắng nghe và tiến trình cũ xả kết nối — đúng cơ chế bàn giao không gián đoạn như
+  `systemctl reload`. Nếu không hợp lệ, lỗi được ghi log và máy chủ đang chạy tiếp tục phục vụ.
+- `SIGHUP` buộc nạp lại. `SIGTERM` và `SIGINT` được chuyển tiếp cho máy chủ; `run` thoát với mã thoát của máy chủ.
+  Nếu tiến trình giám sát chết, các máy chủ của nó nhận `SIGTERM`.
+- Khi không có `--pid` / `--upgrade-sock`, cả hai file được đặt trong thư mục tạm (`$TMPDIR`, thường là `/tmp`).
+- Trong lúc bàn giao, tiến trình cũ có thể vẫn nhận kết nối trên socket dùng chung trong vài giây, nên cả hai phiên bản
+  có thể cùng trả lời trong thời gian ngắn.
+
+```sh
+hitechcloud-edge run -c /etc/hitechcloud-edge/hitechcloud-edge.conf --metrics 0.0.0.0:9180 --watch /etc/ssl/example
+```
+
+Image container dùng `run` làm entrypoint; xem [Kubernetes](kubernetes.md).
 
 ## Kiểm tra cấu hình
 
@@ -97,8 +130,9 @@ sudo systemctl reload hitechcloud-edge
 | Tín hiệu | Tác dụng |
 |---|---|
 | `SIGQUIT` | nâng cấp êm: bàn giao các socket lắng nghe cho tiến trình khởi động với `-u`, xử lý nốt, thoát |
-| `SIGTERM` | dừng êm (ngừng nhận kết nối, xử lý nốt request trong giới hạn thời gian chờ) |
+| `SIGTERM` | dừng êm: mọi listener (kể cả cổng quản trị) ngừng nhận kết nối ngay, nên kết nối mới bị từ chối; các request đang xử lý được hoàn tất trong `--grace` + `--shutdown-timeout` |
 | `SIGINT` | dừng nhanh (unit systemd dùng để dừng) |
+| `SIGHUP` | chỉ với `run`: kiểm tra cấu hình và nạp lại ngay |
 
 ## Metrics và trạng thái
 
@@ -107,6 +141,8 @@ Với `--metrics 127.0.0.1:9180`, cổng quản trị phục vụ:
 | Đường dẫn | Nội dung |
 |---|---|
 | `/metrics` | định dạng văn bản Prometheus |
+| `/healthz` (hoặc `/livez`) | `200 ok` khi tiến trình còn chạy (liveness) |
+| `/readyz` | `200 ready` khi máy chủ đang nhận traffic; `503` khi bắt đầu dừng êm (`SIGTERM`) hoặc bàn giao cho tiến trình mới (readiness) |
 | `/status` | số request đang xử lý, tổng số request, độ trễ p50/p99 (ms) |
 | `/xdp/top` | JSON: các địa chỉ nguồn có lưu lượng lớn nhất mà XDP ghi nhận (khi dùng `--xdp`) |
 
@@ -116,6 +152,8 @@ Các metric chính (tiền tố `hitechcloud_edge_`):
 
 | Metric | Nhãn | Ý nghĩa |
 |---|---|---|
+| `ready` | | `1` khi máy chủ đang nhận traffic mới (giống `/readyz`) |
+| `build_info` | `version` | luôn bằng `1`; nhãn chứa phiên bản |
 | `requests_total` | | số request đã hoàn tất |
 | `responses_total` | `class` (`1xx`…`5xx`) | response theo nhóm mã trạng thái |
 | `request_duration_seconds` | `le` | histogram độ trễ |
@@ -124,7 +162,18 @@ Các metric chính (tiền tố `hitechcloud_edge_`):
 | `bytes_sent_total` | | số byte đã gửi |
 | `tls_requests_total` | `kx` (`post-quantum`, `classical`) | request TLS theo kiểu trao đổi khoá |
 | `upstream_errors_total` | | số lỗi upstream |
-| `upstream_peer_requests_total`, `upstream_peer_errors_total`, `upstream_peer_active`, `upstream_peer_healthy` | `upstream`, `peer` | theo từng peer của các upstream có tên |
+| `upstream_info` | `upstream`, `method` | luôn bằng `1`; `method` là `round_robin`, `least_conn`, `ip_hash`, `hash`, `hash_consistent`, `random`, `random_two` hoặc `least_time` |
+| `upstream_peers` | `upstream` | số peer hiện tại của một upstream có tên (thay đổi theo `server … resolve`) |
+| `upstream_peer_requests_total`, `upstream_peer_errors_total` | `upstream`, `peer` | số request và số lỗi theo từng peer của các upstream có tên |
+| `upstream_peer_active` | `upstream`, `peer` | số request đang hoạt động của peer |
+| `upstream_peer_healthy` | `upstream`, `peer` | `1` khi peer vượt qua kiểm tra sức khoẻ chủ động |
+| `upstream_peer_up` | `upstream`, `peer` | `1` khi peer có thể được chọn ngay lúc này: không `down`, khoẻ, ngoài `fail_timeout`, dưới `max_conns` |
+| `upstream_peer_backup` | `upstream`, `peer` | `1` với peer `backup` |
+| `upstream_peer_weight` | `upstream`, `peer` | trọng số hiệu dụng (thấp hơn trong `slow_start`) |
+| `upstream_peer_max_conns` | `upstream`, `peer` | `max_conns` đã cấu hình (`0` = không giới hạn) |
+| `upstream_peer_health_checks_total` | `upstream`, `peer`, `result` (`ok`, `failed`) | số lần kiểm tra sức khoẻ chủ động |
+| `upstream_peer_header_seconds_sum` / `upstream_peer_header_seconds_count` | `upstream`, `peer` | thời gian tới header response |
+| `upstream_peer_header_seconds_avg`, `upstream_peer_response_seconds_avg` | `upstream`, `peer` | trung bình trượt của thời gian tới header / tới byte cuối (`least_time` dùng) |
 | `cache_requests_total` / `cache_stores_total` / `cache_bytes` | `zone`, `result` | cache |
 | `limit_req_total` | `zone`, `result` (`passed`, `delayed`, `rejected`) | giới hạn request |
 | `limit_conn_rejected_total` | `zone` | giới hạn kết nối |

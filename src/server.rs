@@ -25,8 +25,8 @@ use crate::conf::model::VirtualHosts;
 use crate::engine::phase::{self, Decision, Scope};
 use crate::engine::request::{normalize_host, Ctx, ReqInfo, TlsInfo};
 use crate::engine::Runtime;
-use crate::proxy::pass::{self, Target};
-use crate::proxy::upstream::{parse_time, Peer};
+use crate::proxy::pass::{self, Fail, Target};
+use crate::proxy::upstream::{parse_time, Peer, Pick, Upstream};
 
 pub struct Edge {
     pub rt: Arc<Runtime>,
@@ -43,6 +43,10 @@ pub struct State {
     pub scope: Scope,
     pub target: Option<Target>,
     pub tried: Vec<SocketAddr>,
+    /// start of the first upstream attempt (proxy_next_upstream_timeout)
+    pub first_try: Option<Instant>,
+    /// the upstream connection reached keepalive_requests / keepalive_time: send `Connection: close`
+    pub last_use: bool,
     pub peer: Option<Arc<Peer>>,
     pub close: bool,
     pub upstream_start: Option<Instant>,
@@ -126,6 +130,11 @@ impl Edge {
             started_wall: SystemTime::now(),
             connection: self.conn_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             connection_requests: 1,
+            proxy_protocol: session
+                .digest()
+                .and_then(|d| d.socket_digest.as_ref())
+                .and_then(|s| s.extensions.get::<crate::proxyproto::ProxyAddr>())
+                .map(|a| *a),
         }
     }
 
@@ -269,7 +278,9 @@ impl Edge {
                         Ok(Some(t)) => {
                             // proxy_cache is served by the buffered path only.
                             let cached = st.scope.first(ctx, "proxy_cache").and_then(|d| d.arg(0)).is_some_and(|z| z != "off");
-                            let buffered = t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some() || cached;
+                            // proxy_next_upstream http_*: the status is seen before anything is sent to the client
+                            let next_status = !t.next.statuses.is_empty() && session.req_header().headers.get("upgrade").is_none();
+                            let buffered = t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some() || cached || next_status;
                             st.target = Some(t);
                             if !buffered {
                                 return Ok(false);
@@ -325,14 +336,28 @@ impl Edge {
     }
 
     fn make_peer(t: &Target, p: &Peer) -> HttpPeer {
-        let sni = t.proxy_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(&t.proxy_host).trim_matches(['[', ']']).to_string();
+        let sni = match &t.ssl_name {
+            Some(n) => n.clone(),
+            None => t.proxy_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(&t.proxy_host).trim_matches(['[', ']']).to_string(),
+        };
         let mut peer = HttpPeer::new(p.addr, t.tls, sni);
         peer.options.connection_timeout = Some(t.connect_timeout);
         peer.options.read_timeout = Some(t.read_timeout);
         peer.options.write_timeout = Some(t.send_timeout);
         peer.options.idle_timeout = Some(t.upstream.keepalive_timeout);
-        peer.options.verify_cert = false;
-        peer.options.verify_hostname = false;
+        // proxy_ssl_verify (default on): chain + name against the system trust store or
+        // proxy_ssl_trusted_certificate. Pinned raw public keys (proxy_ssl_trusted_public_key) replace it.
+        let verify = t.tls && t.ssl_verify && t.raw_public_keys.is_none();
+        peer.options.verify_cert = verify;
+        peer.options.verify_hostname = verify;
+        if let Some((path, ca)) = &t.ssl_ca {
+            peer.options.ca = Some(ca.clone());
+            // the CA is not part of Pingora's pool key (upstream issue #1056): keep pools apart per CA file
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut h);
+            peer.group_key = h.finish();
+        }
         peer.options.response_header_timeout = t.header_timeout;
         peer.options.sigalgs = t.sigalgs.clone().map(Into::into);
         peer.options.server_raw_public_keys = t.raw_public_keys.clone();
@@ -434,8 +459,11 @@ impl Edge {
         }
         let mut tried = Vec::new();
         let mut stale_retries = 0u32;
-        let (mut up, peer, p) = loop {
-            let Some(p) = t.upstream.select(ctx.remote.ip(), &tried) else {
+        let since = Instant::now();
+        let (key, route) = pick_attrs(ctx, &t.upstream);
+        let (mut up, peer, p, started) = loop {
+            let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
+            let Some(p) = t.upstream.select(&pk, &tried) else {
                 let scope = st.scope.clone();
                 return Ok(Some(match phase::error_page(ctx, &scope, 502) {
                     Some(x) => x,
@@ -443,13 +471,20 @@ impl Edge {
                 }));
             };
             tried.push(p.addr);
+            sticky_cookie(ctx, &t.upstream, &p, route.as_deref());
             let peer = Self::make_peer(&t, &p);
             let started = Instant::now();
             let reused_flag = std::sync::atomic::AtomicBool::new(false);
+            let sent_flag = std::sync::atomic::AtomicBool::new(false);
             let attempt = async {
                 let (mut s, reused) = self.connector.get_http_session(&peer).await?;
                 reused_flag.store(reused, std::sync::atomic::Ordering::Relaxed);
-                s.write_request_header(Box::new(req.clone())).await?;
+                sent_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                let mut req = req.clone();
+                if last_use(&t.upstream, s.digest()) {
+                    close_upstream(&mut req);
+                }
+                s.write_request_header(Box::new(req)).await?;
                 if !body.is_empty() {
                     s.write_request_body(body.clone(), true).await?;
                 }
@@ -464,14 +499,31 @@ impl Edge {
             };
             p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match attempt.await {
-                Ok(s) => {
+                Ok(mut s) => {
+                    let status = s.response_header().map(|h| h.status.as_u16()).unwrap_or(0);
+                    if t.next.retry_status(status, &ctx.method) && t.next.budget(tried.len(), since) && tried.len() < t.upstream.peers().len() {
+                        // proxy_next_upstream http_*: 500/502/503/504/429 also count as a peer failure
+                        if matches!(status, 500 | 502 | 503 | 504 | 429) {
+                            p.report_failure();
+                        } else {
+                            p.report_success();
+                        }
+                        log::warn!("upstream {} answered {status}: passing the request to the next peer", p.addr);
+                        s.shutdown().await;
+                        continue;
+                    }
                     p.report_success();
-                    ctx.resp.upstream_addr = Some(p.addr.to_string());
+                    p.observe_header(started.elapsed());
+                    ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
+                        Some(prev) => format!("{prev}, {}", p.addr),
+                        None => p.addr.to_string(),
+                    });
                     ctx.resp.upstream_header_time = Some(format!("{:.3}", started.elapsed().as_secs_f64()));
-                    break (s, peer, p);
+                    break (s, peer, p, started);
                 }
                 Err(e) => {
                     let timeout = matches!(e.etype(), ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout);
+                    let sent = sent_flag.load(std::sync::atomic::Ordering::Relaxed);
                     // A pooled keepalive connection the upstream already closed (idle timeout): not a peer failure.
                     // Retry on another connection (stale ones are dropped, so a fresh one follows) — reference
                     // behaviour; never for non-idempotent methods once the request was written.
@@ -484,7 +536,12 @@ impl Edge {
                     }
                     p.report_failure();
                     log::error!("upstream {} failed: {e}", p.addr);
-                    if tried.len() >= t.upstream.peers.len() || timeout {
+                    ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
+                        Some(prev) => format!("{prev}, {}", p.addr),
+                        None => p.addr.to_string(),
+                    });
+                    let more = t.next.retry_error(fail_kind(&e), sent, &ctx.method) && t.next.budget(tried.len(), since);
+                    if !more || tried.len() >= t.upstream.peers().len() {
                         let code = if timeout { 504 } else { 502 };
                         ctx.resp.upstream_status = Some(code.to_string());
                         if let (Some(pol), Some(e)) = (&pol, &stale) {
@@ -570,6 +627,7 @@ impl Edge {
             }
             ctx.resp.body_bytes_sent = sent;
             ctx.resp.upstream_response_time = ctx.resp.upstream_header_time.clone();
+            p.observe_last_byte(started.elapsed());
             self.connector.release_http_session(up, &peer, Some(t.upstream.keepalive_timeout)).await;
             return Ok(None);
         }
@@ -591,7 +649,8 @@ impl Edge {
             }
         }
         ctx.resp.body_bytes_sent = sent;
-        ctx.resp.upstream_response_time = ctx.resp.upstream_header_time.clone();
+        ctx.resp.upstream_response_time = Some(format!("{:.3}", started.elapsed().as_secs_f64()));
+        p.observe_last_byte(started.elapsed());
         self.connector.release_http_session(up, &peer, Some(t.upstream.keepalive_timeout)).await;
         Ok(None)
     }
@@ -754,14 +813,19 @@ impl ProxyHttp for Edge {
     }
 
     async fn upstream_peer(&self, _session: &mut Session, st: &mut State) -> Result<Box<HttpPeer>> {
-        let t = st.target.as_ref().ok_or_else(|| err(500, "no target"))?;
-        let ip = st.ctx.as_ref().expect("ctx").remote.ip();
-        let p = t.upstream.select(ip, &st.tried).ok_or_else(|| {
+        let t = st.target.clone().ok_or_else(|| err(500, "no target"))?;
+        let t = &t;
+        let ctx = st.ctx.as_mut().expect("ctx");
+        let (key, route) = pick_attrs(ctx, &t.upstream);
+        let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
+        let p = t.upstream.select(&pk, &st.tried).ok_or_else(|| {
             let mut e = Error::explain(ErrorType::ConnectNoRoute, "no live upstreams");
             e.esource = ErrorSource::Upstream;
             e
         })?;
         st.tried.push(p.addr);
+        st.first_try.get_or_insert_with(Instant::now);
+        sticky_cookie(ctx, &t.upstream, &p, route.as_deref());
         p.active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let peer = Self::make_peer(t, &p);
@@ -793,12 +857,34 @@ impl ProxyHttp for Edge {
         let t = st.target.clone().ok_or_else(|| err(500, "no target"))?;
         let ctx = st.ctx.as_mut().expect("ctx");
         *upstream_request = pass::upstream_request(ctx, &st.scope, &t, session.req_header()).map_err(|e| err(500, e))?;
+        if std::mem::take(&mut st.last_use) {
+            close_upstream(upstream_request);
+        }
+        Ok(())
+    }
+
+    async fn connected_to_upstream(
+        &self,
+        _session: &mut Session,
+        _reused: bool,
+        _peer: &HttpPeer,
+        #[cfg(unix)] _fd: std::os::unix::io::RawFd,
+        #[cfg(windows)] _sock: std::os::windows::io::RawSocket,
+        digest: Option<&pingora::protocols::Digest>,
+        st: &mut State,
+    ) -> Result<()> {
+        if let Some(t) = &st.target {
+            st.last_use = last_use(&t.upstream, digest);
+        }
         Ok(())
     }
 
     async fn upstream_response_filter(&self, _session: &mut Session, resp: &mut ResponseHeader, st: &mut State) -> Result<()> {
         if let Some(p) = &st.peer {
             p.report_success();
+            if let Some(s) = st.upstream_start {
+                p.observe_header(s.elapsed());
+            }
         }
         let ctx = st.ctx.as_mut().expect("ctx");
         ctx.resp.upstream_status = Some(resp.status.as_u16().to_string());
@@ -814,9 +900,34 @@ impl ProxyHttp for Edge {
         if let Some(p) = &st.peer {
             p.report_failure();
         }
-        let total = st.target.as_ref().map(|t| t.upstream.peers.len()).unwrap_or(0);
-        if st.tried.len() < total {
-            e.set_retry(true);
+        // the request was not sent: any method may go to the next peer
+        if let Some(t) = &st.target {
+            let method = st.ctx.as_ref().map(|c| c.method.clone()).unwrap_or_default();
+            let more = t.next.retry_error(fail_kind(&e), false, &method) && t.next.budget(st.tried.len(), st.first_try.unwrap_or_else(Instant::now));
+            e.set_retry(more && st.tried.len() < t.upstream.peers().len());
+        }
+        e
+    }
+
+    fn error_while_proxy(&self, peer: &HttpPeer, session: &mut Session, e: Box<Error>, st: &mut State, client_reused: bool) -> Box<Error> {
+        let mut e = e.more_context(format!("Peer: {peer}"));
+        let truncated = session.as_ref().retry_buffer_truncated();
+        // Pingora's default: a pooled connection the peer had closed is retried for idempotent requests
+        if !session.req_header().method.is_idempotent() || truncated {
+            e.set_retry(false);
+        } else {
+            e.retry.decide_reuse(client_reused);
+        }
+        // proxy_next_upstream: errors / timeouts before anything was sent to the client
+        if !e.retry() && !truncated && session.response_written().is_none() && e.esource() == &ErrorSource::Upstream {
+            if let (Some(t), Some(p)) = (&st.target, &st.peer) {
+                let method = session.req_header().method.as_str();
+                let since = st.first_try.unwrap_or_else(Instant::now);
+                if t.next.retry_error(fail_kind(&e), true, method) && t.next.budget(st.tried.len(), since) && st.tried.len() < t.upstream.peers().len() {
+                    p.report_failure();
+                    e.set_retry(true);
+                }
+            }
         }
         e
     }
@@ -866,6 +977,9 @@ impl ProxyHttp for Edge {
         }
         if let Some(p) = st.peer.take() {
             p.active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            if let (None, Some(s)) = (_e, st.upstream_start) {
+                p.observe_last_byte(s.elapsed());
+            }
         }
         if let Some(ctx) = st.ctx.as_mut() {
             if let Some(r) = session.response_written() {
@@ -896,6 +1010,11 @@ impl ProxyHttp for Edge {
 
 pub fn keepalive_timeout(rt: &Runtime) -> Option<u64> {
     rt.http.directives.iter().find(|d| d.name == "keepalive_timeout").and_then(|d| d.arg(0)).and_then(parse_time).map(|d| d.as_secs())
+}
+
+/// `keepalive_requests` of the http level (None = no limit).
+pub fn keepalive_requests(rt: &Runtime) -> Option<u32> {
+    rt.http.directives.iter().rev().find(|d| d.name == "keepalive_requests").and_then(|d| d.arg(0)).and_then(|v| v.parse().ok()).filter(|n| *n > 0)
 }
 
 /// HTTP/2 receive windows for request bodies (http level):
@@ -929,4 +1048,50 @@ pub fn h2_windows(directives: &[crate::conf::parse::Directive]) -> Result<pingor
         },
     };
     Ok(pingora::apps::H2WindowOptions { stream, connection, adaptive_max: adaptive.then_some(max) })
+}
+
+/// Hash key and sticky route of the request for the peer selection.
+fn pick_attrs(ctx: &mut Ctx, u: &Upstream) -> (Option<String>, Option<String>) {
+    let key = u.hash_key.as_ref().map(|t| t.eval(ctx));
+    let route = u.sticky.as_ref().map(|s| crate::engine::vars::Template::new(&format!("$cookie_{}", s.cookie)).eval(ctx)).filter(|r| !r.is_empty());
+    (key, route)
+}
+
+/// `sticky cookie`: a Set-Cookie for the chosen peer when the request did not already name it.
+fn sticky_cookie(ctx: &mut Ctx, u: &Upstream, p: &Peer, route: Option<&str>) {
+    match &u.sticky {
+        Some(s) if route != Some(p.route.as_str()) => {
+            ctx.vars.insert(pass::STICKY_VAR.into(), s.set_cookie(&p.route));
+        }
+        _ => {
+            ctx.vars.remove(pass::STICKY_VAR);
+        }
+    }
+}
+
+/// keepalive_requests / keepalive_time of the upstream group for the connection in `digest`.
+fn last_use(u: &Upstream, digest: Option<&pingora::protocols::Digest>) -> bool {
+    let Some(d) = digest else { return false };
+    let local = d.socket_digest.as_ref().and_then(|s| s.local_addr()).and_then(|a| a.as_inet()).copied();
+    let established = d.timing_digest.first().and_then(|t| t.as_ref()).map(|t| t.established_ts);
+    match (local, established) {
+        (Some(l), Some(e)) => u.connection_use(l, e),
+        _ => false,
+    }
+}
+
+/// Last request on this upstream connection (not for upgrades: the connection then belongs to the tunnel).
+fn close_upstream(req: &mut RequestHeader) {
+    if req.headers.get("upgrade").is_none() {
+        let _ = req.insert_header("Connection", "close");
+    }
+}
+
+/// proxy_next_upstream class of an upstream error.
+fn fail_kind(e: &Error) -> Fail {
+    match e.etype() {
+        ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout => Fail::Timeout,
+        ErrorType::InvalidHTTPHeader => Fail::InvalidHeader,
+        _ => Fail::Error,
+    }
 }

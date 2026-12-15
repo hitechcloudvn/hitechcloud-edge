@@ -1,0 +1,25 @@
+# Traffic ports open to everyone; the admin port only from pods of the same namespace (add your monitoring
+# namespace here). Egress is not restricted.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hitechcloud-edge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: edge
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+        - port: https
+          protocol: TCP
+        - port: https
+          protocol: UDP
+    - ports:
+        - port: admin
+          protocol: TCP
+      from:
+        - podSelector: {}
