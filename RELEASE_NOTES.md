@@ -27,6 +27,9 @@ an existing configuration, except the first point under **Behaviour changes**.
   `_retries_rejected_total`, `_retries_active`; `hitechcloud_edge_upstream_retries_limited_total{limit="circuit_breaker"}`.
 - **TLS**: `ssl_reject_handshake on` refuses handshakes for a server (typically the default server, for unknown
   names); such a server needs no certificate.
+- **HTTP/3**: a GET (or HEAD, OPTIONS, DELETE, TRACE) without `Content-Length` whose end of stream arrives in a
+  later packet than its headers is no longer forwarded with an empty chunked body (the edge waits up to 200 ms for
+  the end of such requests).
 - **Queue**: a request no longer waits out the queue timeout for a peer that is at `max_conns` but failed,
   unhealthy or ejected; it is answered at once.
 

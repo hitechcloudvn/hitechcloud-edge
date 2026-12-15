@@ -25,6 +25,9 @@ Cấu hình hiện có không đổi, trừ điểm đầu ở mục **Thay đ�
   `hitechcloud_edge_upstream_retries_limited_total{limit="circuit_breaker"}`.
 - **TLS**: `ssl_reject_handshake on` từ chối bắt tay cho một server (thường là server mặc định, cho tên lạ); server
   như vậy không cần chứng chỉ.
+- **HTTP/3**: GET (hoặc HEAD, OPTIONS, DELETE, TRACE) không có `Content-Length` mà tín hiệu kết thúc stream đến ở gói
+  sau phần header không còn bị chuyển lên upstream với body chunked rỗng (edge chờ tối đa 200 ms cho phần kết thúc
+  của các request này).
 - **Queue**: request không còn chờ hết thời gian queue cho peer đang ở `max_conns` nhưng đã lỗi, không khoẻ hay bị
   loại tạm; nó được trả lời ngay.
 
