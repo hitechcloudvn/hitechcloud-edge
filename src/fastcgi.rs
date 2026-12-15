@@ -39,7 +39,7 @@ fn record(kind: u8, content: &[u8], out: &mut Vec<u8>) {
     out.push(pad as u8);
     out.push(0);
     out.extend_from_slice(content);
-    out.extend(std::iter::repeat(0).take(pad));
+    out.extend(std::iter::repeat_n(0, pad));
 }
 
 fn nv_len(n: usize, out: &mut Vec<u8>) {
@@ -178,7 +178,10 @@ async fn serve_stream(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Re
         for c in chunk.chunks(65528) {
             record(STDIN, c, &mut out);
         }
-        tokio::time::timeout(st, s.write_all(&out)).await.map_err(|_| ioerr("fastcgi send", std::io::ErrorKind::TimedOut.into()))?.map_err(|e| ioerr("fastcgi send", e))?;
+        tokio::time::timeout(st, s.write_all(&out))
+            .await
+            .map_err(|_| ioerr("fastcgi send", std::io::ErrorKind::TimedOut.into()))?
+            .map_err(|e| ioerr("fastcgi send", e))?;
     }
     ctx.resp.bytes_received = ctx.resp.bytes_received.max(sent_body);
     let mut end = Vec::new();
@@ -476,7 +479,13 @@ pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Resul
     ctx.resp.upstream_addr = Some(t.addr.clone());
     let res = fetch_buffered(&t, &params, body).await;
     ctx.resp.upstream_response_time = Some(format!("{:.3}", started.elapsed().as_secs_f64()));
-    let label = if pol.bypass { "BYPASS" } else if entry.is_some() { "EXPIRED" } else { "MISS" };
+    let label = if pol.bypass {
+        "BYPASS"
+    } else if entry.is_some() {
+        "EXPIRED"
+    } else {
+        "MISS"
+    };
     let out = match res {
         Ok(r) => {
             ctx.resp.upstream_status = Some(r.status.to_string());
@@ -520,7 +529,7 @@ pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Resul
 fn find_header_end(b: &[u8]) -> Option<(usize, usize)> {
     if let Some(i) = b.windows(4).position(|w| w == b"\r\n\r\n") {
         let j = b.windows(2).position(|w| w == b"\n\n");
-        if j.map_or(true, |j| j > i) {
+        if j.is_none_or(|j| j > i) {
             return Some((i, 4));
         }
     }

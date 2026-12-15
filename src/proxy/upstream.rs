@@ -55,7 +55,7 @@ impl Peer {
         }
         let now = Instant::now();
         let mut start = self.fail_window_start.lock().expect("lock");
-        if start.map_or(true, |s| now.duration_since(s) > self.fail_timeout) {
+        if start.is_none_or(|s| now.duration_since(s) > self.fail_timeout) {
             *start = Some(now);
             self.fails.store(0, Ordering::Relaxed);
         }
@@ -99,24 +99,15 @@ pub fn parse_time(s: &str) -> Option<Duration> {
 /// "127.0.0.1:8081", "[::1]:3200", "localhost:80" (resolved once at load, like the classic server).
 fn resolve(addr: &str) -> Result<Vec<SocketAddr>, String> {
     use std::net::ToSocketAddrs;
-    let with_port = if addr.starts_with('[') && !addr.contains("]:") || !addr.starts_with('[') && !addr.contains(':') {
-        format!("{addr}:80")
-    } else {
-        addr.to_string()
-    };
+    let with_port =
+        if addr.starts_with('[') && !addr.contains("]:") || !addr.starts_with('[') && !addr.contains(':') { format!("{addr}:80") } else { addr.to_string() };
     with_port.to_socket_addrs().map(|i| i.collect()).map_err(|e| format!("host not found in upstream \"{addr}\": {e}"))
 }
 
 impl Upstream {
     pub fn build(d: &Directive) -> Result<Upstream, String> {
         let name = d.arg(0).ok_or_else(|| format!("upstream without name in {}", d.at()))?.to_string();
-        let mut u = Upstream {
-            name,
-            method: Method::RoundRobin,
-            peers: Vec::new(),
-            keepalive: 0,
-            keepalive_timeout: Duration::from_secs(60),
-        };
+        let mut u = Upstream { name, method: Method::RoundRobin, peers: Vec::new(), keepalive: 0, keepalive_timeout: Duration::from_secs(60) };
         for c in d.children() {
             match c.name.as_str() {
                 "server" => {
@@ -159,9 +150,7 @@ impl Upstream {
                 "least_conn" => u.method = Method::LeastConn,
                 "ip_hash" => u.method = Method::IpHash,
                 "keepalive" => u.keepalive = c.arg(0).and_then(|v| v.parse().ok()).unwrap_or(0),
-                "keepalive_timeout" => {
-                    u.keepalive_timeout = c.arg(0).and_then(parse_duration).unwrap_or(Duration::from_secs(60))
-                }
+                "keepalive_timeout" => u.keepalive_timeout = c.arg(0).and_then(parse_duration).unwrap_or(Duration::from_secs(60)),
                 "keepalive_requests" | "keepalive_time" | "zone" => {}
                 other => return Err(format!("\"{other}\" is not supported in upstream in {}", c.at())),
             }
@@ -206,8 +195,7 @@ impl Upstream {
     /// Picks a peer for a request from `client`; `exclude` lists peers already tried (proxy_next_upstream).
     pub fn select(&self, client: IpAddr, exclude: &[SocketAddr]) -> Option<Arc<Peer>> {
         let pick = |backup: bool| -> Option<Arc<Peer>> {
-            let cands: Vec<&Arc<Peer>> =
-                self.peers.iter().filter(|p| p.backup == backup && p.usable() && !exclude.contains(&p.addr)).collect();
+            let cands: Vec<&Arc<Peer>> = self.peers.iter().filter(|p| p.backup == backup && p.usable() && !exclude.contains(&p.addr)).collect();
             if cands.is_empty() {
                 return None;
             }
@@ -264,11 +252,7 @@ impl Upstream {
         pick(false).or_else(|| pick(true)).or_else(|| {
             // Every peer is marked failed (health check or fail_timeout): try one anyway instead of an instant 502,
             // so a backend that just restarted is served again without waiting for the next check.
-            self.peers
-                .iter()
-                .filter(|p| !p.down && !exclude.contains(&p.addr))
-                .min_by_key(|p| p.active.load(Ordering::Relaxed))
-                .cloned()
+            self.peers.iter().filter(|p| !p.down && !exclude.contains(&p.addr)).min_by_key(|p| p.active.load(Ordering::Relaxed)).cloned()
         })
     }
 }
@@ -316,10 +300,7 @@ impl Upstreams {
         loop {
             for u in self.all() {
                 for p in &u.peers {
-                    let ok = matches!(
-                        tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(p.addr)).await,
-                        Ok(Ok(_))
-                    );
+                    let ok = matches!(tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(p.addr)).await, Ok(Ok(_)));
                     let f = fails.entry(p.addr).or_insert(0);
                     if ok {
                         *f = 0;

@@ -1,3 +1,22 @@
+# hitechcloud-edge v1.3.2
+
+Bản phát hành đầu tiên có gói cài đặt đa nền tảng; gồm cả thay đổi của v1.3.1 (micro-cache `proxy_cache`, trước đây chưa phát hành).
+
+- **Giờ trong daemon/error log theo múi giờ của máy** với offset rõ ràng: `[2026-12-15T12:01:28.855+07:00 WARN  pingora_proxy] …` (trước đây luôn UTC `…Z`, không có mili giây). Mặc định theo `TZ`/`/etc/localtime` của hệ thống — không cố định +07:00. Chọn bằng directive cấp main `log_timezone local|utc;` hoặc tuỳ chọn `--log-timezone local|utc` (ưu tiên hơn directive); `-t` từ chối giá trị khác. Access log (`$time_local`, `$time_iso8601`) vẫn như cũ (giờ địa phương).
+- `hitechcloud-edge --version` / `-v` in phiên bản; `--help` / `-h` in cách dùng (trước đây `--help` không được nhận diện).
+- **Gói cài đặt** (GitHub Actions, khi đẩy tag `v*`):
+  - Linux x86_64 + aarch64, glibc ≥ 2.28 (build trên AlmaLinux 8): `.deb` (Debian 10+/Ubuntu 20.04+), `.rpm` (RHEL/AlmaLinux/Rocky 8+, Fedora), `.tar.gz`. ModSecurity v3.0.17 liên kết tĩnh (PCRE2 + YAJL); binary chỉ cần glibc và libstdc++.
+  - Linux x86_64 + aarch64 musl: binary tĩnh hoàn toàn (`.tar.gz`), không có ModSecurity — chạy trên mọi bản phân phối Linux.
+  - macOS arm64 + x86_64, FreeBSD x86_64 (`.tar.gz`): không có ModSecurity và XDP.
+  - Windows: không hỗ trợ (Pingora chỉ chạy trên Unix).
+  - Kèm unit systemd, script reload, cấu hình mẫu, `SHA256SUMS` và chứng thực nguồn gốc build (GitHub artifact attestation).
+- Cargo feature `modsecurity` (mặc định bật). Bản build không có feature này từ chối `modsecurity on` khi kiểm tra cấu hình (không âm thầm bỏ WAF). `MODSECURITY_STATIC=1` liên kết libmodsecurity tĩnh (xem `build.rs`). XDP chỉ build trên Linux; hệ điều hành khác bỏ qua `--xdp` kèm cảnh báo.
+- CI: `cargo fmt --check`, clippy `-D warnings` (có và không có ModSecurity), test, smoke test. Mã nguồn định dạng bằng rustfmt (`rustfmt.toml`); dọn cảnh báo clippy và mã chết.
+
+# hitechcloud-edge v1.3.1 (phát hành cùng v1.3.2)
+
+- **proxy_cache** (micro-cache) cho `proxy_pass`: trước đây chỉ `fastcgi_cache` hoạt động, các directive `proxy_cache*` bị bỏ qua. Nay `proxy_cache <zone>` trong location bật cache (location đó đi đường proxy có đệm) với `proxy_cache_key`, `proxy_cache_valid`, `proxy_cache_bypass`, `proxy_no_cache`, `proxy_ignore_headers`, `proxy_cache_methods`, `proxy_cache_lock` + `proxy_cache_lock_timeout`, `proxy_cache_use_stale` (updating / error / timeout / http_5xx). Response có `Set-Cookie` không bao giờ được lưu; chỉ GET (HEAD dùng chung mục của GET), request không body, không áp khi error_page đặt lại mã trạng thái; body > 8 MiB không lưu. Header `X-Cache: HIT|MISS|EXPIRED|UPDATING|STALE|BYPASS` (và `$upstream_cache_status`). `updating`: một request làm mới, các request khác nhận bản cũ (UPDATING) — không dùng tác vụ nền.
+
 # hitechcloud-edge v1.3.0 (chưa phát hành)
 
 Nền Pingora 0.9.1 vendored + các bản vá upstream; chi tiết và bảng rà soát issue/discussion: `docs/UPSTREAM-PINGORA.md`.

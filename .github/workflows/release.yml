@@ -1,58 +1,176 @@
 name: release
+# Tag v* → build every platform, then publish a GitHub Release with the packages, SHA256SUMS and build
+# provenance attestations. workflow_dispatch runs the same builds without publishing (dry run).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.97.0
 jobs:
-  release:
-    runs-on: ubuntu-24.04
-    env:
-      MODSECURITY_LIB: /usr/local/modsecurity/lib
-      MODSECURITY_VERSION: v3.0.17
-      CARGO_TERM_COLOR: always
+  linux:
+    name: linux ${{ matrix.arch }}-${{ matrix.libc }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, libc: gnu, runner: ubuntu-24.04, image: "almalinux:8" }
+          - { arch: aarch64, libc: gnu, runner: ubuntu-24.04-arm, image: "almalinux:8" }
+          - { arch: x86_64, libc: musl, runner: ubuntu-24.04, image: "alpine:3.22" }
+          - { arch: aarch64, libc: musl, runner: ubuntu-24.04-arm, image: "alpine:3.22" }
     steps:
-      - uses: actions/checkout@v4
-      - name: System dependencies
+      - uses: actions/checkout@v5
+      - name: Version
+        id: v
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev pkg-config cmake \
-            git autoconf automake libtool g++ libpcre2-dev libxml2-dev libyajl-dev libcurl4-openssl-dev liblmdb-dev libmaxminddb-dev libfuzzy-dev zlib1g-dev
-      - name: Cache libmodsecurity
-        id: modsec
-        uses: actions/cache@v4
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$V" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version $V" >&2; exit 1
+          fi
+          echo "version=v$V" >> "$GITHUB_OUTPUT"
+      - name: Build in ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/src" -e HOST_UID="$(id -u)" -e RUST_VERSION ${{ matrix.image }} \
+            sh /src/packaging/build-linux.sh ${{ matrix.libc }} ${{ steps.v.outputs.version }}
+      - name: Install test (packages on Debian/Ubuntu/RHEL-family/Fedora)
+        if: matrix.libc == 'gnu'
+        run: |
+          set -e
+          for img in debian:11 debian:13 ubuntu:22.04 ubuntu:24.04; do
+            echo "== $img"
+            docker run --rm -v "$PWD/dist:/dist" "$img" sh -c \
+              'apt-get update -qq && apt-get install -y -qq /dist/*.deb >/dev/null && hitechcloud-edge --version && hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf'
+          done
+          for img in almalinux:8 rockylinux:9 almalinux:10 fedora:latest; do
+            echo "== $img"
+            docker run --rm -v "$PWD/dist:/dist" "$img" sh -c \
+              'dnf -y -q --nogpgcheck install /dist/*.rpm && hitechcloud-edge --version && hitechcloud-edge -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf'
+          done
+      - name: Run test (static musl binary on other distributions)
+        if: matrix.libc == 'musl'
+        run: |
+          set -e
+          tar -xzf dist/*.tar.gz -C /tmp
+          for img in debian:13 almalinux:9 alpine:3.22 busybox:latest; do
+            echo "== $img"
+            docker run --rm -v /tmp:/t "$img" sh -c 'cd /t/hitechcloud-edge-*/ && ./hitechcloud-edge --version && ./hitechcloud-edge -t -c hitechcloud-edge.conf'
+          done
+      - uses: actions/upload-artifact@v4
         with:
-          path: /usr/local/modsecurity
-          key: modsecurity-${{ env.MODSECURITY_VERSION }}-ubuntu-24.04
-      - name: Build libmodsecurity (same version as production)
-        if: steps.modsec.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 --branch "$MODSECURITY_VERSION" --recurse-submodules --shallow-submodules https://github.com/owasp-modsecurity/ModSecurity /tmp/modsec
-          cd /tmp/modsec
-          ./build.sh
-          ./configure --prefix=/usr/local/modsecurity --with-pcre2 --without-lua --disable-doxygen-doc --disable-examples
-          make -j"$(nproc)"
-          sudo make install
-          sudo chown -R "$USER" /usr/local/modsecurity
+          name: linux-${{ matrix.arch }}-${{ matrix.libc }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macos ${{ matrix.target }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.97.0
-      - uses: Swatinem/rust-cache@v2
-      - name: Build and test
-        run: |
-          cargo build --release --locked
-          cargo test --release --locked
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build (without ModSecurity; XDP is Linux only)
+        run: cargo build --release --locked --no-default-features --target ${{ matrix.target }}
       - name: Package
         run: |
-          V=${GITHUB_REF_NAME}
-          D=hitechcloud-edge-${V}-linux-x86_64
-          mkdir -p $D
-          cp target/release/hitechcloud-edge README.md $D/
-          cp -r deploy $D/
-          tar -czf $D.tar.gz $D
-          sha256sum $D.tar.gz > $D.tar.gz.sha256
+          V=v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          ARCH=${{ matrix.target }}; ARCH=${ARCH%%-*}
+          BIN=target/${{ matrix.target }}/release/hitechcloud-edge
+          strip "$BIN"
+          file "$BIN"
+          if [ "$ARCH" = "$(uname -m | sed s/arm64/aarch64/)" ]; then
+            "$BIN" --version
+            "$BIN" -t -c packaging/hitechcloud-edge.conf
+          fi
+          N=hitechcloud-edge-$V-$ARCH-macos
+          mkdir -p dist/$N
+          cp "$BIN" README.md RELEASE_NOTES.md packaging/hitechcloud-edge.conf dist/$N/
+          tar -C dist -czf dist/$N.tar.gz $N
+          rm -rf dist/$N
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  freebsd:
+    name: freebsd x86_64
+    runs-on: ubuntu-24.04
+    # best effort: the release is published without it if the FreeBSD build fails
+    continue-on-error: true
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build in a FreeBSD VM (without ModSecurity; XDP is Linux only)
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          mem: 8192
+          envs: RUST_VERSION
+          prepare: pkg install -y curl cmake perl5 gmake git
+          run: |
+            set -e
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain "$RUST_VERSION"
+            . "$HOME/.cargo/env"
+            cargo build --release --locked --no-default-features
+            BIN=target/release/hitechcloud-edge
+            strip "$BIN"
+            "$BIN" --version
+            "$BIN" -t -c packaging/hitechcloud-edge.conf
+            V=v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+            N=hitechcloud-edge-$V-x86_64-freebsd
+            mkdir -p dist/$N
+            cp "$BIN" README.md RELEASE_NOTES.md packaging/hitechcloud-edge.conf dist/$N/
+            tar -C dist -czf dist/$N.tar.gz $N
+            rm -rf dist/$N target
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freebsd-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, macos, freebsd]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - name: Release notes (section of this version)
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          # this version's section, plus older unreleased sections marked "(phát hành cùng vX.Y.Z)"
+          awk -v v="$V" '/^# /{p = ($0 ~ "v" v "( |$)") || ($0 ~ "cùng v" v "\\)")} p' RELEASE_NOTES.md > /tmp/notes.md
+          {
+            echo
+            echo "Kiểm tra tải về: \`sha256sum -c SHA256SUMS\`; nguồn gốc build: \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`."
+          } >> /tmp/notes.md
+          cat /tmp/notes.md
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          V=${GITHUB_REF_NAME}
-          gh release create "$V" hitechcloud-edge-${V}-linux-x86_64.tar.gz hitechcloud-edge-${V}-linux-x86_64.tar.gz.sha256 \
-            --title "hitechcloud-edge $V" --notes-file RELEASE_NOTES.md
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "hitechcloud-edge $GITHUB_REF_NAME" --notes-file /tmp/notes.md --verify-tag

@@ -97,10 +97,14 @@ fn fd_key(addr: &SocketAddr) -> String {
     format!("quic/{addr}")
 }
 
-/// SO_RCVBUF/SO_SNDBUF; the *FORCE variants (CAP_NET_ADMIN) go past net.core.[rw]mem_max.
+/// SO_RCVBUF/SO_SNDBUF; on Linux the *FORCE variants (CAP_NET_ADMIN) go past net.core.[rw]mem_max.
 fn grow_buffers(fd: i32) {
     let v: libc::c_int = SOCKET_BUFFER as libc::c_int;
-    for (force, plain) in [(libc::SO_RCVBUFFORCE, libc::SO_RCVBUF), (libc::SO_SNDBUFFORCE, libc::SO_SNDBUF)] {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let opts = [(libc::SO_RCVBUFFORCE, libc::SO_RCVBUF), (libc::SO_SNDBUFFORCE, libc::SO_SNDBUF)];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let opts = [(libc::SO_RCVBUF, libc::SO_RCVBUF), (libc::SO_SNDBUF, libc::SO_SNDBUF)];
+    for (force, plain) in opts {
         // SAFETY: valid fd and a c_int option value of the right size.
         unsafe {
             let p = &v as *const libc::c_int as *const libc::c_void;
@@ -241,7 +245,14 @@ fn server_config(tls: Arc<rustls::ServerConfig>, transport: &Arc<quinn::Transpor
     Ok(Arc::new(c))
 }
 
-async fn accept_loop(ep: quinn::Endpoint, l: Arc<Listener>, transport: Arc<quinn::TransportConfig>, header_timeout: Duration, shutdown: ShutdownWatch, drain: watch::Receiver<bool>) {
+async fn accept_loop(
+    ep: quinn::Endpoint,
+    l: Arc<Listener>,
+    transport: Arc<quinn::TransportConfig>,
+    header_timeout: Duration,
+    shutdown: ShutdownWatch,
+    drain: watch::Receiver<bool>,
+) {
     while let Some(incoming) = ep.accept().await {
         if !incoming.remote_address_validated() && HANDSHAKING.load(Relaxed) > RETRY_ABOVE && incoming.may_retry() {
             RETRIES.fetch_add(1, Relaxed);
@@ -289,7 +300,14 @@ fn tls_digest(conn: &quinn::Connection, hello: &crate::tls::QuicHello) -> Digest
     Digest { ssl_digest: Some(Arc::new(d)), ..Default::default() }
 }
 
-async fn connection(connecting: quinn::Connecting, hello: Arc<crate::tls::QuicHello>, l: Arc<Listener>, header_timeout: Duration, shutdown: ShutdownWatch, mut drain: watch::Receiver<bool>) {
+async fn connection(
+    connecting: quinn::Connecting,
+    hello: Arc<crate::tls::QuicHello>,
+    l: Arc<Listener>,
+    header_timeout: Duration,
+    shutdown: ShutdownWatch,
+    mut drain: watch::Receiver<bool>,
+) {
     HANDSHAKING.fetch_add(1, Relaxed);
     let conn = tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting).await;
     HANDSHAKING.fetch_sub(1, Relaxed);

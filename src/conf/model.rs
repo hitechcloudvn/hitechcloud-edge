@@ -6,6 +6,7 @@
 //! - location: `=` exact; else the longest prefix (case-sensitive); a `^~` prefix stops there; otherwise regex
 //!   locations are tried — the ones nested in the matched prefix (deepest first), then the enclosing levels in order of
 //!   appearance — and the first match wins; without a regex match the longest prefix is used.
+//!
 //! Directives other than server/location stay as raw [`Directive`]s on their level; [`Scope`] resolves inheritance.
 
 use std::collections::HashMap;
@@ -140,6 +141,8 @@ pub struct Location {
     pub children: Vec<Arc<Location>>,
     /// `internal;`: only reachable by internal redirects.
     pub internal: bool,
+    /// The `location` directive itself (diagnostics and tests).
+    #[allow(dead_code)]
     pub decl: Arc<Directive>,
 }
 
@@ -367,11 +370,8 @@ pub struct VirtualHosts {
 
 impl VirtualHosts {
     pub fn new(addr: SocketAddr, quic: bool, servers: Vec<Arc<Server>>) -> Option<VirtualHosts> {
-        let default = servers
-            .iter()
-            .find(|s| s.listens.iter().any(|l| l.socket_key() == (addr, quic) && l.default_server))
-            .or_else(|| servers.first())?
-            .clone();
+        let default =
+            servers.iter().find(|s| s.listens.iter().any(|l| l.socket_key() == (addr, quic) && l.default_server)).or_else(|| servers.first())?.clone();
         Some(VirtualHosts { servers, default })
     }
 
@@ -381,7 +381,7 @@ impl VirtualHosts {
         if host.is_empty() {
             return &self.default;
         }
-        if let Some(s) = self.servers.iter().find(|s| s.names.exact.iter().any(|n| *n == host)) {
+        if let Some(s) = self.servers.iter().find(|s| s.names.exact.contains(&host)) {
             return s;
         }
         let lead = self

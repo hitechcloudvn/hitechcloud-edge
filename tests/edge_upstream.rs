@@ -149,7 +149,21 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 fn ed25519_origin(dir: &Path) -> u16 {
     let (c, k) = (dir.join("ed.crt"), dir.join("ed.key"));
-    openssl(&["req", "-x509", "-newkey", "ed25519", "-nodes", "-days", "1", "-subj", "/CN=up.test", "-keyout", k.to_str().unwrap(), "-out", c.to_str().unwrap()]);
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ed25519",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=up.test",
+        "-keyout",
+        k.to_str().unwrap(),
+        "-out",
+        c.to_str().unwrap(),
+    ]);
     let certs: Vec<_> = CertificateDer::pem_file_iter(&c).unwrap().map(|c| c.unwrap()).collect();
     let key = PrivateKeyDer::from_pem_file(&k).unwrap();
     let cfg = rustls::ServerConfig::builder_with_provider(provider())
@@ -184,7 +198,29 @@ fn start() -> Edge {
     let dir = std::env::temp_dir().join(format!("edge-up-test-{}-{port}", std::process::id()));
     std::fs::create_dir_all(dir.join("rules")).unwrap();
     std::fs::create_dir_all(dir.join("cdn")).unwrap();
-    openssl(&["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1", "-subj", "/CN=edge.test", "-addext", "subjectAltName=DNS:edge.test", "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth", "-keyout", dir.join("key.pem").to_str().unwrap(), "-out", dir.join("cert.pem").to_str().unwrap()]);
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=edge.test",
+        "-addext",
+        "subjectAltName=DNS:edge.test",
+        "-addext",
+        "basicConstraints=critical,CA:FALSE",
+        "-addext",
+        "extendedKeyUsage=serverAuth",
+        "-keyout",
+        dir.join("key.pem").to_str().unwrap(),
+        "-out",
+        dir.join("cert.pem").to_str().unwrap(),
+    ]);
     let up = origin();
     let ed = ed25519_origin(&dir);
     let rpk = rpk_origin(&dir, &dir.join("rpk.pub.pem"));
@@ -287,7 +323,11 @@ async fn h2_client(e: &Edge) -> h2::client::SendRequest<Bytes> {
     for c in CertificateDer::pem_file_iter(e.dir.join("cert.pem")).unwrap() {
         roots.add(c.unwrap()).unwrap();
     }
-    let mut cfg = rustls::ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     cfg.alpn_protocols = vec![b"h2".to_vec()];
     let tcp = tokio::net::TcpStream::connect(("127.0.0.1", e.port)).await.unwrap();
     let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(rustls_pki_types::ServerName::try_from("edge.test").unwrap(), tcp).await.unwrap();
@@ -349,12 +389,7 @@ fn edge_upstream_features() {
     rt.block_on(async {
         let mut send = h2_client(&e).await;
         // two cookie fields, as browsers send them over HTTP/2
-        let req = http::Request::builder()
-            .uri(format!("https://edge.test:{}/echo", e.port))
-            .header("cookie", "a=1")
-            .header("cookie", "b=2")
-            .body(())
-            .unwrap();
+        let req = http::Request::builder().uri(format!("https://edge.test:{}/echo", e.port)).header("cookie", "a=1").header("cookie", "b=2").body(()).unwrap();
         let (resp, _) = send.send_request(req, true).unwrap();
         let (s, b) = h2_body(resp).await;
         assert_eq!((s, b.as_str()), (200, "cookie=a=1; b=2 len=0"));
@@ -393,12 +428,8 @@ fn edge_upstream_features() {
         assert_eq!((s, b), (200, format!("cookie= len={size}")));
 
         // client_body_timeout over HTTP/2: a stream that announces a body and goes silent ends
-        let req = http::Request::builder()
-            .method("POST")
-            .uri(format!("https://edge.test:{}/stalled", e.port))
-            .header("content-length", "100")
-            .body(())
-            .unwrap();
+        let req =
+            http::Request::builder().method("POST").uri(format!("https://edge.test:{}/stalled", e.port)).header("content-length", "100").body(()).unwrap();
         let mut send = send.ready().await.unwrap();
         let (resp, mut stream) = send.send_request(req, false).unwrap();
         stream.send_data(Bytes::from_static(b"0123456789"), false).unwrap();

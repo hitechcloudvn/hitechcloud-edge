@@ -98,7 +98,10 @@ pub fn verify(pw: &str, hash: &str) -> bool {
     false
 }
 
-static FILES: Mutex<Option<HashMap<String, (SystemTime, Vec<(String, String)>)>>> = Mutex::new(None);
+/// Parsed password file: modification time + (user, hash) pairs.
+type UserFile = (SystemTime, Vec<(String, String)>);
+
+static FILES: Mutex<Option<HashMap<String, UserFile>>> = Mutex::new(None);
 
 fn users(path: &str) -> Vec<(String, String)> {
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);

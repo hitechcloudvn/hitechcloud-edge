@@ -3,9 +3,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
   build-test:
     runs-on: ubuntu-24.04
     env:
@@ -13,7 +26,7 @@ jobs:
       MODSECURITY_VERSION: v3.0.17
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: System dependencies (libmodsecurity, clang/libbpf for the XDP program)
         run: |
           sudo apt-get update
@@ -36,15 +49,22 @@ jobs:
           sudo make install
           sudo chown -R "$USER" /usr/local/modsecurity
       - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Clippy without ModSecurity (static/portable builds)
+        run: cargo clippy --release --locked --no-default-features --all-targets -- -D warnings
       - name: Build
         run: cargo build --release --locked
       - name: Test
         run: cargo test --release --locked
       - name: Smoke test (config check + serve + request)
         run: |
+          ./target/release/hitechcloud-edge --version
           ./target/release/hitechcloud-edge -t -c deploy/ci/minimal.conf
-          ./target/release/hitechcloud-edge serve -c deploy/ci/minimal.conf --threads 2 --pid /tmp/e.pid --upgrade-sock /tmp/e.sock &
+          ./target/release/hitechcloud-edge serve -c deploy/ci/minimal.conf --threads 2 --pid /tmp/e.pid --upgrade-sock /tmp/e.sock 2>/tmp/e.err &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:18080/ && break; sleep 1; done
           test "$(curl -s http://127.0.0.1:18080/)" = "ok"
           kill -INT $!

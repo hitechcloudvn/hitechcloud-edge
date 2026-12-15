@@ -41,6 +41,8 @@ pub struct ReqInfo {
     pub tls: Option<TlsInfo>,
     pub request_id: String,
     pub started: Instant,
+    /// Wall-clock start of the request (Debug/diagnostics).
+    #[allow(dead_code)]
     pub started_wall: SystemTime,
     pub connection: u64,
     pub connection_requests: u64,
@@ -216,11 +218,23 @@ impl Ctx {
             "host" => self.host.clone(),
             "hostname" => self.rt.hostname.clone(),
             "scheme" => self.scheme().to_string(),
-            "https" => if self.req.https { "on".into() } else { String::new() },
+            "https" => {
+                if self.req.https {
+                    "on".into()
+                } else {
+                    String::new()
+                }
+            }
             "uri" | "document_uri" => self.uri.clone(),
             "request_uri" => self.req.request_uri.clone(),
             "args" | "query_string" => self.args.clone(),
-            "is_args" => if self.args.is_empty() { String::new() } else { "?".into() },
+            "is_args" => {
+                if self.args.is_empty() {
+                    String::new()
+                } else {
+                    "?".into()
+                }
+            }
             "request_method" => self.method.clone(),
             "request" => format!("{} {} {}", self.req.method, self.req.request_uri, self.req.protocol),
             // $request with the values of sensitive query parameters replaced by *** (data minimisation in logs).
@@ -234,7 +248,13 @@ impl Ctx {
             },
             "realip_remote_addr" => self.req.peer.ip().to_string(),
             // CDN lists (/etc/hitechcloud-edge/cdn-ips.d): TCP peer is a known CDN/WAF node.
-            "edge_cdn" => if self.vars.contains_key("\0edge_cdn") { "1".into() } else { String::new() },
+            "edge_cdn" => {
+                if self.vars.contains_key("\0edge_cdn") {
+                    "1".into()
+                } else {
+                    String::new()
+                }
+            }
             "edge_fw_rule" => self.vars.get("\0edge_fw_rule").cloned().unwrap_or_default(),
             "edge_cdn_name" => self.vars.get("\0edge_cdn").cloned().unwrap_or_default(),
             "realip_remote_port" => self.req.peer.port().to_string(),
@@ -267,7 +287,13 @@ impl Ctx {
             }
             "time_local" => crate::util::time_local(SystemTime::now()),
             "time_iso8601" => crate::util::time_iso8601(SystemTime::now()),
-            "status" => if self.resp.status == 0 { "000".into() } else { self.resp.status.to_string() },
+            "status" => {
+                if self.resp.status == 0 {
+                    "000".into()
+                } else {
+                    self.resp.status.to_string()
+                }
+            }
             "body_bytes_sent" => self.resp.body_bytes_sent.to_string(),
             "bytes_sent" => self.resp.bytes_sent.to_string(),
             "bytes_received" => self.resp.bytes_received.to_string(),
@@ -290,13 +316,37 @@ impl Ctx {
             })?,
             "ssl_client_verify" => self.req.tls.as_ref().map(|t| t.client_verify.clone()).unwrap_or_else(|| "NONE".into()),
             "ssl_client_s_dn" => self.req.tls.as_ref()?.client_s_dn.clone(),
-            "ssl_early_data" => if self.req.tls.as_ref().is_some_and(|t| t.early_data) { "1".into() } else { String::new() },
+            "ssl_early_data" => {
+                if self.req.tls.as_ref().is_some_and(|t| t.early_data) {
+                    "1".into()
+                } else {
+                    String::new()
+                }
+            }
             "http2" => match self.req.protocol.as_str() {
-                "HTTP/2.0" => if self.req.https { "h2".into() } else { "h2c".into() },
+                "HTTP/2.0" => {
+                    if self.req.https {
+                        "h2".into()
+                    } else {
+                        "h2c".into()
+                    }
+                }
                 _ => String::new(),
             },
-            "http3" => if self.req.protocol == "HTTP/3.0" { "h3".into() } else { String::new() },
-            "protocol" => if self.req.protocol == "HTTP/3.0" { "UDP".into() } else { "TCP".into() },
+            "http3" => {
+                if self.req.protocol == "HTTP/3.0" {
+                    "h3".into()
+                } else {
+                    String::new()
+                }
+            }
+            "protocol" => {
+                if self.req.protocol == "HTTP/3.0" {
+                    "UDP".into()
+                } else {
+                    "TCP".into()
+                }
+            }
             _ => return None,
         };
         Some(v)
@@ -422,8 +472,29 @@ mod tests {
 
 /// Query parameters whose values never reach the logs (tokens, one-time codes, credentials, contact data).
 const SENSITIVE_PARAMS: &[&str] = &[
-    "code", "token", "access_token", "id_token", "refresh_token", "sig", "signature", "otp", "password", "pass", "passwd",
-    "secret", "key", "api_key", "apikey", "email", "phone", "cccd", "session", "sid", "auth", "ticket", "hash",
+    "code",
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "sig",
+    "signature",
+    "otp",
+    "password",
+    "pass",
+    "passwd",
+    "secret",
+    "key",
+    "api_key",
+    "apikey",
+    "email",
+    "phone",
+    "cccd",
+    "session",
+    "sid",
+    "auth",
+    "ticket",
+    "hash",
 ];
 
 /// Replaces the values of sensitive query parameters (case-insensitive names, also inside the path's own `?`).
@@ -435,7 +506,11 @@ pub fn mask_query(uri: &str) -> String {
             Some((k, v)) if !v.is_empty() => {
                 let name = k.to_ascii_lowercase();
                 let name = name.trim_end_matches("%5b%5d").trim_end_matches("[]");
-                if SENSITIVE_PARAMS.contains(&name) { format!("{k}=***") } else { pair.to_string() }
+                if SENSITIVE_PARAMS.contains(&name) {
+                    format!("{k}=***")
+                } else {
+                    pair.to_string()
+                }
             }
             _ => pair.to_string(),
         })

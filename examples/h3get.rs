@@ -24,10 +24,20 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, m: &[u8], c: &rustls_pki_types::CertificateDer<'_>, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &rustls_pki_types::CertificateDer<'_>,
+        d: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
     }
-    fn verify_tls13_signature(&self, m: &[u8], c: &rustls_pki_types::CertificateDer<'_>, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &rustls_pki_types::CertificateDer<'_>,
+        d: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -41,7 +51,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let insecure = args.iter().any(|a| a == "-k");
     let head_only = args.iter().any(|a| a == "-I");
     let connect = args.windows(2).find(|w| w[0] == "--connect").map(|w| w[1].clone());
-    let url: http::Uri = args.iter().rev().find(|a| a.starts_with("https://")).ok_or("usage: h3get [-k] [-I] [--connect IP:PORT] https://host/path")?.parse()?;
+    let url: http::Uri =
+        args.iter().rev().find(|a| a.starts_with("https://")).ok_or("usage: h3get [-k] [-I] [--connect IP:PORT] https://host/path")?.parse()?;
     let host = url.host().ok_or("no host")?.to_string();
     let port = url.port_u16().unwrap_or(443);
     let addr: SocketAddr = match connect {

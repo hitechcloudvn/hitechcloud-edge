@@ -26,7 +26,8 @@ pub enum RwFlag {
 #[derive(Debug)]
 pub enum Op {
     Set(String, Template),
-    Rewrite(Pattern, Template, RwFlag, Arc<Directive>),
+    // the directive is only shown by the Debug output (diagnostics)
+    Rewrite(Pattern, Template, RwFlag, #[allow(dead_code)] Arc<Directive>),
     Return(u16, Option<Template>),
     If(Cond, Script, Arc<Directive>),
     Break,
@@ -86,10 +87,6 @@ impl Script {
 }
 
 /// Directives that belong to the rewrite module (not inherited through scopes).
-pub fn is_rewrite_directive(name: &str) -> bool {
-    matches!(name, "set" | "rewrite" | "return" | "if" | "break" | "rewrite_log" | "uninitialized_variable_warn")
-}
-
 /// Compiled scripts of every server/location, keyed by the Arc pointer.
 #[derive(Debug, Default)]
 pub struct Scripts {
@@ -479,13 +476,19 @@ mod tests {
             location /x { error_page 418 = @p; return 418; }
         } }");
         let mut c = ctx(&r, "a.vn", "/");
-        let s = match process(&mut c) { Decision::Respond { .. } => c.scope_hint.clone().unwrap(), o => panic!("{o:?}") };
+        let s = match process(&mut c) {
+            Decision::Respond { .. } => c.scope_hint.clone().unwrap(),
+            o => panic!("{o:?}"),
+        };
         assert!(error_page(&mut c, &s, 418).is_some());
         // after a recursive-on hop, a further error_page applies
         assert!(error_page(&mut c, &s, 418).is_some());
         // without recursive_error_pages, the second one is refused
         let mut c = ctx(&r, "a.vn", "/x");
-        let s = match process(&mut c) { Decision::Respond { .. } => c.scope_hint.clone().unwrap(), o => panic!("{o:?}") };
+        let s = match process(&mut c) {
+            Decision::Respond { .. } => c.scope_hint.clone().unwrap(),
+            o => panic!("{o:?}"),
+        };
         assert!(error_page(&mut c, &s, 418).is_some());
         assert!(error_page(&mut c, &s, 418).is_none());
     }

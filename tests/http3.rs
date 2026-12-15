@@ -57,9 +57,8 @@ fn echo_upstream() -> u16 {
                         break (String::from_utf8_lossy(&buf[..i]).to_string(), buf[i + 4..].to_vec());
                     }
                 };
-                let header = |name: &str| {
-                    head.lines().find_map(|l| l.split_once(':').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()))
-                };
+                let header =
+                    |name: &str| head.lines().find_map(|l| l.split_once(':').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
                 let chunked = header("transfer-encoding").is_some();
                 if chunked {
                     while !body.ends_with(b"0\r\n\r\n") {
@@ -108,7 +107,25 @@ fn start(port: u16, upstream: u16) -> Edge {
     std::fs::create_dir_all(dir.join("cdn")).unwrap();
     std::fs::write(dir.join("www/static/hello.txt"), "hello over h3\n").unwrap();
     let ok = Command::new("openssl")
-        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1", "-subj", "/CN=h3.test", "-addext", "subjectAltName=DNS:h3.test", "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth"])
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=h3.test",
+            "-addext",
+            "subjectAltName=DNS:h3.test",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-addext",
+            "extendedKeyUsage=serverAuth",
+        ])
         .arg("-keyout")
         .arg(dir.join("key.pem"))
         .arg("-out")

@@ -48,18 +48,12 @@ impl HttpModule for EdgeGzip {
 
     async fn request_header_filter(&mut self, req: &mut RequestHeader) -> Result<()> {
         self.accepts_gzip = req.version != http::Version::HTTP_10
-            && req
-                .headers
-                .get_all("accept-encoding")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|v| v.split(','))
-                .any(|t| {
-                    let mut p = t.split(';');
-                    let name = p.next().unwrap_or("").trim();
-                    let q0 = p.any(|x| matches!(x.trim(), "q=0" | "q=0.0" | "q=0.00" | "q=0.000"));
-                    (name.eq_ignore_ascii_case("gzip") || name == "*") && !q0
-                });
+            && req.headers.get_all("accept-encoding").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|t| {
+                let mut p = t.split(';');
+                let name = p.next().unwrap_or("").trim();
+                let q0 = p.any(|x| matches!(x.trim(), "q=0" | "q=0.0" | "q=0.00" | "q=0.000"));
+                (name.eq_ignore_ascii_case("gzip") || name == "*") && !q0
+            });
         Ok(())
     }
 

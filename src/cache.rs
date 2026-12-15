@@ -36,12 +36,16 @@ fn now_secs() -> u64 {
 /// A cached response.
 #[derive(Debug)]
 pub struct Entry {
+    /// Cache key text (kept in the index file and shown by Debug).
+    #[allow(dead_code)]
     pub key: String,
     pub hash: [u8; 16],
     pub status: u16,
     pub headers: Vec<(String, String)>,
     /// Fresh until (unix seconds).
     pub valid_until: u64,
+    /// Time stored (unix seconds; index file).
+    #[allow(dead_code)]
     pub stored: u64,
     pub size: u64,
     pub file: PathBuf,
@@ -52,16 +56,14 @@ impl Entry {
     pub fn fresh(&self) -> bool {
         now_secs() < self.valid_until
     }
-
-    pub fn header(&self, n: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str())
-    }
 }
 
 pub struct Zone {
     pub name: String,
     pub dir: PathBuf,
     levels: Vec<usize>,
+    /// `max_size=` of the zone (parsed; eviction is by the TinyUFO index weight, not by disk usage yet).
+    #[allow(dead_code)]
     pub max_size: u64,
     pub inactive: Duration,
     index: TinyUfo<[u8; 16], Arc<Entry>>,
@@ -273,6 +275,11 @@ impl Zone {
         None
     }
 
+    /// The fill lock `n` of `h` is still held (not released nor replaced by a newer fill).
+    pub fn locked(&self, h: &[u8; 16], n: &Arc<tokio::sync::Notify>) -> bool {
+        self.locks.lock().expect("lock").get(h).is_some_and(|x| Arc::ptr_eq(x, n))
+    }
+
     pub fn unlock(&self, h: &[u8; 16]) {
         if let Some(n) = self.locks.lock().expect("lock").remove(h) {
             n.notify_waiters();
@@ -334,6 +341,8 @@ pub struct Policy {
     pub background_update: bool,
     pub lock: bool,
     pub lock_timeout: Duration,
+    /// `*_cache_revalidate` (parsed; conditional revalidation is not implemented yet).
+    #[allow(dead_code)]
     pub revalidate: bool,
     ignore: HashSet<String>,
 }
@@ -350,14 +359,16 @@ impl Policy {
             return None;
         }
         let zone = ctx.rt.cache_zones.0.get(&zname).cloned()?;
-        let methods: Vec<String> = scope
-            .first(ctx, &format!("{prefix}_cache_methods"))
-            .map(|d| d.args.clone())
-            .unwrap_or_else(|| vec!["GET".into(), "HEAD".into()]);
+        let methods: Vec<String> =
+            scope.first(ctx, &format!("{prefix}_cache_methods")).map(|d| d.args.clone()).unwrap_or_else(|| vec!["GET".into(), "HEAD".into()]);
         if !methods.iter().any(|m| m == &ctx.method || (m == "GET" && ctx.method == "HEAD")) {
             return None;
         }
-        let key_t = scope.first(ctx, &format!("{prefix}_cache_key")).and_then(|d| d.arg(0)).map(str::to_string).unwrap_or_else(|| "$scheme$proxy_host$request_uri".into());
+        let key_t = scope
+            .first(ctx, &format!("{prefix}_cache_key"))
+            .and_then(|d| d.arg(0))
+            .map(str::to_string)
+            .unwrap_or_else(|| "$scheme$proxy_host$request_uri".into());
         let key = Template::new(&key_t).eval(ctx);
         let eval_any = |ctx: &mut Ctx, name: &str| -> bool {
             let ds: Vec<Directive> = scope.get(ctx, name).into_iter().cloned().collect();
@@ -393,7 +404,11 @@ impl Policy {
             use_stale,
             background_update: on(ctx, &format!("{prefix}_cache_background_update")),
             lock: on(ctx, &format!("{prefix}_cache_lock")),
-            lock_timeout: scope.first(ctx, &format!("{prefix}_cache_lock_timeout")).and_then(|d| d.arg(0)).and_then(parse_time).unwrap_or(Duration::from_secs(5)),
+            lock_timeout: scope
+                .first(ctx, &format!("{prefix}_cache_lock_timeout"))
+                .and_then(|d| d.arg(0))
+                .and_then(parse_time)
+                .unwrap_or(Duration::from_secs(5)),
             revalidate: on(ctx, &format!("{prefix}_cache_revalidate")),
             ignore: list(ctx, &format!("{prefix}_ignore_headers")),
         })

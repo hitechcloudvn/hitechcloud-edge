@@ -19,11 +19,8 @@ pub struct Caps {
 impl Pattern {
     /// Compiles a PCRE pattern; `(?<n>…)` named groups and `(?i)` (for `~*`) are handled.
     pub fn new(pat: &str, caseless: bool) -> Result<Pattern, String> {
-        let p: Cow<str> = if pat.contains("(?<") && !pat.contains("(?<=") && !pat.contains("(?<!") {
-            Cow::Owned(pat.replace("(?<", "(?P<"))
-        } else {
-            Cow::Borrowed(pat)
-        };
+        let p: Cow<str> =
+            if pat.contains("(?<") && !pat.contains("(?<=") && !pat.contains("(?<!") { Cow::Owned(pat.replace("(?<", "(?P<")) } else { Cow::Borrowed(pat) };
         let full = if caseless { format!("(?i){p}") } else { p.into_owned() };
         match regex::Regex::new(&full) {
             Ok(r) => Ok(Pattern::Fast(r)),

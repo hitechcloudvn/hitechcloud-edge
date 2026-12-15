@@ -95,7 +95,11 @@ impl Zones {
                         if a.starts_with("zone=") {
                             zone = Some(zone_arg(a)?);
                         } else if let Some(r) = a.strip_prefix("rate=") {
-                            let (n, per) = r.strip_suffix("r/s").map(|n| (n, 1)).or_else(|| r.strip_suffix("r/m").map(|n| (n, 60))).ok_or_else(|| format!("invalid rate \"{r}\""))?;
+                            let (n, per) = r
+                                .strip_suffix("r/s")
+                                .map(|n| (n, 1))
+                                .or_else(|| r.strip_suffix("r/m").map(|n| (n, 60)))
+                                .ok_or_else(|| format!("invalid rate \"{r}\""))?;
                             let n: u64 = n.parse().map_err(|_| format!("invalid rate \"{r}\""))?;
                             rate = Some(n * 1000 / per);
                         } else if a != "sync" {
@@ -107,14 +111,32 @@ impl Zones {
                     let max_entries = (bytes / BYTES_PER_ENTRY).max(SHARDS as u64) as usize;
                     z.req.insert(
                         name.clone(),
-                        Arc::new(ReqZone { name, key: Template::new(key), rate, max_entries, shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), passed: 0.into(), rejected: 0.into(), delayed: 0.into() }),
+                        Arc::new(ReqZone {
+                            name,
+                            key: Template::new(key),
+                            rate,
+                            max_entries,
+                            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
+                            passed: 0.into(),
+                            rejected: 0.into(),
+                            delayed: 0.into(),
+                        }),
                     );
                 }
                 "limit_conn_zone" => {
                     let key = d.arg(0).ok_or("limit_conn_zone needs a key")?;
                     let (name, bytes) = zone_arg(d.arg(1).unwrap_or(""))?;
                     let max_entries = (bytes / BYTES_PER_ENTRY).max(SHARDS as u64) as usize;
-                    z.conn.insert(name.clone(), Arc::new(ConnZone { name, key: Template::new(key), max_entries, shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), rejected: 0.into() }));
+                    z.conn.insert(
+                        name.clone(),
+                        Arc::new(ConnZone {
+                            name,
+                            key: Template::new(key),
+                            max_entries,
+                            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
+                            rejected: 0.into(),
+                        }),
+                    );
                 }
                 _ => {}
             }
@@ -182,7 +204,15 @@ pub fn check(ctx: &mut Ctx, scope: &Scope) -> Verdict {
         let cur = m.get(&key).copied().unwrap_or(0);
         if cur >= max || (cur == 0 && m.len() >= z.max_entries / SHARDS) {
             z.rejected.fetch_add(1, Ordering::Relaxed);
-            log::warn!("limiting connections{} by zone \"{}\", client: {}, server: {}, request: \"{} {}\"", if dry_conn { ", dry run," } else { "" }, z.name, ctx.remote.ip(), ctx.server.primary_name, ctx.method, ctx.req.request_uri);
+            log::warn!(
+                "limiting connections{} by zone \"{}\", client: {}, server: {}, request: \"{} {}\"",
+                if dry_conn { ", dry run," } else { "" },
+                z.name,
+                ctx.remote.ip(),
+                ctx.server.primary_name,
+                ctx.method,
+                ctx.req.request_uri
+            );
             if dry_conn {
                 continue;
             }
@@ -289,9 +319,11 @@ mod tests {
         let burst = 2000u64;
         let mut b: Option<Bucket> = None;
         let mut results = vec![];
+        // all four requests arrive at the same instant: nothing leaks out of the bucket between them
+        let elapsed_ms: i128 = 0;
         for _ in 0..4 {
             let excess = match b {
-                Some(b) => (b.excess as i128 - (rate as i128 * 0 / 1000) + 1000).max(0) as u64,
+                Some(b) => (b.excess as i128 - (rate as i128 * elapsed_ms / 1000) + 1000).max(0) as u64,
                 None => 0,
             };
             if excess > burst {

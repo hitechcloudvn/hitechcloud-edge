@@ -28,8 +28,7 @@ pub struct Format {
     pub tpl: Template,
 }
 
-pub const COMBINED: &str =
-    "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"";
+pub const COMBINED: &str = "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"";
 
 /// All log_format definitions (http level).
 pub fn formats(http: &[Directive]) -> HashMap<String, Format> {
@@ -54,7 +53,7 @@ pub fn formats(http: &[Directive]) -> HashMap<String, Format> {
 
 fn escape_default(v: &str, out: &mut String) {
     for &b in v.as_bytes() {
-        if b == b'"' || b == b'\\' || b < 0x20 || b >= 0x7f {
+        if b == b'"' || b == b'\\' || !(0x20..0x7f).contains(&b) {
             out.push_str(&format!("\\x{b:02X}"));
         } else {
             out.push(b as char);

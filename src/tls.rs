@@ -25,12 +25,7 @@ use crate::conf::parse::Directive;
 
 pub fn provider() -> Arc<CryptoProvider> {
     let mut p = aws_lc_rs::default_provider();
-    p.kx_groups = vec![
-        aws_lc_rs::kx_group::X25519MLKEM768,
-        aws_lc_rs::kx_group::X25519,
-        aws_lc_rs::kx_group::SECP256R1,
-        aws_lc_rs::kx_group::SECP384R1,
-    ];
+    p.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768, aws_lc_rs::kx_group::X25519, aws_lc_rs::kx_group::SECP256R1, aws_lc_rs::kx_group::SECP384R1];
     Arc::new(p)
 }
 
@@ -94,7 +89,8 @@ fn server_certs(server: &Server, http: &[Directive], provider: &CryptoProvider) 
 /// ServerConfig for one virtual host. Ok(None) when the server has no certificate.
 pub fn server_config(server: &Server, http: &[Directive], provider: &Arc<CryptoProvider>, h2: bool) -> Result<Option<Arc<ServerConfig>>, String> {
     let Some(ck) = server_certs(server, http, provider)? else { return Ok(None) };
-    let protocols: Vec<String> = dirs(server, http, "ssl_protocols").first().map(|d| d.args.clone()).unwrap_or_else(|| vec!["TLSv1.2".into(), "TLSv1.3".into()]);
+    let protocols: Vec<String> =
+        dirs(server, http, "ssl_protocols").first().map(|d| d.args.clone()).unwrap_or_else(|| vec!["TLSv1.2".into(), "TLSv1.3".into()]);
     let mut versions: Vec<&'static rustls::SupportedProtocolVersion> = Vec::new();
     if protocols.iter().any(|p| p == "TLSv1.3") {
         versions.push(&rustls::version::TLS13);
@@ -110,7 +106,8 @@ pub fn server_config(server: &Server, http: &[Directive], provider: &Arc<CryptoP
     let builder = if verify == "off" {
         builder.with_no_client_auth()
     } else {
-        let ca = dirs(server, http, "ssl_client_certificate").first().and_then(|d| d.arg(0)).map(abs).ok_or("ssl_verify_client requires ssl_client_certificate")?;
+        let ca =
+            dirs(server, http, "ssl_client_certificate").first().and_then(|d| d.arg(0)).map(abs).ok_or("ssl_verify_client requires ssl_client_certificate")?;
         let mut roots = RootCertStore::empty();
         for c in CertificateDer::pem_file_iter(&ca).map_err(|e| format!("{ca}: {e}"))? {
             roots.add(c.map_err(|e| format!("{ca}: {e}"))?).map_err(|e| format!("{ca}: {e}"))?;
@@ -190,9 +187,10 @@ impl ResolvesServerCert for QuicResolver {
     fn resolve(&self, ch: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         // rustls honours the client's order (ignore_client_order = false): the first TLS 1.3 suite offered that
         // the provider has is the negotiated one (all TLS 1.3 AEAD suites are usable for QUIC).
-        let suite = ch.cipher_suites().iter().find(|cs| {
-            self.provider.cipher_suites.iter().any(|s| s.suite() == **cs && matches!(s, rustls::SupportedCipherSuite::Tls13(_)))
-        });
+        let suite = ch
+            .cipher_suites()
+            .iter()
+            .find(|cs| self.provider.cipher_suites.iter().any(|s| s.suite() == **cs && matches!(s, rustls::SupportedCipherSuite::Tls13(_))));
         if let Some(cs) = suite {
             let _ = self.hello.cipher.set(format!("{cs:?}"));
         }

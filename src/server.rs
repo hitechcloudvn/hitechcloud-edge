@@ -93,11 +93,7 @@ impl Edge {
             _ => "HTTP/1.1",
         };
         let request_uri = h.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
-        let headers = h
-            .headers
-            .iter()
-            .map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-            .collect::<Vec<_>>();
+        let headers = h.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect::<Vec<_>>();
         let mut headers = headers;
         // HTTP/2 carries the host in :authority.
         if !headers.iter().any(|(n, _)| n == "host") {
@@ -105,9 +101,8 @@ impl Edge {
                 headers.push(("host".into(), a.as_str().to_string()));
             }
         }
-        let inet = |a: Option<&pingora::protocols::l4::socket::SocketAddr>| {
-            a.and_then(|a| a.as_inet().copied()).unwrap_or_else(|| "0.0.0.0:0".parse().expect("addr"))
-        };
+        let inet =
+            |a: Option<&pingora::protocols::l4::socket::SocketAddr>| a.and_then(|a| a.as_inet().copied()).unwrap_or_else(|| "0.0.0.0:0".parse().expect("addr"));
         let tls = session.digest().and_then(|d| d.ssl_digest.as_ref()).map(|s| TlsInfo {
             protocol: crate::tls::protocol_name(&s.version),
             cipher: crate::tls::cipher_name(&s.cipher),
@@ -204,7 +199,7 @@ impl Edge {
                             continue;
                         }
                     }
-                    let status = status_override.filter(|_| status < 300 || status >= 400).unwrap_or(status);
+                    let status = status_override.filter(|_| !(300..400).contains(&status)).unwrap_or(status);
                     self.respond(session, st, status, body, location).await?;
                     return Ok(true);
                 }
@@ -272,7 +267,9 @@ impl Edge {
                             continue;
                         }
                         Ok(Some(t)) => {
-                            let buffered = t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some();
+                            // proxy_cache is served by the buffered path only.
+                            let cached = st.scope.first(ctx, "proxy_cache").and_then(|d| d.arg(0)).is_some_and(|z| z != "off");
+                            let buffered = t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some() || cached;
                             st.target = Some(t);
                             if !buffered {
                                 return Ok(false);
@@ -389,6 +386,52 @@ impl Edge {
             req.remove_header("Transfer-Encoding");
             req.insert_header("Content-Length", body.len().to_string())?;
         }
+        // proxy_cache: GET/HEAD without a request body and without an error_page status override only.
+        let pol = if status_override.is_none() && body.is_empty() { crate::cache::Policy::of(ctx, &st.scope, "proxy") } else { None };
+        let mut stale: Option<Arc<crate::cache::Entry>> = None;
+        let mut _fill: Option<Fill> = None;
+        let mut label = "MISS";
+        if let Some(pol) = &pol {
+            if pol.bypass {
+                label = "BYPASS";
+            } else {
+                if let Some(e) = pol.zone.lookup(&pol.hash) {
+                    if e.fresh() {
+                        if send_cached(ctx, &st.scope, &t, session, &pol.zone, &e, "HIT").await? {
+                            return Ok(None);
+                        }
+                    } else if pol.stale_ok("updating") {
+                        if pol.zone.begin_update(&pol.hash) {
+                            _fill = Some(Fill { zone: pol.zone.clone(), hash: pol.hash, update: true });
+                        } else if send_cached(ctx, &st.scope, &t, session, &pol.zone, &e, "UPDATING").await? {
+                            return Ok(None);
+                        }
+                    }
+                    stale = Some(e);
+                    label = "EXPIRED";
+                } else if pol.lock {
+                    match pol.zone.lock(&pol.hash) {
+                        None => _fill = Some(Fill { zone: pol.zone.clone(), hash: pol.hash, update: false }),
+                        Some(n) => {
+                            // Register before re-checking, so an unlock in between is not missed.
+                            let waiter = n.notified();
+                            tokio::pin!(waiter);
+                            waiter.as_mut().enable();
+                            if pol.zone.locked(&pol.hash, &n) && pol.zone.lookup(&pol.hash).filter(|e| e.fresh()).is_none() {
+                                let _ = tokio::time::timeout(pol.lock_timeout, waiter).await;
+                            }
+                            if let Some(e) = pol.zone.lookup(&pol.hash).filter(|e| e.fresh()) {
+                                if send_cached(ctx, &st.scope, &t, session, &pol.zone, &e, "HIT").await? {
+                                    return Ok(None);
+                                }
+                            }
+                        }
+                    }
+                }
+                pol.zone.misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            ctx.resp.upstream_cache_status = Some(label.into());
+        }
         let mut tried = Vec::new();
         let mut stale_retries = 0u32;
         let (mut up, peer, p) = loop {
@@ -444,6 +487,11 @@ impl Edge {
                     if tried.len() >= t.upstream.peers.len() || timeout {
                         let code = if timeout { 504 } else { 502 };
                         ctx.resp.upstream_status = Some(code.to_string());
+                        if let (Some(pol), Some(e)) = (&pol, &stale) {
+                            if stale_for(pol, code) && send_cached(ctx, &st.scope, &t, session, &pol.zone, e, "STALE").await? {
+                                return Ok(None);
+                            }
+                        }
                         let scope = st.scope.clone();
                         return Ok(Some(match phase::error_page(ctx, &scope, code) {
                             Some(x) => x,
@@ -456,6 +504,12 @@ impl Edge {
         let mut resp = up.response_header().cloned().ok_or_else(|| err(502, "no upstream header"))?;
         let status = resp.status.as_u16();
         ctx.resp.upstream_status = Some(status.to_string());
+        if let (Some(pol), Some(e)) = (&pol, &stale) {
+            if status >= 500 && stale_for(pol, status) && send_cached(ctx, &st.scope, &t, session, &pol.zone, e, "STALE").await? {
+                up.shutdown().await;
+                return Ok(None);
+            }
+        }
         if t.intercept_errors && status >= 300 {
             let scope = st.scope.clone();
             if let Some(x) = phase::error_page(ctx, &scope, status) {
@@ -467,8 +521,60 @@ impl Edge {
         if let Some(o) = status_override {
             resp.set_status(o)?;
         }
-        pass::upstream_response(ctx, &st.scope, &t, &mut resp);
         let head = ctx.method == "HEAD";
+        // proxy_cache store: GET only (HEAD has no body), not bypassed, cacheable per proxy_cache_valid / headers.
+        let raw: Vec<(String, String)> =
+            resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+        let valid = pol.as_ref().filter(|p| !p.bypass && ctx.method == "GET").and_then(|p| p.validity(status, &raw));
+        if pol.is_some() {
+            ctx.extra_headers.push(("X-Cache".into(), label.into()));
+        }
+        if let (Some(pol), Some(valid)) = (&pol, valid) {
+            // Read the whole body (up to CACHE_MAX_BODY), store it, then send it with a Content-Length.
+            let mut buf = bytes::BytesMut::new();
+            let mut complete = up.response_done();
+            while !complete && buf.len() <= CACHE_MAX_BODY {
+                match up.read_response_body().await? {
+                    Some(b) => buf.extend_from_slice(&b),
+                    None => complete = true,
+                }
+            }
+            let buf = buf.freeze();
+            if complete {
+                let headers: Vec<(String, String)> = raw.into_iter().filter(|(n, _)| !CACHE_SKIP_HEADERS.contains(&n.to_ascii_lowercase().as_str())).collect();
+                if let Err(e) = pol.zone.store(&pol.key, status, headers, &buf, valid) {
+                    log::error!("cache {} store failed: {e}", pol.zone.name);
+                }
+                drop(_fill.take());
+                resp.remove_header("Transfer-Encoding");
+                resp.insert_header("Content-Length", buf.len().to_string())?;
+            }
+            pass::upstream_response(ctx, &st.scope, &t, &mut resp);
+            let mut sent = buf.len() as u64;
+            session.write_response_header(Box::new(resp), complete && buf.is_empty()).await?;
+            if !buf.is_empty() {
+                session.write_response_body(Some(buf), complete).await?;
+            }
+            // Too large to cache: stream the rest.
+            while !complete {
+                match up.read_response_body().await? {
+                    Some(b) => {
+                        sent += b.len() as u64;
+                        session.write_response_body(Some(b), false).await?;
+                    }
+                    None => {
+                        session.write_response_body(None, true).await?;
+                        complete = true;
+                    }
+                }
+            }
+            ctx.resp.body_bytes_sent = sent;
+            ctx.resp.upstream_response_time = ctx.resp.upstream_header_time.clone();
+            self.connector.release_http_session(up, &peer, Some(t.upstream.keepalive_timeout)).await;
+            return Ok(None);
+        }
+        drop(_fill.take());
+        pass::upstream_response(ctx, &st.scope, &t, &mut resp);
         let mut done = up.response_done() || head;
         session.write_response_header(Box::new(resp), done).await?;
         let mut sent = 0u64;
@@ -489,6 +595,71 @@ impl Edge {
         self.connector.release_http_session(up, &peer, Some(t.upstream.keepalive_timeout)).await;
         Ok(None)
     }
+}
+
+/// Largest response body proxy_cache keeps (bigger ones are streamed, not stored).
+const CACHE_MAX_BODY: usize = 8 << 20;
+/// Upstream headers never stored with a cached response (framing, hop-by-hop, per-response).
+const CACHE_SKIP_HEADERS: &[&str] =
+    &["connection", "keep-alive", "transfer-encoding", "content-length", "proxy-connection", "te", "trailer", "upgrade", "date", "set-cookie"];
+
+/// Releases a proxy_cache fill (cache lock or stale-update mark) when the filling request ends, however it ends.
+struct Fill {
+    zone: Arc<crate::cache::Zone>,
+    hash: [u8; 16],
+    update: bool,
+}
+
+impl Drop for Fill {
+    fn drop(&mut self) {
+        if self.update {
+            self.zone.end_update(&self.hash);
+        } else {
+            self.zone.unlock(&self.hash);
+        }
+    }
+}
+
+fn stale_for(pol: &crate::cache::Policy, code: u16) -> bool {
+    match code {
+        504 => pol.stale_ok("timeout"),
+        502 => pol.stale_ok("error") || pol.stale_ok("invalid_header") || pol.stale_ok("http_502"),
+        s => pol.stale_ok(&format!("http_{s}")),
+    }
+}
+
+/// Sends a proxy_cache entry (headers through the location's usual header processing). false = body unreadable (entry dropped).
+async fn send_cached(
+    ctx: &mut Ctx,
+    scope: &Scope,
+    t: &Target,
+    session: &mut Session,
+    zone: &crate::cache::Zone,
+    e: &crate::cache::Entry,
+    label: &str,
+) -> Result<bool> {
+    let Ok(body) = zone.read_body(e).await else {
+        zone.remove(&e.hash);
+        return Ok(false);
+    };
+    zone.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut resp = ResponseHeader::build(e.status, Some(e.headers.len() + 4))?;
+    for (n, v) in &e.headers {
+        resp.append_header(n.clone(), v.as_str())?;
+    }
+    resp.insert_header("Content-Length", body.len().to_string())?;
+    ctx.resp.upstream_cache_status = Some(label.into());
+    ctx.resp.upstream_status = None;
+    ctx.resp.upstream_addr = None;
+    ctx.extra_headers.push(("X-Cache".into(), label.into()));
+    pass::upstream_response(ctx, scope, t, &mut resp);
+    let head = ctx.method == "HEAD";
+    ctx.resp.body_bytes_sent = if head { 0 } else { body.len() as u64 };
+    session.write_response_header(Box::new(resp), head || body.is_empty()).await?;
+    if !head && !body.is_empty() {
+        session.write_response_body(Some(body), true).await?;
+    }
+    Ok(true)
 }
 
 fn rand_id() -> u128 {
@@ -540,7 +711,14 @@ impl ProxyHttp for Edge {
         // HTTP/1.1 and HTTP/2 (upstream issues #1029, #1031: a silent HTTP/2 stream no longer
         // parks its task and keeps the connection active forever).
         let timeout_of = |name: &str| {
-            server.directives.iter().chain(self.rt.http.directives.iter()).find(|d| d.name == name).and_then(|d| d.arg(0)).and_then(parse_time).unwrap_or(std::time::Duration::from_secs(60))
+            server
+                .directives
+                .iter()
+                .chain(self.rt.http.directives.iter())
+                .find(|d| d.name == name)
+                .and_then(|d| d.arg(0))
+                .and_then(parse_time)
+                .unwrap_or(std::time::Duration::from_secs(60))
         };
         // Upgrade (websocket) requests keep the previous 60 s downstream read timeout of the tunnel.
         if session.req_header().headers.get("upgrade").is_none() {

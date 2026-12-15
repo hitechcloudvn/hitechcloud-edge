@@ -106,7 +106,11 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     use std::fmt::Write;
     let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let mut o = String::with_capacity(8192);
-    let _ = writeln!(o, "# HELP hitechcloud_edge_requests_total Requests completed.\n# TYPE hitechcloud_edge_requests_total counter\nhitechcloud_edge_requests_total {}", l(&REQUESTS));
+    let _ = writeln!(
+        o,
+        "# HELP hitechcloud_edge_requests_total Requests completed.\n# TYPE hitechcloud_edge_requests_total counter\nhitechcloud_edge_requests_total {}",
+        l(&REQUESTS)
+    );
     let _ = writeln!(o, "# HELP hitechcloud_edge_responses_total Responses by status class.\n# TYPE hitechcloud_edge_responses_total counter");
     for (i, c) in ["1xx", "1xx", "2xx", "3xx", "4xx", "5xx"].iter().enumerate().skip(1) {
         let _ = writeln!(o, "hitechcloud_edge_responses_total{{class=\"{c}\"}} {}", l(&STATUS[i]));
@@ -122,9 +126,22 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     let _ = writeln!(o, "# HELP hitechcloud_edge_request_duration_p99_seconds P99 estimate (bucket bound).\n# TYPE hitechcloud_edge_request_duration_p99_seconds gauge\nhitechcloud_edge_request_duration_p99_seconds {}", quantile(0.99) as f64 / 1000.0);
     let _ = writeln!(o, "# HELP hitechcloud_edge_requests_in_flight Requests being processed.\n# TYPE hitechcloud_edge_requests_in_flight gauge\nhitechcloud_edge_requests_in_flight {}", l(&ACTIVE));
     let _ = writeln!(o, "# TYPE hitechcloud_edge_bytes_sent_total counter\nhitechcloud_edge_bytes_sent_total {}", l(&BYTES_SENT));
-    let _ = writeln!(o, "# HELP hitechcloud_edge_tls_requests_total Requests over TLS by version / key exchange.\n# TYPE hitechcloud_edge_tls_requests_total counter");
-    let _ = writeln!(o, "hitechcloud_edge_tls_requests_total{{version=\"TLSv1.3\"}} {}\nhitechcloud_edge_tls_requests_total{{version=\"TLSv1.2\"}} {}", l(&TLS13), l(&TLS12));
-    let _ = writeln!(o, "hitechcloud_edge_tls_requests_total{{kx=\"post-quantum\"}} {}\nhitechcloud_edge_tls_requests_total{{kx=\"classical\"}} {}", l(&TLS_PQ), l(&TLS_CLASSIC));
+    let _ = writeln!(
+        o,
+        "# HELP hitechcloud_edge_tls_requests_total Requests over TLS by version / key exchange.\n# TYPE hitechcloud_edge_tls_requests_total counter"
+    );
+    let _ = writeln!(
+        o,
+        "hitechcloud_edge_tls_requests_total{{version=\"TLSv1.3\"}} {}\nhitechcloud_edge_tls_requests_total{{version=\"TLSv1.2\"}} {}",
+        l(&TLS13),
+        l(&TLS12)
+    );
+    let _ = writeln!(
+        o,
+        "hitechcloud_edge_tls_requests_total{{kx=\"post-quantum\"}} {}\nhitechcloud_edge_tls_requests_total{{kx=\"classical\"}} {}",
+        l(&TLS_PQ),
+        l(&TLS_CLASSIC)
+    );
     let _ = writeln!(o, "# TYPE hitechcloud_edge_upstream_errors_total counter\nhitechcloud_edge_upstream_errors_total {}", l(&UPSTREAM_ERRORS));
     let _ = writeln!(o, "# HELP hitechcloud_edge_upstream_peer Upstream peers: requests, errors, active, healthy.\n# TYPE hitechcloud_edge_upstream_peer_requests_total counter");
     let mut ups: Vec<_> = rt.upstreams.named.values().collect();
@@ -207,7 +224,11 @@ impl pingora::apps::http_app::ServeHttp for Admin {
             "/xdp/top" => (200, "application/json", crate::xdp::top_json(50)),
             "/status" => {
                 let active = ACTIVE.load(Ordering::Relaxed);
-                (200, "text/plain", format!("Active requests: {active}\nrequests {}\np50_ms {}\np99_ms {}\n", REQUESTS.load(Ordering::Relaxed), quantile(0.5), quantile(0.99)))
+                (
+                    200,
+                    "text/plain",
+                    format!("Active requests: {active}\nrequests {}\np50_ms {}\np99_ms {}\n", REQUESTS.load(Ordering::Relaxed), quantile(0.5), quantile(0.99)),
+                )
             }
             _ => (404, "text/plain", "not found\n".into()),
         };
@@ -224,4 +245,3 @@ impl pingora::apps::http_app::ServeHttp for Admin {
             .unwrap()
     }
 }
-
