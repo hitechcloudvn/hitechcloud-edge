@@ -55,8 +55,10 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
     let daemon = args.iter().any(|a| a == "-d" || a == "--daemon");
     let conf = ServerConf {
         threads,
-        upstream_keepalive_pool_size: 1024,
-        max_retries: 4,
+        // idle upstream connections: the sum of the `keepalive` of every upstream group (at least 1024)
+        upstream_keepalive_pool_size: proxy::upstream::Upstreams::pool_size(&rt.http.directives),
+        // attempts per request; proxy_next_upstream_tries / _timeout and the number of peers limit it further
+        max_retries: 16,
         grace_period_seconds: Some(opt(args, "--grace").and_then(|v| v.parse().ok()).unwrap_or(30)),
         graceful_shutdown_timeout_seconds: Some(opt(args, "--shutdown-timeout").and_then(|v| v.parse().ok()).unwrap_or(30)),
         pid_file: opt(args, "--pid").unwrap_or("/run/hitechcloud-edge.pid").to_string(),
@@ -69,7 +71,9 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
     let mut server = Server::new_with_opt_and_conf(Some(popt), conf);
     server.bootstrap();
     let rt = Arc::new(rt);
-    let connector = Arc::new(pingora::connectors::http::Connector::new(None));
+    let connector = Arc::new(pingora::connectors::http::Connector::new(Some(pingora::connectors::ConnectorOptions::new(
+        proxy::upstream::Upstreams::pool_size(&rt.http.directives),
+    ))));
     let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
     let h2_windows = match server::h2_windows(&rt.http.directives) {
         Ok(w) => w,
@@ -347,7 +351,7 @@ impl pingora::services::background::BackgroundService for Startup {
         metrics::READY.store(true, std::sync::atomic::Ordering::Relaxed);
         let ups = self.rt.upstreams.clone();
         tokio::select! {
-            _ = ups.clone().health_loop(std::time::Duration::from_secs(5)) => {}
+            _ = ups.clone().health_loop() => {}
             _ = ups.resolve_loop() => {}
             _ = shutdown.changed() => {}
         }

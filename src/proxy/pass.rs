@@ -46,6 +46,93 @@ pub struct Target {
     pub ssl_ca: Option<(String, Arc<pingora::protocols::tls::CaType>)>,
     /// `proxy_ssl_name <name>`: name sent as SNI and verified (default: the host of proxy_pass).
     pub ssl_name: Option<String>,
+    /// `proxy_next_upstream` / `_tries` / `_timeout`.
+    pub next: NextUpstream,
+}
+
+/// When a request is passed to the next peer (`proxy_next_upstream`, default `error timeout`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NextUpstream {
+    /// connect / write / read error, connection closed before the response header
+    pub error: bool,
+    pub timeout: bool,
+    /// malformed response header
+    pub invalid_header: bool,
+    /// http_500, http_502, ... statuses
+    pub statuses: Vec<u16>,
+    /// also POST / PATCH / LOCK once the request was sent
+    pub non_idempotent: bool,
+    /// `proxy_next_upstream_tries` (0 = unlimited).
+    pub tries: u32,
+    /// `proxy_next_upstream_timeout` (None = unlimited).
+    pub time: Option<Duration>,
+}
+
+impl Default for NextUpstream {
+    fn default() -> Self {
+        NextUpstream { error: true, timeout: true, invalid_header: false, statuses: Vec::new(), non_idempotent: false, tries: 0, time: None }
+    }
+}
+
+/// How an upstream attempt failed (proxy_next_upstream classes).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fail {
+    Error,
+    Timeout,
+    InvalidHeader,
+}
+
+/// Request variable carrying the `sticky cookie` Set-Cookie of the chosen peer (not addressable from the
+/// configuration).
+pub const STICKY_VAR: &str = "\0sticky";
+
+const NEXT_STATUSES: [u16; 7] = [500, 502, 503, 504, 403, 404, 429];
+
+impl NextUpstream {
+    fn parse(args: &[String]) -> Result<NextUpstream, String> {
+        let mut n = NextUpstream { error: false, timeout: false, ..Default::default() };
+        for a in args {
+            match a.as_str() {
+                "off" if args.len() == 1 => {}
+                "error" => n.error = true,
+                "timeout" => n.timeout = true,
+                "invalid_header" => n.invalid_header = true,
+                "non_idempotent" => n.non_idempotent = true,
+                s => match s.strip_prefix("http_").and_then(|c| c.parse::<u16>().ok()).filter(|c| NEXT_STATUSES.contains(c)) {
+                    Some(c) => n.statuses.push(c),
+                    None => return Err(format!("invalid value \"{a}\"")),
+                },
+            }
+        }
+        Ok(n)
+    }
+
+    fn of(scope: &Scope, ctx: &Ctx) -> NextUpstream {
+        let mut n = scope.first(ctx, "proxy_next_upstream").and_then(|d| Self::parse(&d.args).ok()).unwrap_or_default();
+        n.tries = scope.first(ctx, "proxy_next_upstream_tries").and_then(|d| d.arg(0)).and_then(|v| v.parse().ok()).unwrap_or(0);
+        n.time = scope.first(ctx, "proxy_next_upstream_timeout").and_then(|d| d.arg(0)).and_then(parse_time).filter(|d| !d.is_zero());
+        n
+    }
+
+    /// Whether another attempt is allowed after `tried` attempts that started at `since`.
+    pub fn budget(&self, tried: usize, since: std::time::Instant) -> bool {
+        (self.tries == 0 || (tried as u32) < self.tries) && self.time.is_none_or(|t| since.elapsed() < t)
+    }
+
+    /// Whether an attempt that failed this way may be repeated on another peer. `sent`: the request reached the
+    /// peer (a connect failure never did).
+    pub fn retry_error(&self, f: Fail, sent: bool, method: &str) -> bool {
+        let kind = match f {
+            Fail::Error => self.error,
+            Fail::Timeout => self.timeout,
+            Fail::InvalidHeader => self.invalid_header,
+        };
+        kind && (!sent || self.non_idempotent || !matches!(method, "POST" | "PATCH" | "LOCK"))
+    }
+
+    pub fn retry_status(&self, status: u16, method: &str) -> bool {
+        self.statuses.contains(&status) && (self.non_idempotent || !matches!(method, "POST" | "PATCH" | "LOCK"))
+    }
 }
 
 /// CA certificates of `proxy_ssl_trusted_certificate` (cached per path).
@@ -143,6 +230,15 @@ pub fn validate(directives: &[crate::conf::parse::Directive]) -> Result<(), Stri
                 if n.contains('$') {
                     return Err(format!("variables are not supported in \"proxy_ssl_name\" in {}", d.at()));
                 }
+            }
+            "proxy_next_upstream" => {
+                NextUpstream::parse(&d.args).map_err(|e| format!("{e} in \"proxy_next_upstream\" in {}", d.at()))?;
+            }
+            "proxy_next_upstream_tries" => {
+                d.arg(0).and_then(|v| v.parse::<u32>().ok()).ok_or_else(|| format!("invalid proxy_next_upstream_tries in {}", d.at()))?;
+            }
+            "proxy_next_upstream_timeout" => {
+                d.arg(0).and_then(parse_time).ok_or_else(|| format!("invalid proxy_next_upstream_timeout in {}", d.at()))?;
             }
             "proxy_header_timeout" => {
                 d.arg(0).and_then(parse_time).ok_or_else(|| format!("invalid proxy_header_timeout in {}", d.at()))?;
@@ -245,6 +341,7 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         ssl_verify: !off("proxy_ssl_verify"),
         ssl_ca: scope.first(ctx, "proxy_ssl_trusted_certificate").and_then(|d| d.arg(0)).and_then(|p| load_ca(p).ok().map(|c| (p.to_string(), c))),
         ssl_name: scope.first(ctx, "proxy_ssl_name").and_then(|d| d.arg(0)).map(str::to_string),
+        next: NextUpstream::of(scope, ctx),
     };
     let port = host.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| if tls { "443".into() } else { "80".into() });
     ctx.vars.insert("proxy_host".into(), host.to_string());
@@ -344,6 +441,9 @@ fn add_header_status(s: u16) -> bool {
 
 /// Upstream response → client response headers.
 pub fn upstream_response(ctx: &mut Ctx, scope: &Scope, t: &Target, resp: &mut ResponseHeader) {
+    if let Some(c) = ctx.vars.remove(STICKY_VAR) {
+        let _ = resp.append_header("Set-Cookie", c);
+    }
     ctx.resp.upstream_headers = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
     let mut hide: Vec<String> = DEFAULT_HIDE.iter().map(|s| s.to_string()).collect();
     for d in scope.get(ctx, "proxy_hide_header") {
@@ -450,6 +550,26 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_upstream_policy() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = NextUpstream::default();
+        assert!(d.retry_error(Fail::Error, true, "GET") && d.retry_error(Fail::Timeout, true, "GET") && !d.retry_error(Fail::InvalidHeader, true, "GET"));
+        assert!(!d.retry_error(Fail::Error, true, "POST") && d.retry_error(Fail::Error, false, "POST"), "POST only before it was sent");
+        assert!(!d.retry_status(502, "GET"));
+        let n = NextUpstream::parse(&a(&["error", "http_502", "http_503", "non_idempotent"])).unwrap();
+        assert!(!n.retry_error(Fail::Timeout, false, "GET") && n.retry_status(503, "POST") && !n.retry_status(500, "GET"));
+        let off = NextUpstream::parse(&a(&["off"])).unwrap();
+        assert!(!off.retry_error(Fail::Error, false, "GET"));
+        assert!(NextUpstream::parse(&a(&["http_418"])).is_err() && NextUpstream::parse(&a(&["off", "error"])).is_err());
+        let t = NextUpstream { tries: 2, time: Some(Duration::from_secs(60)), ..Default::default() };
+        let now = std::time::Instant::now();
+        assert!(t.budget(1, now) && !t.budget(2, now));
+        let z = NextUpstream { time: Some(Duration::from_millis(1)), ..Default::default() };
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(!z.budget(1, now));
+    }
 
     #[test]
     fn escaping() {

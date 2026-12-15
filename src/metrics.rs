@@ -154,12 +154,24 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     for u in ups {
         let peers = u.peers();
         let _ = writeln!(o, "hitechcloud_edge_upstream_peers{{upstream=\"{}\"}} {}", u.name, peers.len());
+        let _ = writeln!(o, "hitechcloud_edge_upstream_info{{upstream=\"{}\",method=\"{}\"}} 1", u.name, u.method.name());
         for p in peers.iter() {
             let lbl = format!("upstream=\"{}\",peer=\"{}\"", u.name, p.addr);
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_requests_total{{{lbl}}} {}", l(&p.requests));
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_errors_total{{{lbl}}} {}", l(&p.errors));
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_active{{{lbl}}} {}", l(&p.active));
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_healthy{{{lbl}}} {}", p.healthy.load(Ordering::Relaxed) as u8);
+            // selectable now: not down, healthy, outside a passive fail_timeout, below max_conns
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_up{{{lbl}}} {}", p.usable() as u8);
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_backup{{{lbl}}} {}", p.backup as u8);
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_weight{{{lbl}}} {}", p.effective_weight());
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_max_conns{{{lbl}}} {}", p.max_conns);
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_health_checks_total{{{lbl},result=\"ok\"}} {}", l(&p.checks_ok));
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_health_checks_total{{{lbl},result=\"failed\"}} {}", l(&p.checks_failed));
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_header_seconds_sum{{{lbl}}} {:.6}", l(&p.header_us_total) as f64 / 1e6);
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_header_seconds_count{{{lbl}}} {}", l(&p.header_count));
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_header_seconds_avg{{{lbl}}} {:.6}", l(&p.ewma_header_us) as f64 / 1e6);
+            let _ = writeln!(o, "hitechcloud_edge_upstream_peer_response_seconds_avg{{{lbl}}} {:.6}", l(&p.ewma_last_us) as f64 / 1e6);
         }
     }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_cache_requests_total counter");

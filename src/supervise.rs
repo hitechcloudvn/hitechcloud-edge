@@ -105,7 +105,11 @@ pub fn fingerprint(roots: &[PathBuf], exclude: &[PathBuf]) -> u64 {
         }
         *n += 1;
         p.hash(h);
-        (m.len(), m.mtime(), m.mtime_nsec(), m.ino(), m.dev()).hash(h);
+        // a directory changes with its entries (walked below), not with its own mtime: creating an ignored file
+        // (pid, socket, log) must not count
+        if !m.is_dir() {
+            (m.len(), m.mtime(), m.mtime_nsec(), m.ino(), m.dev()).hash(h);
+        }
         if m.is_dir() && depth < MAX_DEPTH {
             let Ok(rd) = std::fs::read_dir(p) else { return };
             let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
