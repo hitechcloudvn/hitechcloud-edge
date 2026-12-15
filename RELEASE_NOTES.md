@@ -4,6 +4,9 @@
 
 **Upgrade note:** retries to the next peer are now limited by default — see "Retries".
 
+- **XDP program license**: `xdp/hitechcloud_xdp.c` is now dual-licensed MIT or GPL-2.0 (`SPDX: GPL-2.0 OR MIT`,
+  license section `Dual MIT/GPL`, which the kernel accepts as GPL-compatible); a test checks the section and, where
+  eBPF may be loaded, that the kernel verifier still accepts the program. See `NOTICE`.
 - **License**: hitechcloud-edge is now licensed under the Apache License 2.0 (`LICENSE`, `NOTICE` with the
   third-party components). Packages install both files; the rpm metadata says `Apache-2.0` instead of `NOASSERTION`.
   CI checks the licenses of every dependency (`cargo deny check licenses`, allow-list in `deny.toml`).
