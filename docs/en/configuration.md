@@ -283,6 +283,7 @@ upstream app {
 | `backup` | used only when no primary peer is usable |
 | `down` | never used (and not health-checked) |
 | `resolve` | keep the host name and look it up again every `resolver_interval` |
+| `service=<name>` | with `resolve`: discover the peers from DNS SRV records (since 1.6.0, see below) |
 | `route=id` | route id of the peer for `sticky` (letters, digits, `_-.`, up to 64 characters; default: a hash of the address). Since 1.5.1 |
 
 ### Load-balancing methods
@@ -483,6 +484,27 @@ http {
 - The current number of peers is in the metric `hitechcloud_edge_upstream_peers{upstream="…"}`
   ([Operations](operations.md#metrics-and-status)).
 
+#### DNS SRV discovery (`service=`, since 1.6.0)
+
+```
+upstream app {
+    server app.service.example.com service=http resolve max_fails=2;    # SRV _http._tcp.app.service.example.com
+    server db.example.com service=_pg._tcp resolve;                      # SRV _pg._tcp.db.example.com
+    resolver_interval 10s;
+}
+```
+
+- The name is given without a port. `service=http` queries `_http._tcp.<name>`; a value starting with `_`
+  (`_svc._proto`) is used as it is.
+- Every `resolver_interval` the edge asks the nameservers of `/etc/resolv.conf` for the SRV records (UDP, TCP when
+  the answer is truncated; search domains are not applied, write the full name). Each record's target is resolved to
+  its addresses through the system resolver and every address becomes a peer on the record's port.
+- Weight = the record's weight (at least 1, at most 100). The records with the lowest priority present are the
+  primary peers; records with a higher priority become `backup` peers (used only when every primary peer is down).
+  The other parameters of the line (`max_fails`, `max_conns`, `slow_start`…) apply to every peer.
+- As with `resolve`: unchanged peers keep their state; a failed query (timeout, NXDOMAIN, server error) keeps the
+  previous peers; an empty answer empties the group; a target `.` ("service not available") gives no peer.
+
 ### Full example
 
 ```
@@ -542,6 +564,22 @@ location /api/ {
   (chain and name) against the system trust store — see [Upstream TLS verification](#upstream-tls-verification).
 - `proxy_intercept_errors on` lets `error_page` replace upstream error responses; such locations, and locations with
   ModSecurity or `proxy_cache`, use a buffered path (the request body is read completely before it is sent).
+
+### Response buffering (`proxy_buffering`, since 1.6.0)
+
+The edge never waits for the upstream response to be complete before sending it: every chunk is passed on as soon
+as the client can take it, so `proxy_buffering` does not change the time to first byte.
+
+- `proxy_buffering on` (default): the upstream response may be **read ahead** of a slow client, up to
+  `proxy_buffers <number> <size>` bytes (for example `proxy_buffers 128 32k` = 4 MiB, at most 32 MiB) per response
+  in memory, so the upstream connection is released sooner. Without `proxy_buffers` (or with less than 128 KiB) the
+  read-ahead stays at the built-in depth of 4 chunks — the behaviour of earlier versions. Nothing is written to disk
+  (`proxy_max_temp_file_size`, `proxy_temp_path` have no effect).
+- `proxy_buffering off`, or the header `X-Accel-Buffering: no` from the upstream (for that response only; the
+  header is not passed to the client): nothing is held anywhere — in particular gzip / brotli / zstd compression
+  flushes after every chunk instead of collecting a block. Responses of type `text/event-stream` (server-sent
+  events) are always handled this way, whatever `proxy_buffering` says.
+- `proxy_buffer_size`, `proxy_busy_buffers_size` are accepted and have no effect.
 
 ### Upstream TLS verification
 

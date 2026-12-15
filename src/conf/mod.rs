@@ -3,3 +3,4 @@ pub mod json;
 pub mod model;
 pub mod parse;
 pub mod pattern;
+pub mod yaml;

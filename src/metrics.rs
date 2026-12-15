@@ -254,6 +254,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_cache_stores_total{{zone=\"{}\"}} {}", z.name, l(&z.stores));
         let _ = writeln!(o, "hitechcloud_edge_cache_bytes{{zone=\"{}\"}} {}", z.name, l(&z.bytes));
         let _ = writeln!(o, "hitechcloud_edge_cache_purged_total{{zone=\"{}\"}} {}", z.name, l(&z.purged));
+        let _ = writeln!(o, "hitechcloud_edge_cache_revalidated_total{{zone=\"{}\"}} {}", z.name, l(&z.revalidated));
     }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_limit_req_total counter");
     let mut lz: Vec<_> = rt.limits.req.values().collect();
