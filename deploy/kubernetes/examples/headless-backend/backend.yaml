@@ -1,0 +1,59 @@
+# Demo backend: agnhost netexec (Kubernetes e2e test image) answering on 8080 (/hostname, /echo?msg=...).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-backend
+  labels:
+    app.kubernetes.io/name: demo-backend
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: demo-backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: demo-backend
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: registry.k8s.io/e2e-test-images/agnhost:2.53
+          args: ["netexec", "--http-port=8080"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+# Headless: DNS returns one A/AAAA record per ready pod, which the edge balances itself.
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-backend
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: demo-backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

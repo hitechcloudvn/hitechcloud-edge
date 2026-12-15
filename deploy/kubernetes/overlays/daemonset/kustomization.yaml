@@ -1,0 +1,28 @@
+# One pod per node instead of a Deployment + HPA; the Service keeps the client source address
+# (externalTrafficPolicy: Local sends traffic only to nodes that run a pod).
+#   kustomize build deploy/kubernetes/overlays/daemonset
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - daemonset.yaml
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: hitechcloud-edge
+  - patch: |-
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: hitechcloud-edge
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: hitechcloud-edge
+      spec:
+        externalTrafficPolicy: Local

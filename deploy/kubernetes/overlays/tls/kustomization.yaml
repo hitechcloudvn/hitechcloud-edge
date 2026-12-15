@@ -1,0 +1,36 @@
+# HTTPS on 8443 (Service 443) with the certificate of the Secret hitechcloud-edge-tls (type kubernetes.io/tls),
+# mounted at /etc/hitechcloud-edge/tls/default/. Renewals (e.g. by cert-manager) are hot reloaded.
+#   kubectl -n edge create secret tls hitechcloud-edge-tls --cert=fullchain.pem --key=privkey.pem
+#   kustomize build deploy/kubernetes/overlays/tls | kubectl -n edge apply -f -
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+configMapGenerator:
+  - name: hitechcloud-edge
+    behavior: replace
+    files:
+      - hitechcloud-edge.conf
+    options:
+      disableNameSuffixHash: true
+patches:
+  - target:
+      kind: Deployment
+      name: hitechcloud-edge
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/ports/-
+        value: {name: https, containerPort: 8443, protocol: TCP}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: tls-default, mountPath: /etc/hitechcloud-edge/tls/default, readOnly: true}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: tls-default, secret: {secretName: hitechcloud-edge-tls}}
+  - target:
+      kind: Service
+      name: hitechcloud-edge
+    patch: |-
+      - op: add
+        path: /spec/ports/-
+        value: {name: https, port: 443, targetPort: https, protocol: TCP}

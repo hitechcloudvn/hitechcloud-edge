@@ -1,0 +1,114 @@
+# One edge pod per node (select the nodes with nodeSelector/tolerations below).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: hitechcloud-edge
+spec:
+  revisionHistoryLimit: 5
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: edge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: edge
+      annotations:
+        kubectl.kubernetes.io/default-container: edge
+    spec:
+      serviceAccountName: hitechcloud-edge
+      automountServiceAccountToken: false
+      # > preStop sleep (5) + --grace (10) + --shutdown-timeout (30)
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: edge
+          image: ghcr.io/hitechcloudvn/hitechcloud-edge
+          imagePullPolicy: IfNotPresent
+          args:
+            - -c
+            - /etc/hitechcloud-edge/hitechcloud-edge.conf
+            - --metrics
+            - 0.0.0.0:9180
+            - --pid
+            - /tmp/hitechcloud-edge.pid
+            - --upgrade-sock
+            - /tmp/hitechcloud-edge-upgrade.sock
+            - --watch-interval
+            - "2"
+            - --grace
+            - "10"
+            - --shutdown-timeout
+            - "30"
+            - --log-format
+            - json
+            - --log-timezone
+            - utc
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 9180
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 1
+          lifecycle:
+            # Kubernetes >= 1.30; remove on older clusters (the image has no shell for an exec sleep)
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/hitechcloud-edge/conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      # nodeSelector:
+      #   example.com/edge: "true"
+      volumes:
+        - name: config
+          configMap:
+            name: hitechcloud-edge
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
