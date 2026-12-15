@@ -33,6 +33,10 @@
 //! default 5s) through the system resolver — for Kubernetes headless Services (one address per ready pod) and other
 //! DNS-based discovery. Peers whose address stays keep their counters and health; a failed lookup keeps the previous
 //! addresses; a name that does not resolve at start gives an empty group (502 until it does).
+//!
+//! `server name service=http resolve` (or `service=_svc._proto`) looks up the DNS SRV records of `_http._tcp.name`
+//! instead, at the same interval ([`super::srv`]): every target (resolved to its addresses) becomes a peer on the
+//! record's port with the record's weight (1..=100); the lowest priority present is primary, higher ones are backups.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -438,9 +442,45 @@ impl PeerParams {
 /// A `server ... resolve` line: the name and the addresses it currently has.
 #[derive(Debug)]
 struct Dynamic {
+    /// `host:port` to resolve, or the SRV owner name (`_svc._proto.host`) with `srv`.
     name: String,
+    srv: bool,
     params: PeerParams,
-    current: Mutex<Vec<SocketAddr>>,
+    current: Mutex<Vec<Found>>,
+}
+
+/// An address of a dynamic line; SRV answers also carry the record's weight and whether it is a backup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Found {
+    addr: SocketAddr,
+    srv: Option<(i64, bool)>,
+}
+
+impl From<SocketAddr> for Found {
+    fn from(addr: SocketAddr) -> Found {
+        Found { addr, srv: None }
+    }
+}
+
+impl Dynamic {
+    /// Parameters of the peer for `f`: the line's, with the SRV weight / priority when there is one.
+    fn params_for(&self, f: &Found) -> PeerParams {
+        let mut p = self.params.clone();
+        if let Some((w, backup)) = f.srv {
+            p.weight = w;
+            p.backup = p.backup || backup;
+        }
+        p
+    }
+}
+
+/// SRV records → peers, targets resolved with the system resolver (blocking: configuration load only).
+fn srv_found_blocking(records: &[super::srv::Srv]) -> Vec<Found> {
+    use std::net::ToSocketAddrs;
+    super::srv::peers(records, |t, port| (t, port).to_socket_addrs().map(|i| i.collect()).unwrap_or_default())
+        .into_iter()
+        .map(|(addr, w, b)| Found { addr, srv: Some((w, b)) })
+        .collect()
 }
 
 /// `sticky cookie` settings.
@@ -877,8 +917,32 @@ fn resolve(addr: &str) -> Result<Vec<SocketAddr>, String> {
     with_port(addr).to_socket_addrs().map(|i| i.collect()).map_err(|e| format!("host not found in upstream \"{addr}\": {e}"))
 }
 
+/// SRV records → peers, targets resolved with the system resolver (resolve loop; a target that does not resolve
+/// gives no peer this round).
+async fn srv_found(records: &[super::srv::Srv]) -> Vec<Found> {
+    let mut addrs: HashMap<(String, u16), Vec<SocketAddr>> = HashMap::new();
+    for r in records.iter().filter(|r| !r.target.is_empty()) {
+        let key = (r.target.clone(), r.port);
+        if addrs.contains_key(&key) {
+            continue;
+        }
+        let v = match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((r.target.as_str(), r.port))).await {
+            Ok(Ok(it)) => it.collect(),
+            _ => {
+                log::warn!("cannot resolve SRV target {}", r.target);
+                Vec::new()
+            }
+        };
+        addrs.insert(key, v);
+    }
+    super::srv::peers(records, |t, port| addrs.get(&(t.to_string(), port)).cloned().unwrap_or_default())
+        .into_iter()
+        .map(|(addr, w, b)| Found { addr, srv: Some((w, b)) })
+        .collect()
+}
+
 /// Sorted, deduplicated addresses (stable comparison between lookups).
-fn normalized(mut v: Vec<SocketAddr>) -> Vec<SocketAddr> {
+fn normalized<T: Ord>(mut v: Vec<T>) -> Vec<T> {
     v.sort();
     v.dedup();
     v
@@ -957,9 +1021,12 @@ impl Upstream {
                     let a = c.arg(0).ok_or_else(|| format!("invalid server in {at}"))?;
                     let mut p = PeerParams::default();
                     let mut dns = false;
+                    let mut service = None;
                     for o in &c.args[1..] {
                         if o == "resolve" {
                             dns = true;
+                        } else if let Some(s) = o.strip_prefix("service=") {
+                            service = Some(s.to_string());
                         } else if !p.parse(o, &at)? {
                             return Err(format!("invalid parameter \"{o}\" in {at}"));
                         }
@@ -967,16 +1034,26 @@ impl Upstream {
                     if dns && a.starts_with("unix:") {
                         return Err(format!("\"resolve\" cannot be used with a unix socket in {at}"));
                     }
-                    if dns {
+                    if let Some(svc) = service {
+                        if !dns {
+                            return Err(format!("\"service\" requires \"resolve\" in {at}"));
+                        }
+                        let qname = super::srv::query_name(&svc, a).map_err(|e| format!("{e} in {at}"))?;
+                        let found = super::srv::lookup_blocking(&qname, &super::srv::nameservers()).map(|r| srv_found_blocking(&r)).unwrap_or_else(|e| {
+                            log::warn!("SRV lookup of {qname} failed: {e} in {at} (retried every {}s)", resolve_interval.as_secs());
+                            Vec::new()
+                        });
+                        dynamic.push(Dynamic { name: qname, srv: true, params: p, current: Mutex::new(normalized(found)) });
+                    } else if dns {
                         if a.parse::<SocketAddr>().is_ok() || with_port(a).parse::<SocketAddr>().is_ok() {
                             return Err(format!("\"resolve\" needs a host name, not an address, in {at}"));
                         }
                         // A name that does not resolve yet is not an error: the group fills once DNS answers.
-                        let addrs = resolve(a).map(normalized).unwrap_or_else(|e| {
+                        let addrs = resolve(a).map(|v| normalized(v.into_iter().map(Found::from).collect())).unwrap_or_else(|e| {
                             log::warn!("{e} in {at} (retried every {}s)", resolve_interval.as_secs());
                             Vec::new()
                         });
-                        dynamic.push(Dynamic { name: with_port(a), params: p, current: Mutex::new(addrs) });
+                        dynamic.push(Dynamic { name: with_port(a), srv: false, params: p, current: Mutex::new(addrs) });
                     } else {
                         for addr in resolve(a).map_err(|e| format!("{e} in {at}"))? {
                             fixed.push(p.peer(addr, &name, &slot_free));
@@ -1100,9 +1177,10 @@ impl Upstream {
     fn rebuild(&self, previous: &[Arc<Peer>]) {
         let mut v = self.fixed.clone();
         for d in &self.dynamic {
-            for addr in d.current.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-                let reused = previous.iter().find(|p| p.addr == *addr && d.params.same(p)).cloned();
-                v.push(reused.unwrap_or_else(|| d.params.peer(*addr, &self.name, &self.slot_free)));
+            for f in d.current.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                let params = d.params_for(f);
+                let reused = previous.iter().find(|p| p.addr == f.addr && params.same(p)).cloned();
+                v.push(reused.unwrap_or_else(|| params.peer(f.addr, &self.name, &self.slot_free)));
             }
         }
         if matches!(self.method, Method::Hash { consistent: true }) {
@@ -1128,13 +1206,14 @@ impl Upstream {
 
     /// Applies new lookup results (`results[i]` for the i-th dynamic line; None = lookup failed, keep the old
     /// addresses). Returns true when the peer set changed.
-    fn apply(&self, results: Vec<Option<Vec<SocketAddr>>>) -> bool {
+    fn apply<F: Into<Found>>(&self, results: Vec<Option<Vec<F>>>) -> bool {
         let mut changed = false;
         for (d, r) in self.dynamic.iter().zip(results) {
-            let Some(addrs) = r.map(normalized) else { continue };
+            let Some(addrs) = r.map(|v| normalized(v.into_iter().map(Into::into).collect::<Vec<Found>>())) else { continue };
             let mut cur = d.current.lock().unwrap_or_else(|e| e.into_inner());
             if *cur != addrs {
-                log::info!("upstream \"{}\": {} resolved to {:?} (was {:?})", self.name, d.name, addrs, *cur);
+                let show = |v: &[Found]| v.iter().map(|f| f.addr.to_string()).collect::<Vec<_>>().join(", ");
+                log::info!("upstream \"{}\": {} resolved to [{}] (was [{}])", self.name, d.name, show(&addrs), show(&cur));
                 *cur = addrs;
                 changed = true;
             }
@@ -1150,8 +1229,18 @@ impl Upstream {
     pub async fn refresh(&self) -> bool {
         let mut results = Vec::with_capacity(self.dynamic.len());
         for d in &self.dynamic {
+            if d.srv {
+                results.push(match super::srv::lookup(&d.name, &super::srv::nameservers()).await {
+                    Ok(records) => Some(srv_found(&records).await),
+                    Err(e) => {
+                        log::warn!("upstream \"{}\": SRV lookup of {} failed: {e}", self.name, d.name);
+                        None
+                    }
+                });
+                continue;
+            }
             let r = match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(d.name.clone())).await {
-                Ok(Ok(it)) => Some(it.collect::<Vec<_>>()),
+                Ok(Ok(it)) => Some(it.map(Found::from).collect::<Vec<_>>()),
                 Ok(Err(e)) => {
                     log::warn!("upstream \"{}\": cannot resolve {}: {e}", self.name, d.name);
                     None
@@ -1577,12 +1666,12 @@ mod tests {
         let pa = peers[1].clone();
         // Same answer again: no change, same peer objects. Failed lookup: kept.
         assert!(!u.apply(vec![Some(vec![a, b])]));
-        assert!(!u.apply(vec![None]));
+        assert!(!u.apply::<SocketAddr>(vec![None]));
         // One pod gone: the remaining peer keeps its state.
         assert!(u.apply(vec![Some(vec![a])]));
         assert!(Arc::ptr_eq(&u.peers()[1], &pa) && u.peers().len() == 2);
         // Scaled to zero: only the fixed peer is left.
-        assert!(u.apply(vec![Some(vec![])]));
+        assert!(u.apply::<SocketAddr>(vec![Some(vec![])]));
         assert_eq!(u.peers().len(), 1);
     }
 

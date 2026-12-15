@@ -286,6 +286,7 @@ upstream app {
 | `backup` | chỉ dùng khi không còn peer chính nào dùng được |
 | `down` | không bao giờ được dùng (và không được kiểm tra sức khoẻ) |
 | `resolve` | giữ nguyên tên host và tra lại sau mỗi `resolver_interval` |
+| `service=<tên>` | cùng `resolve`: lấy danh sách peer từ bản ghi DNS SRV (từ 1.6.0, xem bên dưới) |
 | `route=id` | mã route của peer cho `sticky` (chữ, số, `_-.`, tối đa 64 ký tự; mặc định: giá trị băm của địa chỉ). Từ 1.5.1 |
 
 ### Các phương pháp cân bằng tải
@@ -542,6 +543,27 @@ http {
 - Số peer hiện tại nằm trong metric `hitechcloud_edge_upstream_peers{upstream="…"}`
   ([Vận hành](operations.md#metrics-và-trạng-thái)).
 
+#### Khám phá qua DNS SRV (`service=`, từ 1.6.0)
+
+```
+upstream app {
+    server app.service.example.com service=http resolve max_fails=2;    # SRV _http._tcp.app.service.example.com
+    server db.example.com service=_pg._tcp resolve;                      # SRV _pg._tcp.db.example.com
+    resolver_interval 10s;
+}
+```
+
+- Tên ghi không kèm cổng. `service=http` tra `_http._tcp.<tên>`; giá trị bắt đầu bằng `_` (`_svc._proto`) được dùng
+  nguyên văn.
+- Mỗi `resolver_interval`, edge hỏi các nameserver trong `/etc/resolv.conf` bản ghi SRV (UDP, chuyển TCP khi trả lời bị
+  cắt; không áp dụng search domain, hãy ghi tên đầy đủ). Target của từng bản ghi được phân giải ra địa chỉ qua resolver
+  hệ thống và mỗi địa chỉ thành một peer trên cổng của bản ghi.
+- Weight = weight của bản ghi (tối thiểu 1, tối đa 100). Các bản ghi có priority thấp nhất hiện có là peer chính; bản
+  ghi priority cao hơn thành peer `backup` (chỉ dùng khi mọi peer chính đều down). Các tham số khác của dòng
+  (`max_fails`, `max_conns`, `slow_start`…) áp dụng cho mọi peer.
+- Như `resolve`: peer không đổi giữ nguyên trạng thái; truy vấn lỗi (timeout, NXDOMAIN, lỗi server) giữ peer cũ; trả lời
+  rỗng làm nhóm rỗng; target `.` ("dịch vụ không có") không tạo peer.
+
 ### Ví dụ đầy đủ
 
 ```
@@ -601,6 +623,21 @@ location /api/ {
 - `proxy_intercept_errors on` cho phép `error_page` thay thế response lỗi của upstream; các location như vậy, cùng
   các location có ModSecurity hoặc `proxy_cache`, dùng đường proxy có đệm (body request được đọc hết trước khi gửi
   đi).
+
+### Đệm response (`proxy_buffering`, từ 1.6.0)
+
+Edge không bao giờ chờ response của upstream hoàn tất rồi mới gửi: mỗi đoạn được chuyển tiếp ngay khi client nhận được,
+nên `proxy_buffering` không làm thay đổi thời gian tới byte đầu tiên.
+
+- `proxy_buffering on` (mặc định): response của upstream được **đọc trước** so với client chậm, tối đa
+  `proxy_buffers <số> <cỡ>` byte (ví dụ `proxy_buffers 128 32k` = 4 MiB, tối đa 32 MiB) mỗi response trong bộ nhớ, để
+  kết nối upstream được giải phóng sớm hơn. Không có `proxy_buffers` (hoặc nhỏ hơn 128 KiB) thì độ sâu đọc trước giữ ở
+  mức có sẵn 4 đoạn — như các phiên bản trước. Không ghi gì ra đĩa (`proxy_max_temp_file_size`, `proxy_temp_path` không
+  có tác dụng).
+- `proxy_buffering off`, hoặc header `X-Accel-Buffering: no` từ upstream (chỉ cho response đó; header không được chuyển
+  cho client): không giữ lại gì ở đâu cả — đặc biệt nén gzip / brotli / zstd flush sau mỗi đoạn thay vì gom thành khối.
+  Response kiểu `text/event-stream` (server-sent events) luôn được xử lý như vậy, bất kể `proxy_buffering`.
+- `proxy_buffer_size`, `proxy_busy_buffers_size` được chấp nhận và không có tác dụng.
 
 ### Xác minh TLS upstream
 

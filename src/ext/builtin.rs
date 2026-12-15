@@ -68,7 +68,8 @@ macro_rules! cache_family {
             d(concat!($p, "_cache_lock"), HSL),
             d(concat!($p, "_cache_lock_timeout"), HSL),
             d(concat!($p, "_cache_background_update"), HSL),
-            noop(concat!($p, "_cache_revalidate"), HSL),
+            d(concat!($p, "_cache_revalidate"), HSL),
+            d(concat!($p, "_cache_purge"), HSL),
             noop(concat!($p, "_cache_lock_age"), HSL),
             noop(concat!($p, "_cache_min_uses"), HSL),
             noop(concat!($p, "_cache_max_range_offset"), HSL),
@@ -157,8 +158,8 @@ const WASM_STUB: &[DirectiveSpec] = &[d("wasm_plugin", H), d("wasm_filter", c(HS
 #[cfg(feature = "wasm")]
 const WASM_STUB: &[DirectiveSpec] = &[];
 
-const PROXY_CACHE: [DirectiveSpec; 16] = cache_family!("proxy");
-const FASTCGI_CACHE: [DirectiveSpec; 16] = cache_family!("fastcgi");
+const PROXY_CACHE: [DirectiveSpec; 17] = cache_family!("proxy");
+const FASTCGI_CACHE: [DirectiveSpec; 17] = cache_family!("fastcgi");
 
 const CORE: &[DirectiveSpec] = &[
     // main and events
@@ -255,7 +256,7 @@ const CORE: &[DirectiveSpec] = &[
     d("proxy_ssl_name", HSL),
     d("proxy_ssl_trusted_public_key", HSL),
     noop("proxy_http_version", HSL),
-    noop("proxy_buffers", HSL),
+    d("proxy_buffers", HSL),
     noop("proxy_buffer_size", HSL),
     noop("proxy_busy_buffers_size", HSL),
     noop("proxy_temp_path", HSL),

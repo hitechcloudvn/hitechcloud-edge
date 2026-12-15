@@ -28,9 +28,13 @@ pub struct Target {
     pub read_timeout: Duration,
     pub send_timeout: Duration,
     pub intercept_errors: bool,
-    /// `proxy_buffering` (parsed; the buffered path is chosen by WAF/intercept/cache, not by this flag yet).
-    #[allow(dead_code)]
+    /// `proxy_buffering` (default on): off = the response is passed on without being held anywhere (compression
+    /// flushes every chunk); `X-Accel-Buffering: no` from the upstream does the same for one response.
     pub buffering: bool,
+    /// How many upstream body chunks (at most [READ_AHEAD_CHUNK] bytes each) may be read ahead of the client while
+    /// it is slower than the upstream: `proxy_buffers <number> <size>` / 32 KiB with `proxy_buffering on`, never
+    /// below the default pipe depth. Nothing is held back: each chunk is passed on as soon as the client takes it.
+    pub read_ahead: usize,
     /// `proxy_header_timeout`: deadline for the upstream response header, counted from the end
     /// of the request (HTTP/1 upstreams). None = only proxy_read_timeout applies.
     pub header_timeout: Option<Duration>,
@@ -461,6 +465,7 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         send_timeout: time_of(scope, ctx, &format!("{p}send_timeout"), 60),
         intercept_errors: on("intercept_errors"),
         buffering: !grpc && !off("buffering"),
+        read_ahead: read_ahead_of(scope, ctx, !grpc && !off("buffering")),
         header_timeout: scope.first(ctx, "proxy_header_timeout").and_then(|d| d.arg(0)).and_then(parse_time).filter(|d| !d.is_zero()),
         sigalgs: sigalgs_of(scope, ctx),
         raw_public_keys: raw_keys_of(scope, ctx),
@@ -588,6 +593,30 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
     Ok(req)
 }
 
+/// Largest upstream body chunk read at once (HTTP/1 read buffer; HTTP/2 DATA frames are smaller).
+pub const READ_AHEAD_CHUNK: u64 = 32 * 1024;
+/// Upper bound of the read-ahead (chunks): 1024 × 32 KiB = 32 MiB per response.
+const READ_AHEAD_MAX: usize = 1024;
+
+/// `proxy_buffering on` + `proxy_buffers <number> <size>`: the read-ahead depth in chunks (see [`Target::read_ahead`]).
+fn read_ahead_of(scope: &Scope, ctx: &Ctx, buffering: bool) -> usize {
+    let d = scope.first(ctx, "proxy_buffers").filter(|_| buffering);
+    read_ahead(d.and_then(|d| Some((d.arg(0)?.parse::<u64>().ok()?, crate::content::parse_size(d.arg(1)?)?))))
+}
+
+/// Read-ahead depth for `proxy_buffers <number> <size>` (None: off or not set → the default pipe depth).
+fn read_ahead(buffers: Option<(u64, u64)>) -> usize {
+    let base = pingora::proxy::TASK_BUFFER_SIZE;
+    match buffers {
+        Some((n, size)) => (n.saturating_mul(size).div_ceil(READ_AHEAD_CHUNK) as usize).clamp(base, READ_AHEAD_MAX),
+        None => base,
+    }
+}
+
+/// The response must not be held back: `proxy_buffering off`, `X-Accel-Buffering: no` from the upstream, or a
+/// server-sent event stream. Set before the upstream headers are hidden; read by the compression module marker.
+pub const UNBUFFERED_VAR: &str = "\0unbuffered";
+
 const DEFAULT_HIDE: &[&str] = &["date", "server", "x-pad", "x-accel-expires", "x-accel-redirect", "x-accel-limit-rate", "x-accel-buffering", "x-accel-charset"];
 
 /// `alt_svc auto | off | "<value>"` (default off): advertises HTTP/3 when the response has no `Alt-Svc` yet;
@@ -615,6 +644,10 @@ fn add_header_status(s: u16) -> bool {
 
 /// Upstream response → client response headers.
 pub fn upstream_response(ctx: &mut Ctx, scope: &Scope, t: &Target, resp: &mut ResponseHeader) {
+    let accel_no = resp.headers.get("x-accel-buffering").and_then(|v| v.to_str().ok()).is_some_and(|v| v.trim().eq_ignore_ascii_case("no"));
+    if !t.buffering || accel_no {
+        ctx.vars.insert(UNBUFFERED_VAR.into(), "1".into());
+    }
     if let Some(c) = ctx.vars.remove(STICKY_VAR) {
         let _ = resp.append_header("Set-Cookie", c);
     }
@@ -728,6 +761,15 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_ahead_depth() {
+        assert_eq!(read_ahead(None), 4);
+        assert_eq!(read_ahead(Some((8, 4096))), 4, "classic default buffers: unchanged depth");
+        assert_eq!(read_ahead(Some((128, 32 << 10))), 128, "4 MiB");
+        assert_eq!(read_ahead(Some((147, 32 << 10))), 147);
+        assert_eq!(read_ahead(Some((u64::MAX, 1 << 20))), READ_AHEAD_MAX);
+    }
 
     #[test]
     fn next_upstream_policy() {

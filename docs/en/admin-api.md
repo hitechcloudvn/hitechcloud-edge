@@ -112,6 +112,36 @@ The configuration can be written as JSON — the directive tree after `include` 
   `--from json --to conf -i edge.json`. Both directions keep the tree identical (names, arguments, nesting, order);
   comments and layout are not kept, `include` is expanded.
 
+### YAML configuration (since 1.6.0)
+
+The same tree can be written in YAML. Files ending in `.yaml` or `.yml` are read as YAML wherever a file is read
+(`-c edge.yaml`, `include conf.d/*.yml`), and `adapt` converts in every direction
+(`--from conf|json|yaml --to conf|json|yaml`):
+
+```yaml
+format: hitechcloud-edge-config
+version: 1
+config:
+  - directive: http
+    block:
+      - directive: server
+        block:
+          - directive: listen
+            args: [8080]
+          - directive: gzip
+            args: [on]
+          - directive: location
+            args: [/]
+            block:
+              - directive: return
+                args: [200, ok]
+```
+
+- Arguments are taken as text exactly as written: `8080`, `on`, `off`, `yes`, `1.0`, `~` need no quotes. Quote a value
+  that YAML would otherwise read as something else (`'#x'`, `'{x}'`, `': '`, a leading `*` or `&`).
+- Unknown fields are refused; a bare sequence of directives is accepted. The parser limits nesting, aliases and
+  size, so a hostile file cannot exhaust memory.
+
 ## Security notes
 
 - Keep the socket in a directory only root (or the service user) can enter; prefer the unix socket to TCP.

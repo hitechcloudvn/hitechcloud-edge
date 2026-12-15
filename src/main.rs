@@ -245,7 +245,7 @@ usage: hitechcloud-edge -t [-c FILE]                    check the configuration 
        hitechcloud-edge run [-c FILE] [OPTIONS]          run the server under a supervisor that reloads it without
                                                          downtime when the configuration changes (containers)
        hitechcloud-edge list-modules                     list the modules compiled into this binary
-       hitechcloud-edge adapt --from conf|json --to json|conf [-c FILE | -i FILE] [-o FILE]
+       hitechcloud-edge adapt --from conf|json|yaml --to json|yaml|conf [-c FILE | -i FILE] [-o FILE]
                                                          convert a configuration (includes expanded)
        hitechcloud-edge -v | --version
 
@@ -255,7 +255,8 @@ serve options: -d (daemon), -u (take over the sockets of the running process), -
 check and serve options: --unknown-directives warn|error|ignore (default warn, or the main-level
   `unknown_directives` directive), --stats (with -t: directive counts and directives without effect)
 run options: --watch-interval S (default 2), --watch PATH (more files or directories to watch; repeatable)
-default FILE: /etc/hitechcloud-edge/hitechcloud-edge.conf (a FILE ending in .json is read as the JSON form)
+default FILE: /etc/hitechcloud-edge/hitechcloud-edge.conf (a FILE ending in .json / .yaml / .yml is read as
+  the JSON / YAML form)
 ";
 
 fn main() {
@@ -486,8 +487,8 @@ impl pingora::services::background::BackgroundService for Startup {
     }
 }
 
-/// `hitechcloud-edge adapt --from conf|json --to json|conf [-c FILE | -i FILE] [-o FILE]`: converts a configuration
-/// (classic syntax ⇄ JSON). Includes are expanded. Returns the exit status.
+/// `hitechcloud-edge adapt --from conf|json|yaml --to json|yaml|conf [-c FILE | -i FILE] [-o FILE]`: converts a
+/// configuration (classic syntax ⇄ JSON ⇄ YAML). Includes are expanded. Returns the exit status.
 fn adapt(args: &[String]) -> i32 {
     let from = opt(args, "--from").unwrap_or("conf");
     let to = opt(args, "--to").unwrap_or("json");
@@ -500,8 +501,11 @@ fn adapt(args: &[String]) -> i32 {
         "json" => std::fs::read_to_string(&path)
             .map_err(|e| conf::parse::ParseError { file: input.to_string(), line: 0, msg: format!("cannot read: {e}") })
             .and_then(|src| conf::json::parse_json_str(&src, input, &prefix)),
+        "yaml" | "yml" => std::fs::read_to_string(&path)
+            .map_err(|e| conf::parse::ParseError { file: input.to_string(), line: 0, msg: format!("cannot read: {e}") })
+            .and_then(|src| conf::yaml::parse_yaml_str(&src, input, &prefix)),
         f => {
-            eprintln!("hitechcloud-edge: [emerg] unknown --from \"{f}\" (conf or json)");
+            eprintln!("hitechcloud-edge: [emerg] unknown --from \"{f}\" (conf, json or yaml)");
             return 1;
         }
     };
@@ -514,9 +518,10 @@ fn adapt(args: &[String]) -> i32 {
     };
     let out = match to {
         "json" => serde_json::to_string_pretty(&conf::json::to_json(&tree)).unwrap_or_default() + "\n",
+        "yaml" | "yml" => conf::yaml::to_yaml(&tree),
         "conf" => conf::json::to_conf(&tree),
         t => {
-            eprintln!("hitechcloud-edge: [emerg] unknown --to \"{t}\" (json or conf)");
+            eprintln!("hitechcloud-edge: [emerg] unknown --to \"{t}\" (json, yaml or conf)");
             return 1;
         }
     };

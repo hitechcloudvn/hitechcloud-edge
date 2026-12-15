@@ -124,9 +124,14 @@ pub fn load_any(path: &Path, prefix: &Path) -> Result<Vec<Directive>, ParseError
 }
 
 fn load_one(path: &Path, prefix: &Path) -> Result<Vec<Directive>, ParseError> {
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "json" | "yaml" | "yml") {
         let src = std::fs::read_to_string(path).map_err(|e| perr(&path.display().to_string(), format!("cannot read: {e}")))?;
-        parse_json_str(&src, &path.display().to_string(), prefix)
+        if ext == "json" {
+            parse_json_str(&src, &path.display().to_string(), prefix)
+        } else {
+            super::yaml::parse_yaml_str(&src, &path.display().to_string(), prefix)
+        }
     } else {
         super::parse::parse_file(path, prefix)
     }

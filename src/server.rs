@@ -273,6 +273,11 @@ impl Edge {
                         decision = hook_response(ctx, r);
                         continue;
                     }
+                    // proxy_cache_purge / fastcgi_cache_purge (after the access checks)
+                    if let Some(code) = crate::cache::purge_request(ctx, &st.scope) {
+                        decision = Decision::Respond { status: code, body: None, location: None };
+                        continue;
+                    }
                     // hooks that want the whole request body (proxy-wasm `body=request`): read it now, let them
                     // change it, then pass it upstream through the buffered path (Content-Length recomputed)
                     if let Some(limit) = crate::ext::request_body_limit(ctx, &st.scope) {
@@ -826,6 +831,28 @@ impl Edge {
             }
             ctx.resp.upstream_cache_status = Some(label.into());
         }
+        // proxy_cache_revalidate: an expired entry with a validator is revalidated with a conditional request
+        // carrying the entry's validators only (the client's own conditional headers are not passed on).
+        let revalidating = match (&pol, &stale) {
+            (Some(pol), Some(e)) if pol.revalidate && ctx.method == "GET" => {
+                let (etag, lm) = e.validators();
+                if etag.is_some() || lm.is_some() {
+                    for h in ["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range"] {
+                        req.remove_header(h);
+                    }
+                    if let Some(v) = etag {
+                        req.insert_header("If-None-Match", v)?;
+                    }
+                    if let Some(v) = lm {
+                        req.insert_header("If-Modified-Since", v)?;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
         let mut tried = Vec::new();
         let mut stale_retries = 0u32;
         let since = Instant::now();
@@ -944,6 +971,34 @@ impl Edge {
         let mut resp = up.response_header().cloned().ok_or_else(|| err(502, "no upstream header"))?;
         let status = resp.status.as_u16();
         ctx.resp.upstream_status = Some(status.to_string());
+        if revalidating && status == 304 {
+            if let (Some(pol), Some(e)) = (&pol, &stale) {
+                // still valid: the entry gets the 304's fields and a new lifetime (proxy_cache_valid of the entry's
+                // status, or the 304's own expiry headers); the client gets the cached response
+                let raw: Vec<(String, String)> =
+                    resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+                let merged = crate::cache::merge_304(&e.headers, &raw, CACHE_SKIP_HEADERS);
+                let fresh = match pol.validity(e.status, &merged) {
+                    Some(valid) => pol.zone.refresh(e, merged, valid).await.map_err(|x| log::error!("cache {} refresh failed: {x}", pol.zone.name)).ok(),
+                    None => None,
+                };
+                drop(_fill.take());
+                while !up.response_done() {
+                    if up.read_response_body().await?.is_none() {
+                        break;
+                    }
+                }
+                p.observe_last_byte(started.elapsed());
+                self.connector.release_http_session(up, &peer, Some(t.upstream.keepalive_timeout)).await;
+                let entry = fresh.unwrap_or_else(|| e.clone());
+                pol.zone.revalidated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if send_cached(ctx, &st.scope, &t, session, &pol.zone, &entry, "REVALIDATED").await? {
+                    ctx.resp.upstream_status = Some("304".into());
+                    return Ok(None);
+                }
+                return Ok(Some((None, Decision::Respond { status: 502, body: None, location: None })));
+            }
+        }
         if let (Some(pol), Some(e)) = (&pol, &stale) {
             if status >= 500 && stale_for(pol, status) && send_cached(ctx, &st.scope, &t, session, &pol.zone, e, "STALE").await? {
                 up.shutdown().await;
@@ -1203,9 +1258,10 @@ impl ProxyHttp for Edge {
         self.serve(session, st, d, None).await
     }
 
-    async fn upstream_peer(&self, _session: &mut Session, st: &mut State) -> Result<Box<HttpPeer>> {
+    async fn upstream_peer(&self, session: &mut Session, st: &mut State) -> Result<Box<HttpPeer>> {
         let t = st.target.clone().ok_or_else(|| err(500, "no target"))?;
         let t = &t;
+        session.upstream_read_ahead = t.read_ahead;
         let ctx = st.ctx.as_mut().expect("ctx");
         let (key, route) = pick_attrs(ctx, &t.upstream);
         let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
@@ -1235,7 +1291,7 @@ impl ProxyHttp for Edge {
                     let v = crate::engine::vars::Template::new(a).eval(ctx);
                     !v.is_empty() && v != "0"
                 });
-            _session.set_ignore_info_resp(!pass);
+            session.set_ignore_info_resp(!pass);
         }
         ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
             Some(prev) => format!("{prev}, {a}"),

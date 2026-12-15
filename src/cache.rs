@@ -6,7 +6,8 @@
 //!   by entry size in KiB; evicted entries have their file removed. The index is rebuilt from disk at start.
 //! - Policy: *_cache_key, *_cache_valid, *_cache_bypass, *_no_cache, *_ignore_headers, *_cache_methods,
 //!   *_cache_use_stale (updating/error/timeout/invalid_header/http_5xx), *_cache_background_update,
-//!   *_cache_lock + *_cache_lock_timeout, *_cache_revalidate; upstream X-Accel-Expires / Cache-Control /
+//!   *_cache_lock + *_cache_lock_timeout, *_cache_revalidate (conditional request with the entry's validators,
+//!   304 = entry refreshed); upstream X-Accel-Expires / Cache-Control /
 //!   Expires / Set-Cookie / Vary handling as classic.
 
 use std::collections::{HashMap, HashSet};
@@ -61,6 +62,25 @@ impl Entry {
     pub fn fresh(&self) -> bool {
         now_secs() < self.valid_until
     }
+
+    /// Validators of the stored response: (`ETag`, `Last-Modified`).
+    pub fn validators(&self) -> (Option<&str>, Option<&str>) {
+        let h = |n: &str| self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+        (h("etag"), h("last-modified"))
+    }
+}
+
+/// Header fields of a cached response updated by a `304 Not Modified` (RFC 9111 §4.3.4): fields present in the 304
+/// replace the stored ones, except framing / per-response fields (`skip`) and `Content-*` fields.
+pub fn merge_304(stored: &[(String, String)], not_modified: &[(String, String)], skip: &[&str]) -> Vec<(String, String)> {
+    let keep = |n: &str| {
+        let l = n.to_ascii_lowercase();
+        !skip.contains(&l.as_str()) && !l.starts_with("content-")
+    };
+    let updated: Vec<&(String, String)> = not_modified.iter().filter(|(n, _)| keep(n)).collect();
+    let mut out: Vec<(String, String)> = stored.iter().filter(|(n, _)| !updated.iter().any(|(u, _)| u.eq_ignore_ascii_case(n))).cloned().collect();
+    out.extend(updated.into_iter().cloned());
+    out
 }
 
 pub struct Zone {
@@ -78,6 +98,8 @@ pub struct Zone {
     /// they are looked up (a background walk also deletes their files).
     purges: Mutex<Vec<(Option<String>, u64)>>,
     pub purged: AtomicU64,
+    /// Expired entries revalidated by a 304 (`proxy_cache_revalidate`).
+    pub revalidated: AtomicU64,
     pub hits: AtomicU64,
     pub misses: AtomicU64,
     pub stores: AtomicU64,
@@ -135,6 +157,7 @@ impl Zone {
             updating: Mutex::new(HashSet::new()),
             purges: Mutex::new(Vec::new()),
             purged: AtomicU64::new(0),
+            revalidated: AtomicU64::new(0),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             stores: AtomicU64::new(0),
@@ -236,6 +259,13 @@ impl Zone {
             }
         }
         Ok(())
+    }
+
+    /// Stores `e` again with new header fields and lifetime (same body): a revalidated entry.
+    pub async fn refresh(&self, e: &Entry, headers: Vec<(String, String)>, valid: Duration) -> std::io::Result<Arc<Entry>> {
+        let body = self.read_body(e).await?;
+        self.store(&e.key, e.status, headers, &body, valid)?;
+        self.index.get(&e.hash).ok_or_else(|| std::io::Error::other("entry evicted"))
     }
 
     fn is_purged(&self, key: &str, stored: u64) -> bool {
@@ -429,14 +459,42 @@ pub struct Policy {
     pub background_update: bool,
     pub lock: bool,
     pub lock_timeout: Duration,
-    /// `*_cache_revalidate` (parsed; conditional revalidation is not implemented yet).
-    #[allow(dead_code)]
+    /// `*_cache_revalidate`: expired entries with a validator are revalidated with a conditional request.
     pub revalidate: bool,
     ignore: HashSet<String>,
 }
 
 fn truthy(v: &str) -> bool {
     !v.is_empty() && v != "0"
+}
+
+/// Cache key of the request for `prefix` (`*_cache_key`, default `$scheme$proxy_host$request_uri`).
+fn key_of(ctx: &mut Ctx, scope: &Scope, prefix: &str) -> String {
+    let key_t =
+        scope.first(ctx, &format!("{prefix}_cache_key")).and_then(|d| d.arg(0)).map(str::to_string).unwrap_or_else(|| "$scheme$proxy_host$request_uri".into());
+    Template::new(&key_t).eval(ctx)
+}
+
+/// `proxy_cache_purge <condition>…` / `fastcgi_cache_purge`: when a condition is neither empty nor "0" the request
+/// is a purge of its own cache key in the location's zone (a key ending with `*` purges every key with that
+/// prefix). Some(204) = removed (always for a prefix: the files are deleted in the background), Some(404) = nothing
+/// cached under that key (or no zone); None = not a purge request.
+pub fn purge_request(ctx: &mut Ctx, scope: &Scope) -> Option<u16> {
+    for prefix in ["proxy", "fastcgi"] {
+        let ds: Vec<Directive> = scope.get(ctx, &format!("{prefix}_cache_purge")).into_iter().cloned().collect();
+        if !ds.iter().flat_map(|d| d.args.clone()).any(|a| truthy(&Template::new(&a).eval(ctx))) {
+            continue;
+        }
+        let zname = scope.first(ctx, &format!("{prefix}_cache")).and_then(|d| d.arg(0)).map(str::to_string).map(|z| Template::new(&z).eval(ctx));
+        let Some(zone) = zname.and_then(|z| ctx.rt.cache_zones.0.get(&z).cloned()) else { return Some(404) };
+        let key = key_of(ctx, scope, prefix);
+        if let Some(p) = key.strip_suffix('*') {
+            zone.purge_prefix(Some(p.to_string()));
+            return Some(204);
+        }
+        return Some(if zone.purge_key(&key) { 204 } else { 404 });
+    }
+    None
 }
 
 impl Policy {
@@ -452,12 +510,7 @@ impl Policy {
         if !methods.iter().any(|m| m == &ctx.method || (m == "GET" && ctx.method == "HEAD")) {
             return None;
         }
-        let key_t = scope
-            .first(ctx, &format!("{prefix}_cache_key"))
-            .and_then(|d| d.arg(0))
-            .map(str::to_string)
-            .unwrap_or_else(|| "$scheme$proxy_host$request_uri".into());
-        let key = Template::new(&key_t).eval(ctx);
+        let key = key_of(ctx, scope, prefix);
         let eval_any = |ctx: &mut Ctx, name: &str| -> bool {
             let ds: Vec<Directive> = scope.get(ctx, name).into_iter().cloned().collect();
             ds.iter().flat_map(|d| d.args.clone()).any(|a| truthy(&Template::new(&a).eval(ctx)))
@@ -573,6 +626,34 @@ mod tests {
         assert!(e.fresh());
         let body = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(z.read_body(&e)).unwrap();
         assert_eq!(&body[..], b"hello");
+        let _ = std::fs::remove_dir_all(&z.dir);
+    }
+
+    #[test]
+    fn revalidation_merge_and_refresh() {
+        let h = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let stored = h(&[("Content-Type", "text/html"), ("ETag", "\"v1\""), ("X-Origin", "full"), ("Content-Encoding", "gzip")]);
+        let not_modified = h(&[("ETag", "\"v1\""), ("X-Origin", "revalidated"), ("Content-Length", "0"), ("Content-Type", "text/plain"), ("Date", "x")]);
+        let m = merge_304(&stored, &not_modified, &["content-length", "date", "set-cookie"]);
+        let get = |n: &str| m.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str());
+        assert_eq!(get("x-origin"), Some("revalidated"));
+        assert_eq!(get("content-type"), Some("text/html"), "Content-* fields are the stored representation's");
+        assert_eq!(get("content-encoding"), Some("gzip"));
+        assert_eq!(get("date"), None);
+        assert_eq!(m.iter().filter(|(k, _)| k.eq_ignore_ascii_case("etag")).count(), 1);
+
+        let d = &parse_text("proxy_cache_path /x keys_zone=REVAL:1m;", "t", Path::new("/tmp")).unwrap()[0];
+        let mut z = Zone::build(d).unwrap();
+        z.dir = std::env::temp_dir().join(format!("hitechcloud-edge-cache-reval-{}", std::process::id()));
+        z.store("k", 200, h(&[("ETag", "\"v1\""), ("Last-Modified", "Mon, 14 Dec 2026 10:00:00 GMT")]), b"body", Duration::ZERO).unwrap();
+        let e = z.lookup(&Zone::hash("k")).unwrap();
+        assert!(!e.fresh());
+        assert_eq!(e.validators(), (Some("\"v1\""), Some("Mon, 14 Dec 2026 10:00:00 GMT")));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let fresh = rt.block_on(z.refresh(&e, m, Duration::from_secs(60))).unwrap();
+        assert!(fresh.fresh());
+        assert_eq!(&rt.block_on(z.read_body(&fresh)).unwrap()[..], b"body");
+        assert!(z.lookup(&Zone::hash("k")).unwrap().fresh());
         let _ = std::fs::remove_dir_all(&z.dir);
     }
 }

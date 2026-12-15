@@ -43,7 +43,7 @@ Những điểm cần đặc biệt lưu ý:
 | `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | chính sách hiện đại cố định (chỉ AEAD, ưu tiên trao đổi khoá hậu lượng tử, không có session ticket) |
 | `proxy_ssl_verify`, `proxy_ssl_trusted_certificate`, `proxy_ssl_name` | được hỗ trợ; việc xác minh **bật mặc định** (cấu hình cũ thường dựa vào việc nó tắt): thêm `proxy_ssl_verify off;` hoặc một CA bằng `proxy_ssl_trusted_certificate` ở nơi upstream dùng chứng chỉ tự ký hoặc chứng chỉ nội bộ |
 | `proxy_next_upstream …`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` | được hỗ trợ (mặc định `error timeout`, giống máy chủ cổ điển); các lớp `http_*` khiến body request được đệm — xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream) |
-| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | đệm là tự động; đường proxy có đệm được dùng cho WAF, chặn lỗi và cache |
+| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | `proxy_buffering on` đọc trước tối đa `proxy_buffers` (chỉ bộ nhớ); `off` / `X-Accel-Buffering: no` / SSE: không giữ gì, nén flush từng đoạn; `proxy_buffer_size` không có tác dụng |
 | `hash` (cả `consistent`), `random` (cả `two`), `least_time` trong `upstream` | được hỗ trợ — xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải) |
 | `health_check` trong `upstream`; `server … max_conns= slow_start=` | được hỗ trợ, cả qua TLS (`tls`, từ 1.5.1) — xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ) |
 | `sticky cookie` | được hỗ trợ, cả `sticky route` và `sticky learn` (từ 1.5.1) — xem [Cấu hình](configuration.md#giữ-phiên-sticky) |

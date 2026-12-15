@@ -405,6 +405,31 @@ async fn send_entry(ctx: &mut Ctx, scope: &Scope, session: &mut Session, pol: &P
     Ok(Some(send(ctx, scope, session, e.status, &e.headers, body, true).await?))
 }
 
+/// `fastcgi_cache_revalidate`: the params of a conditional request for the expired entry `e` (its validators replace
+/// the client's own conditional headers); None when it is off or the entry has no validator.
+fn conditional(pol: &Policy, e: &Entry, params: &[(String, String)]) -> Option<Vec<(String, String)>> {
+    let (etag, lm) = e.validators();
+    if !pol.revalidate || (etag.is_none() && lm.is_none()) {
+        return None;
+    }
+    let mut p: Vec<(String, String)> = params.iter().filter(|(n, _)| !n.starts_with("HTTP_IF_")).cloned().collect();
+    if let Some(v) = etag {
+        p.push(("HTTP_IF_NONE_MATCH".into(), v.into()));
+    }
+    if let Some(v) = lm {
+        p.push(("HTTP_IF_MODIFIED_SINCE".into(), v.into()));
+    }
+    Some(p)
+}
+
+/// A 304 answer to a revalidation: the entry is stored again with the merged fields and a new lifetime.
+async fn refresh(pol: &Policy, e: &Entry, r: &Buffered) -> Option<std::sync::Arc<Entry>> {
+    let merged = crate::cache::merge_304(&e.headers, &r.headers, &["status", "set-cookie", "transfer-encoding", "content-length"]);
+    let valid = pol.validity(e.status, &merged)?;
+    pol.zone.revalidated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    pol.zone.refresh(e, merged, valid).await.map_err(|x| log::error!("cache {} refresh failed: {x}", pol.zone.name)).ok()
+}
+
 fn store(pol: &Policy, r: &Buffered) {
     if let Some(valid) = pol.validity(r.status, &r.headers) {
         if let Err(e) = pol.zone.store(&pol.key, r.status, r.headers.clone(), &r.body, valid) {
@@ -445,10 +470,15 @@ pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Resul
             }
         } else if pol.stale_ok("updating") && (pol.zone.is_updating(&pol.hash) || pol.background_update) {
             if pol.background_update && pol.zone.begin_update(&pol.hash) {
-                let (pol2, t2, params2, body2) = (pol.clone(), t.clone(), params.clone(), body.clone());
+                let cond = conditional(&pol, e, &params);
+                let (pol2, t2, params2, body2, e2) = (pol.clone(), t.clone(), cond.clone().unwrap_or_else(|| params.clone()), body.clone(), e.clone());
                 tokio::spawn(async move {
-                    if let Ok(r) = fetch_buffered(&t2, &params2, body2).await {
-                        store(&pol2, &r);
+                    match fetch_buffered(&t2, &params2, body2).await {
+                        Ok(r) if r.status == 304 && cond.is_some() => {
+                            refresh(&pol2, &e2, &r).await;
+                        }
+                        Ok(r) => store(&pol2, &r),
+                        Err(_) => {}
                     }
                     pol2.zone.end_update(&pol2.hash);
                 });
@@ -477,7 +507,22 @@ pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Resul
     pol.zone.misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let started = std::time::Instant::now();
     ctx.resp.upstream_addr = Some(t.addr.clone());
-    let res = fetch_buffered(&t, &params, body).await;
+    let cond = entry.as_ref().filter(|_| !pol.bypass).and_then(|e| conditional(&pol, e, &params));
+    let res = fetch_buffered(&t, cond.as_deref().unwrap_or(&params), body).await;
+    if let (Ok(r), Some(e)) = (&res, entry.as_ref().filter(|_| cond.is_some())) {
+        if r.status == 304 {
+            ctx.resp.upstream_response_time = Some(format!("{:.3}", started.elapsed().as_secs_f64()));
+            let fresh = refresh(&pol, e, r).await;
+            if owner {
+                pol.zone.unlock(&pol.hash);
+            }
+            let e = fresh.unwrap_or_else(|| e.clone());
+            if let Some(o) = send_entry(ctx, scope, session, &pol, &e, "REVALIDATED").await? {
+                ctx.resp.upstream_status = Some("304".into());
+                return Ok(o);
+            }
+        }
+    }
     ctx.resp.upstream_response_time = Some(format!("{:.3}", started.elapsed().as_secs_f64()));
     let label = if pol.bypass {
         "BYPASS"

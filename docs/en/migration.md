@@ -43,7 +43,7 @@ Things to look for in particular:
 | `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | fixed modern policy (AEAD only, post-quantum key exchange first, no session tickets) |
 | `proxy_ssl_verify`, `proxy_ssl_trusted_certificate`, `proxy_ssl_name` | supported; verification is **on by default** (old configurations often relied on it being off): add `proxy_ssl_verify off;` or a CA with `proxy_ssl_trusted_certificate` where upstreams use self-signed or private certificates |
 | `proxy_next_upstream …`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` | supported (default `error timeout`, like the classic server); `http_*` classes buffer the request body — see [Configuration](configuration.md#retries-proxy_next_upstream) |
-| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | buffering is automatic; the buffered path is used for WAF, error interception and cache |
+| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | `proxy_buffering on` reads ahead up to `proxy_buffers` (memory only); `off` / `X-Accel-Buffering: no` / SSE: nothing held, compression flushes per chunk; `proxy_buffer_size` has no effect |
 | `hash` (also `consistent`), `random` (also `two`), `least_time` in `upstream` | supported — see [Configuration](configuration.md#load-balancing-methods) |
 | `health_check` in `upstream`; `server … max_conns= slow_start=` | supported, also over TLS (`tls`, since 1.5.1) — see [Configuration](configuration.md#health-checks) |
 | `sticky cookie` | supported, as are `sticky route` and `sticky learn` (since 1.5.1) — see [Configuration](configuration.md#session-persistence-sticky) |

@@ -39,6 +39,7 @@ A response is stored when all of these hold:
 | `HIT` | served from the cache |
 | `MISS` | not in the cache; fetched and possibly stored |
 | `EXPIRED` | entry too old; fetched again |
+| `REVALIDATED` | entry too old, the upstream confirmed it with `304 Not Modified` (`*_cache_revalidate on`); the stored response is served and fresh again |
 | `UPDATING` | entry too old, another request is refreshing it, the old one is served (`*_cache_use_stale updating`) |
 | `STALE` | upstream failed (error, timeout, 5xx per `*_cache_use_stale`), the old entry is served |
 | `BYPASS` | `*_cache_bypass` matched; fetched without using the cache |
@@ -49,6 +50,18 @@ A response is stored when all of these hold:
   `*_cache_lock_timeout`, default 5 s) and then read the cache.
 - `*_cache_use_stale updating`: for `proxy_cache`, the first request that finds an expired entry refreshes it
   in-line; concurrent ones get `UPDATING`. No background task is used.
+- `*_cache_revalidate on` (since 1.6.0): when an entry has expired and has a validator (`ETag` and/or
+  `Last-Modified`), the request to the upstream carries `If-None-Match` / `If-Modified-Since` with the **entry's**
+  values; the client's own conditional headers (`If-None-Match`, `If-Modified-Since`, `If-Match`,
+  `If-Unmodified-Since`, `If-Range`) are removed from that request. A `304` refreshes the entry (the fields of the
+  304 replace the stored ones, except `Content-*`, framing fields and `Set-Cookie`; the new lifetime comes from the
+  304's `X-Accel-Expires` / `Cache-Control` / `Expires` unless ignored, else from `*_cache_valid` of the stored status)
+  and the client gets the stored response with `REVALIDATED`. Any other answer replaces the entry as before
+  (`EXPIRED`). Fresh entries, misses and entries without a validator are not affected, so `HIT`/`MISS` and the
+  number of upstream requests do not change. It works with `*_cache_lock`, `*_cache_use_stale updating` (the request
+  that refreshes the entry is the one that revalidates; the others get `UPDATING`) and, for `fastcgi_cache`, with
+  `fastcgi_cache_background_update` (the background request revalidates too). Counted in
+  `hitechcloud_edge_cache_revalidated_total{zone}`.
 - Locations with `proxy_cache` always use the buffered proxy path (the upstream response is read completely
   before it is sent).
 
@@ -126,14 +139,39 @@ Prometheus metrics (see [Operations](operations.md#metrics-and-status)):
 - `hitechcloud_edge_cache_requests_total{zone, result="hit|miss"}`
 - `hitechcloud_edge_cache_stores_total{zone}`
 - `hitechcloud_edge_cache_bytes{zone}`
+- `hitechcloud_edge_cache_purged_total{zone}`, `hitechcloud_edge_cache_revalidated_total{zone}` (1.6.0)
 
 ## Clearing the cache
 
-There is no purge directive. To empty a zone, stop using it or accept the short lifetime; to remove everything, stop
-the service, delete `/var/cache/hitechcloud-edge/<zone>/` and start it again.
+- Admin API: `POST /cache/purge` with a key, a key prefix or everything ([Admin API](admin-api.md#cache-purge)).
+- `proxy_cache_purge <condition>…` / `fastcgi_cache_purge` (since 1.6.0): when one of the conditions (variables
+  allowed) is neither empty nor `0`, the request purges its own cache key (`*_cache_key`) in the location's zone
+  instead of being proxied. `204` = the entry was removed, `404` = nothing was cached under that key. A key ending in
+  `*` removes every key with that prefix (always `204`; files are deleted in the background, entries stored in the
+  same second as the purge are dropped too). The purge runs after the access phase, so protect it with
+  `allow`/`deny` (or `auth_request`):
+
+```
+geo $purger { default 0; 127.0.0.1 1; 10.0.0.0/8 1; }
+map "$request_method:$purger" $purge { "PURGE:1" 1; default 0; }
+server {
+    location / {
+        proxy_pass http://app;
+        proxy_cache PAGES;
+        proxy_cache_key "$scheme$host$request_uri";
+        proxy_cache_purge $purge;    # PURGE /blog/post → that page; PURGE /blog/* → every key under /blog/
+    }
+}
+```
+
+Without more, a `PURGE` from another address is proxied like any other request; refuse it with a second map, e.g.
+`map "$request_method:$purger" $purge_denied { "PURGE:0" 1; default 0; }` and `if ($purge_denied) { return 403; }`
+in the location, or put the purge in its own location guarded by `allow`/`deny`.
+
+Without the API or a purge location, stop the service, delete `/var/cache/hitechcloud-edge/<zone>/` and start it
+again.
 
 ## Limitations (1.4.0)
 
-- `*_cache_revalidate` is accepted but conditional revalidation (`If-Modified-Since`) is not implemented.
 - `proxy_cache_background_update` has no effect (refresh happens in the request).
 - Bodies over 8 MiB are not stored by `proxy_cache`.
