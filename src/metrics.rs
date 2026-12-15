@@ -92,6 +92,14 @@ pub fn auth_request(status: u16) {
     AUTH_REQUESTS[i].fetch_add(1, Ordering::Relaxed);
 }
 
+/// `grpc_pass` calls by `grpc-status` (0..=16, then "unknown": no status seen, e.g. the client cancelled).
+pub static GRPC: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
+
+pub fn grpc_request(status: Option<u8>) {
+    let i = status.map(usize::from).filter(|s| *s <= 16).unwrap_or(17);
+    GRPC[i].fetch_add(1, Ordering::Relaxed);
+}
+
 /// Per-request TLS accounting (first request of a connection is enough for ratios).
 pub fn observe_tls(protocol: &str, group: Option<&str>) {
     match protocol {
@@ -158,6 +166,12 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         l(&TLS_PQ),
         l(&TLS_CLASSIC)
     );
+    let _ = writeln!(
+        o,
+        "# HELP hitechcloud_edge_proxy_read_ahead_bytes Read-ahead granted to responses in flight (proxy_buffers beyond the default depth).\n# TYPE hitechcloud_edge_proxy_read_ahead_bytes gauge\nhitechcloud_edge_proxy_read_ahead_bytes {}\n# HELP hitechcloud_edge_proxy_read_ahead_limited_total Responses kept at the default depth because proxy_read_ahead_limit was reached.\n# TYPE hitechcloud_edge_proxy_read_ahead_limited_total counter\nhitechcloud_edge_proxy_read_ahead_limited_total {}",
+        l(&crate::proxy::pass::READ_AHEAD_RESERVED),
+        l(&crate::proxy::pass::READ_AHEAD_LIMITED)
+    );
     let _ = writeln!(o, "# TYPE hitechcloud_edge_upstream_errors_total counter\nhitechcloud_edge_upstream_errors_total {}", l(&UPSTREAM_ERRORS));
     let _ = writeln!(
         o,
@@ -179,6 +193,14 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     let _ = writeln!(o, "# TYPE hitechcloud_edge_auth_requests_total counter");
     for (i, r) in ["allowed", "denied", "error"].iter().enumerate() {
         let _ = writeln!(o, "hitechcloud_edge_auth_requests_total{{result=\"{r}\"}} {}", l(&AUTH_REQUESTS[i]));
+    }
+    let _ = writeln!(o, "# HELP hitechcloud_edge_grpc_requests_total grpc_pass calls by grpc-status.\n# TYPE hitechcloud_edge_grpc_requests_total counter");
+    for (i, a) in GRPC.iter().enumerate() {
+        let n = l(a);
+        if n > 0 {
+            let s = if i == 17 { "unknown".to_string() } else { i.to_string() };
+            let _ = writeln!(o, "hitechcloud_edge_grpc_requests_total{{status=\"{s}\"}} {n}");
+        }
     }
     let _ = writeln!(o, "# HELP hitechcloud_edge_upstream_peer Upstream peers: requests, errors, active, healthy.\n# TYPE hitechcloud_edge_upstream_peer_requests_total counter");
     let mut ups: Vec<_> = rt.upstreams.named.values().collect();
@@ -226,6 +248,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
             let _ = writeln!(o, "hitechcloud_edge_upstream_queue_rejected_total{{upstream=\"{n}\",reason=\"full\"}} {}", l(&q.overflows));
             let _ = writeln!(o, "hitechcloud_edge_upstream_queue_rejected_total{{upstream=\"{n}\",reason=\"timeout\"}} {}", l(&q.timeouts));
         }
+        outlier(&mut o, "upstream", u);
         if let Some(lr) = &u.learn {
             let _ = writeln!(o, "hitechcloud_edge_upstream_sticky_sessions{{upstream=\"{}\",zone=\"{}\"}} {}", u.name, lr.zone, lr.sessions());
         }
@@ -246,6 +269,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
     if let Some(a) = &rt.acme {
         a.metrics(&mut o);
     }
+    crate::ocsp::metrics(&mut o);
     let _ = writeln!(o, "# TYPE hitechcloud_edge_cache_requests_total counter");
     let mut zs: Vec<_> = rt.cache_zones.0.values().collect();
     zs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -255,6 +279,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_cache_stores_total{{zone=\"{}\"}} {}", z.name, l(&z.stores));
         let _ = writeln!(o, "hitechcloud_edge_cache_bytes{{zone=\"{}\"}} {}", z.name, l(&z.bytes));
         let _ = writeln!(o, "hitechcloud_edge_cache_purged_total{{zone=\"{}\"}} {}", z.name, l(&z.purged));
+        let _ = writeln!(o, "hitechcloud_edge_cache_revalidated_total{{zone=\"{}\"}} {}", z.name, l(&z.revalidated));
     }
     let _ = writeln!(o, "# TYPE hitechcloud_edge_limit_req_total counter");
     let mut lz: Vec<_> = rt.limits.req.values().collect();
@@ -314,7 +339,12 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
                 let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_active{{{lbl}}} {}", l(&p.active));
                 let _ = writeln!(o, "hitechcloud_edge_stream_upstream_peer_up{{{lbl}}} {}", p.usable() as u8);
             }
+            outlier(&mut o, "stream_upstream", u);
         }
+    }
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_mirror_requests_total counter");
+    for r in crate::proxy::mirror::Result::ALL {
+        let _ = writeln!(o, "hitechcloud_edge_mirror_requests_total{{result=\"{}\"}} {}", r.name(), crate::proxy::mirror::counted(r));
     }
     crate::events::metrics(&mut o);
     #[cfg(feature = "wasm")]
@@ -368,5 +398,20 @@ impl pingora::apps::http_app::ServeHttp for Admin {
             .header("X-Robots-Tag", "noindex, nofollow, noarchive")
             .body(body.into_bytes())
             .unwrap()
+    }
+}
+
+/// `outlier_detection` / `circuit_breaker` series of a group (`prefix`: "upstream" or "stream_upstream").
+fn outlier(o: &mut String, prefix: &str, u: &crate::proxy::upstream::Upstream) {
+    use std::fmt::Write;
+    if u.outlier.is_some() {
+        for p in u.peers().iter() {
+            let lbl = format!("upstream=\"{}\",peer=\"{}\"", u.name, p.label());
+            let _ = writeln!(o, "hitechcloud_edge_{prefix}_peer_ejections_total{{{lbl}}} {}", p.outlier.ejections.load(Ordering::Relaxed));
+            let _ = writeln!(o, "hitechcloud_edge_{prefix}_peer_ejected{{{lbl}}} {}", p.ejected() as u8);
+        }
+    }
+    if let Some(b) = &u.breaker {
+        let _ = writeln!(o, "hitechcloud_edge_{prefix}_circuit_breaker_rejected_total{{upstream=\"{}\"}} {}", u.name, b.rejected.load(Ordering::Relaxed));
     }
 }

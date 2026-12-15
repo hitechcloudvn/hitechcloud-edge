@@ -292,7 +292,7 @@ where
         // directly to bidirection_down_to_up
         let write_timeout = peer.options.write_timeout;
 
-        let (tx, rx) = mpsc::channel::<HttpTask>(TASK_BUFFER_SIZE);
+        let (tx, rx) = mpsc::channel::<HttpTask>(session.upstream_read_ahead.max(1));
 
         session.as_mut().enable_retry_buffering();
 

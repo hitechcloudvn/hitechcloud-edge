@@ -78,7 +78,7 @@ use pingora_core::server::{RuntimeOpts, ShutdownWatch};
 use pingora_core::upstreams::peer::{HttpPeer, Peer};
 use pingora_error::{Error, ErrorSource, ErrorType::*, OrErr, Result};
 
-const TASK_BUFFER_SIZE: usize = 4;
+pub const TASK_BUFFER_SIZE: usize = 4;
 
 /// Caps per-proxy padding and one-time shutdown fan-out on very large hosts.
 const MAX_SHUTDOWN_NOTIFY_SHARDS: usize = 256;
@@ -607,6 +607,9 @@ pub struct Session {
     upstream_write_pending_time: Duration,
     /// Flag that is set when the shutdown process has begun.
     shutdown_flag: Arc<AtomicBool>,
+    /// hitechcloud-edge: capacity (in body chunks) of the upstream → downstream task pipe, i.e. how far the
+    /// upstream response may be read ahead of a slow client. Default [TASK_BUFFER_SIZE].
+    pub upstream_read_ahead: usize,
 }
 
 impl Session {
@@ -634,6 +637,7 @@ impl Session {
             downstream_task_seen_upgraded: false,
             upstream_write_pending_time: Duration::ZERO,
             shutdown_flag,
+            upstream_read_ahead: TASK_BUFFER_SIZE,
         }
     }
 

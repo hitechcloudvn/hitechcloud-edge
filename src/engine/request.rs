@@ -399,6 +399,12 @@ impl Resolver for Ctx {
             self.cache.insert(name.to_string(), v.clone());
             return Some(v);
         }
+        if let Some(sp) = rt.tables.splits.get(name) {
+            let key = sp.source.eval(self);
+            let v = sp.lookup(&key).map(|t| t.eval(self)).unwrap_or_default();
+            self.cache.insert(name.to_string(), v.clone());
+            return Some(v);
+        }
         if let Some(caps) = &self.caps {
             if let Some((_, v)) = caps.named.iter().find(|(n, _)| n == name) {
                 return v.clone();

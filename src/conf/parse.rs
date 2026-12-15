@@ -242,7 +242,7 @@ fn parse_str(src: &str, name: &str, prefix: &Path, stack: &mut Vec<PathBuf>) -> 
                 if name_ == "include" && args.len() == 1 {
                     let mut inc = Vec::new();
                     for p in expand_include(&args[0], prefix).map_err(|m| err(start_line, m))? {
-                        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                        if p.extension().is_some_and(|e| ["json", "yaml", "yml"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
                             inc.extend(super::json::load_any(&p, prefix)?);
                         } else {
                             inc.extend(parse_file_inner(&p, prefix, stack)?);

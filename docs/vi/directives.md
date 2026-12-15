@@ -66,6 +66,7 @@ tương thích (`-t --stats` liệt kê). Directive của các module đã biên
 | `map <source> $<var> { [hostnames;] [volatile;] [default <v>;] <key> <value>; … }` | http | — | Tra giá trị; khoá regex `~` / `~*`. |
 | `geo [<source>] $<var> { [default <v>;] <cidr> <value>; … }` | http | nguồn `$remote_addr` | Tra CIDR theo tiền tố dài nhất. `proxy`, `proxy_recursive`, `ranges`, `delete` bị từ chối. |
 | `geoip2 <file.mmdb> { $<var> [default=<v>] <path>…; }` | http | — | Tra cơ sở dữ liệu MaxMind cho địa chỉ client. `source=` bị từ chối. |
+| `split_clients <key> $<var> { <percent>% <value>; … * <value>; }` | http | — | Chia theo phần trăm bằng MurmurHash2 của key (cùng nhóm như server cổ điển); phát hành canary. Từ 1.6.0. Xem [Chia lưu lượng](traffic.md). |
 
 ## Kiểm soát truy cập
 
@@ -108,7 +109,11 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Những lỗi chuyển request sang peer kế tiếp. `POST`/`PATCH`/`LOCK` đã gửi chỉ được thử lại khi có `non_idempotent`; bất kỳ `http_*` nào cũng khiến body request được đệm. Từ 1.4.0 (trước đó: cố định, không thử lại khi quá thời gian chờ). Xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream). |
 | `proxy_next_upstream_tries <n>;` | http, server, loc | bằng số peer, tối đa `3` | Số lần thử tối đa, tính cả lần đầu (`0` = mỗi peer một lần; không bao giờ quá 16). Mặc định từ 1.5.0 (trước đó: không giới hạn). |
 | `proxy_next_upstream_timeout <time>;` | http, server, loc | `proxy_read_timeout` | Không bắt đầu lần thử mới sau khoảng thời gian này kể từ lần thử đầu (`0` = không giới hạn). Mặc định từ 1.5.0 (trước đó: không giới hạn). |
-| `proxy_buffering on \| off;` | http, server, loc | `on` | Chấp nhận, chưa có tác dụng (đường proxy có đệm được chọn do WAF, chặn lỗi hoặc cache). |
+| `proxy_buffering on \| off;` | http, server, loc | `on` | `on`: response có thể được đọc trước so với client chậm, tối đa `proxy_buffers`; `off` (hoặc upstream gửi `X-Accel-Buffering: no`): không giữ lại gì, nén flush từng chunk. Không bao giờ làm chậm byte đầu tiên. Từ 1.6.0 (trước đó: không tác dụng). Xem [Cấu hình](configuration.md). |
+| `proxy_buffers <number> <size>;` | http, server, loc | 4 chunk | Lượng đọc trước mỗi response khi `proxy_buffering on` (`number × size`, tối đa 32 MiB; dưới 128 KiB thì giữ độ sâu mặc định). Từ 1.6.0. |
+| `proxy_read_ahead_limit <size>;` | http, server, loc | `256m` | Tổng lượng đọc trước mà mọi response của tiến trình được giữ cùng lúc; response nào vượt thì giữ độ sâu mặc định (đếm ở `hitechcloud_edge_proxy_read_ahead_limited_total`; đang dùng: `hitechcloud_edge_proxy_read_ahead_bytes`). `0` = không đọc trước quá độ sâu mặc định. Từ 1.6.0. |
+| `mirror <uri> \| off;` | http, server, loc | `off` | Gửi bản sao mỗi request chính tới một location nội bộ; câu trả lời bị bỏ. Từ 1.6.0. Xem [Chia lưu lượng](traffic.md). |
+| `mirror_request_body on \| off;` | http, server, loc | `on` | Bản sao có kèm body request hay không (body được đọc trước khi request đi tiếp). Từ 1.6.0. |
 | `proxy_ssl_sigalgs <list>;` | http, server, loc | mặc định của backend | Thuật toán chữ ký đề xuất với upstream TLS, ví dụ `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
 | `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Giống `proxy_ssl_sigalgs` (các lệnh khác bị từ chối). |
 | `proxy_ssl_verify on \| off;` | http, server, loc | `on` | Xác minh chuỗi chứng chỉ và tên của upstream TLS (từ 1.4.0; trước đó không bao giờ xác minh). Xem [Cấu hình](configuration.md#xác-minh-tls-upstream). |
@@ -128,7 +133,7 @@ chấp nhận, không có tác dụng.
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Nhóm peer. |
-| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` giới hạn số request đang hoạt động (`0` = không giới hạn); `slow_start` tăng dần trọng số sau khi peer quay lại; `route=` là mã của peer cho `sticky` (từ 1.5.1); `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`, mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. `unix:/path` (hoặc `unix:@abstract`) là peer unix domain socket (từ 1.5.0; hiện là `unix:/path` trong `$upstream_addr`). Xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
+| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup] [down] [resolve] [service=name];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` giới hạn số request đang hoạt động (`0` = không giới hạn); `slow_start` tăng dần trọng số sau khi peer quay lại; `route=` là mã của peer cho `sticky` (từ 1.5.1); `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`, mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. `unix:/path` (hoặc `unix:@abstract`) là peer unix domain socket (từ 1.5.0; hiện là `unix:/path` trong `$upstream_addr`). Xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
 | (không đặt phương pháp) | upstream | round-robin có trọng số mượt | Phương pháp mặc định. Mỗi khối chỉ một phương pháp (`load balancing method redefined`). Xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải). |
 | `least_conn;` | upstream | — | Ít request đang hoạt động nhất / trọng số; khi hoà thì luân phiên (round-robin có trọng số mượt). |
 | `ip_hash;` | upstream | — | Băm địa chỉ client (ba octet đầu của IPv4, toàn bộ địa chỉ IPv6). |
@@ -145,7 +150,10 @@ chấp nhận, không có tác dụng.
 | `keepalive_timeout <time>;` | upstream | `60s` | Thời gian rỗi của các kết nối trong pool. |
 | `keepalive_requests <n>;` | upstream | `1000` | Số request trên một kết nối upstream; request cuối được gửi kèm `Connection: close` (`0` = không giới hạn). |
 | `keepalive_time <time>;` | upstream | `1h` | Thời gian sống tối đa của một kết nối upstream. |
-| `zone` | upstream | — | Chấp nhận, không có tác dụng (trạng thái nằm trong từng tiến trình). Mọi directive khác trong `upstream` (`queue`…) đều bị từ chối. |
+| `outlier_detection [consecutive_errors=5] [consecutive_gateway_errors=N] [error_rate=P%] [latency=T] [min_requests=20] [window=10s] [base_ejection=30s] [max_ejection=300s] [max_ejected=50%];` | upstream, s-upstream | tắt | Loại tạm peer lỗi, trả 5xx hoặc chậm; không bao giờ loại cả nhóm. Từ 1.6.0. Xem [Cấu hình](configuration.md). |
+| `circuit_breaker max_requests=N;` | upstream, s-upstream | tắt | Từ chối request mới bằng 503 (stream: đóng phiên) khi nhóm đang có N request. Từ 1.6.0. Xem [Cấu hình](configuration.md). |
+| `service=<name>` (tham số của `server … resolve`) | upstream | — | Khám phá peer từ bản ghi DNS SRV. Từ 1.6.0. |
+| `zone` | upstream | — | Chấp nhận, không có tác dụng (trạng thái nằm trong từng tiến trình). Mọi directive khác trong `upstream` đều bị từ chối. |
 
 ## FastCGI
 
@@ -158,6 +166,23 @@ chấp nhận, không có tác dụng.
 | `fastcgi_hide_header <name>;` | http, server, loc | `Status X-Accel-*` | Ẩn một header của response. |
 | `fastcgi_connect_timeout`, `fastcgi_read_timeout`, `fastcgi_send_timeout <time>;` | http, server, loc | `60s` | Thời gian chờ. |
 | `fastcgi_cache`, `fastcgi_cache_*`, `fastcgi_no_cache`, `fastcgi_ignore_headers` | | | Xem [Cache](#cache). |
+
+## gRPC
+
+Từ 1.6.0. Xem [gRPC](grpc.md).
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `grpc_pass grpc://host:port \| grpcs://host:port \| host:port \| <upstream>;` | loc, if | — | Proxy tới server gRPC qua HTTP/2 (h2c hoặc TLS); nhóm upstream dùng cân tải của nhóm. |
+| `grpc_web on \| off;` | http, server, loc | `off` | Cầu nối gRPC-Web cho trình duyệt. |
+| `grpc_set_header`, `grpc_pass_request_headers`, `grpc_hide_header`, `grpc_pass_header` | http, server, loc | như `proxy_*` | Header request / response. |
+| `grpc_connect_timeout`, `grpc_read_timeout`, `grpc_send_timeout <time>;` | http, server, loc | `60s` | Thời gian chờ. |
+| `grpc_next_upstream`, `grpc_next_upstream_tries`, `grpc_next_upstream_timeout` | http, server, loc | như `proxy_*` | Thử lại (thực tế chỉ lỗi kết nối). |
+| `grpc_ssl_verify`, `grpc_ssl_trusted_certificate`, `grpc_ssl_name` | http, server, loc | verify `on` | Xác minh upstream `grpcs://`. |
+
+`grpc_buffer_size`, `grpc_socket_keepalive`, `grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`,
+`grpc_ssl_ciphers` được chấp nhận, không tác dụng; `grpc_intercept_errors`, `grpc_bind`, `grpc_ssl_certificate`(`_key`) cảnh
+báo "not implemented".
 
 ## File tĩnh
 
@@ -224,7 +249,8 @@ trong cache bộ nhớ 64 MiB (mỗi biến thể tối đa 2 MiB) để mỗi f
 | `<p>_cache_lock on \| off;` | http, server, loc | `off` | Một request điền mục còn thiếu, các request khác chờ. |
 | `<p>_cache_lock_timeout <time>;` | http, server, loc | `5s` | Thời gian chờ khoá tối đa. |
 | `<p>_cache_background_update on \| off;` | http, server, loc | `off` | Được `fastcgi_cache` dùng cùng `updating`; `proxy_cache` làm mới ngay trong request đã gặp bản cũ. |
-| `<p>_cache_revalidate on \| off;` | http, server, loc | `off` | Chấp nhận, chưa có tác dụng. |
+| `<p>_cache_revalidate on \| off;` | http, server, loc | `off` | Entry hết hạn có `ETag` / `Last-Modified` được xác thực lại bằng request có điều kiện; `304` thì phục vụ lại entry (`REVALIDATED`). Từ 1.6.0 (trước đó: không tác dụng). |
+| `<p>_cache_purge <condition>…;` | http, server, loc | — | Khi một điều kiện khác rỗng và khác `0`, request xoá chính key của nó (`*` ở cuối: theo tiền tố) — `204`/`404`. Từ 1.6.0. Xem [Cache](caching.md). |
 
 ## Giới hạn tốc độ và kết nối
 
@@ -281,7 +307,14 @@ Xem [Log](logging.md).
 | `ssl_protocols <TLSv1.2 \| TLSv1.3>…;` | http, server | `TLSv1.2 TLSv1.3` | Các phiên bản được phép. |
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Kiểm tra chứng chỉ client (mọi giá trị khác `off` và `on` đều hoạt động như `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | Chứng chỉ CA để kiểm tra client (bắt buộc khi dùng `ssl_verify_client`). |
-| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_*`, `ssl_stapling*`, `ssl_dhparam` | — | — | Chấp nhận, không có tác dụng (chính sách hiện đại cố định, xem [Cấu hình](configuration.md#tls)). |
+| `ssl_session_tickets on \| off;` | http, server | `off` | Session ticket không trạng thái (khoá dùng chung giữa các tiến trình trên máy, xoay mỗi 12 giờ). Từ 1.6.0 (trước: chấp nhận, không tác dụng). Xem [Cấu hình](configuration.md). |
+| `ssl_session_ticket_key <file>;` | http, server | khoá tự động | File khoá 48 hoặc 80 byte; file đầu mã hoá, mọi file đều giải mã. Từ 1.6.0. |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Thời hạn gợi ý của ticket. Từ 1.6.0. |
+| `ssl_stapling on \| off;` | http, server | `off` | OCSP stapling, lấy nền. Từ 1.6.0. Xem [Cấu hình](configuration.md). |
+| `ssl_stapling_verify on \| off;`, `ssl_trusted_certificate <file>;`, `ssl_stapling_responder <url>;`, `ssl_stapling_file <file>;` | http, server | `off`, —, theo chứng chỉ, — | Kiểm chữ ký response, chứng chỉ issuer, đổi responder, response từ file. Từ 1.6.0. |
+| `acme_on_demand on \| off;` | server | `off` | Đặt chứng chỉ ngay trong lúc bắt tay cho tên chưa có; cần `acme_on_demand_allow` và/hoặc `acme_on_demand_ask`. Từ 1.6.0. Xem [ACME](acme.md). |
+| `acme_on_demand_allow`, `acme_on_demand_ask`, `acme_on_demand_rate`, `acme_on_demand_timeout` | http, server | —, —, `10/m burst=10 max=1000`, `30s` | Ai được cấp chứng chỉ, tốc độ và trần, thời gian bắt tay chờ. Từ 1.6.0. |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_cache`, `ssl_dhparam` | — | — | Chấp nhận, không có tác dụng (chính sách hiện đại cố định, xem [Cấu hình](configuration.md#tls)). |
 | `acme on \| off \| <tên>…;` | server | — | Chứng chỉ tự động cho các tên của server (thay `ssl_certificate`). Từ 1.5.0. Xem [ACME](acme.md). |
 | `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | CA ACME (lặp lại được, thử theo thứ tự). |
 | `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | xem [ACME](acme.md) | Liên hệ tài khoản, thư mục lưu trữ, khoảng gia hạn khi không có ARI, loại khoá, chương trình sự kiện. |

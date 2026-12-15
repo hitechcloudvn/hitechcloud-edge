@@ -109,6 +109,35 @@ Cấu hình có thể viết bằng JSON — cây directive sau khi mở `includ
   `--from json --to conf -i edge.json`. Hai chiều giữ nguyên cây (tên, tham số, lồng nhau, thứ tự); không giữ chú thích
   và cách trình bày, `include` được mở ra.
 
+### Cấu hình YAML (từ 1.6.0)
+
+Cùng cây đó có thể viết bằng YAML. File kết thúc bằng `.yaml` hoặc `.yml` được đọc như YAML ở mọi chỗ đọc file
+(`-c edge.yaml`, `include conf.d/*.yml`), và `adapt` chuyển đổi mọi chiều (`--from conf|json|yaml --to conf|json|yaml`):
+
+```yaml
+format: hitechcloud-edge-config
+version: 1
+config:
+  - directive: http
+    block:
+      - directive: server
+        block:
+          - directive: listen
+            args: [8080]
+          - directive: gzip
+            args: [on]
+          - directive: location
+            args: [/]
+            block:
+              - directive: return
+                args: [200, ok]
+```
+
+- Tham số được lấy dạng văn bản đúng như đã viết: `8080`, `on`, `off`, `yes`, `1.0`, `~` không cần nháy. Hãy đặt trong
+  nháy giá trị mà YAML sẽ hiểu thành thứ khác (`'#x'`, `'{x}'`, `': '`, `*` hoặc `&` ở đầu).
+- Trường lạ bị từ chối; dãy directive trần được chấp nhận. Bộ phân tích giới hạn độ lồng, alias và kích thước, nên file
+  độc hại không thể làm cạn bộ nhớ.
+
 ## Lưu ý bảo mật
 
 - Đặt socket trong thư mục chỉ root (hoặc user của dịch vụ) vào được; ưu tiên unix socket hơn TCP.

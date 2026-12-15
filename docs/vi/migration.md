@@ -40,10 +40,12 @@ Những điểm cần đặc biệt lưu ý:
 | Thiết lập cũ | Trong hitechcloud-edge |
 |---|---|
 | `worker_processes`, `worker_connections`, `pid`, `error_log` | tuỳ chọn dòng lệnh `--threads`, `--pid`, `--error-log`; `RUST_LOG` cho mức log |
-| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | chính sách hiện đại cố định (chỉ AEAD, ưu tiên trao đổi khoá hậu lượng tử, không có session ticket) |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_cache` | chính sách hiện đại cố định (chỉ AEAD, ưu tiên trao đổi khoá hậu lượng tử) |
+| `ssl_session_tickets`, `ssl_session_ticket_key`, `ssl_session_timeout` | hỗ trợ từ 1.6.0, nhưng ticket **tắt trừ khi có `ssl_session_tickets on`** (mặc định cổ điển là bật); khoá tự động dùng chung giữa các process trên máy — xem [Cấu hình](configuration.md#session-ticket) |
+| `ssl_stapling`, `ssl_stapling_verify`, `ssl_stapling_file`, `ssl_stapling_responder`, `ssl_trusted_certificate` | hỗ trợ từ 1.6.0 — xem [Cấu hình](configuration.md#ocsp-stapling) |
 | `proxy_ssl_verify`, `proxy_ssl_trusted_certificate`, `proxy_ssl_name` | được hỗ trợ; việc xác minh **bật mặc định** (cấu hình cũ thường dựa vào việc nó tắt): thêm `proxy_ssl_verify off;` hoặc một CA bằng `proxy_ssl_trusted_certificate` ở nơi upstream dùng chứng chỉ tự ký hoặc chứng chỉ nội bộ |
 | `proxy_next_upstream …`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` | được hỗ trợ (mặc định `error timeout`, giống máy chủ cổ điển); các lớp `http_*` khiến body request được đệm — xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream) |
-| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | đệm là tự động; đường proxy có đệm được dùng cho WAF, chặn lỗi và cache |
+| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | `proxy_buffering on` đọc trước tối đa `proxy_buffers` (chỉ bộ nhớ); `off` / `X-Accel-Buffering: no` / SSE: không giữ gì, nén flush từng đoạn; `proxy_buffer_size` không có tác dụng |
 | `hash` (cả `consistent`), `random` (cả `two`), `least_time` trong `upstream` | được hỗ trợ — xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải) |
 | `health_check` trong `upstream`; `server … max_conns= slow_start=` | được hỗ trợ, cả qua TLS (`tls`, từ 1.5.1) — xem [Cấu hình](configuration.md#kiểm-tra-sức-khoẻ) |
 | `sticky cookie` | được hỗ trợ, cả `sticky route` và `sticky learn` (từ 1.5.1) — xem [Cấu hình](configuration.md#giữ-phiên-sticky) |
@@ -51,7 +53,7 @@ Những điểm cần đặc biệt lưu ý:
 | `server … resolve`, `resolver` | `resolve` được hỗ trợ và dùng resolver của hệ thống; directive `resolver` bị bỏ qua — đặt chu kỳ bằng `resolver_interval` |
 | `geo` với `ranges`/`proxy`, `geoip2 … source=` | bị từ chối |
 | `listen … proxy_protocol`, `real_ip_header proxy_protocol` | được hỗ trợ (PROXY protocol v1/v2 trên listener TCP) |
-| `ssl_stapling`, `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | không áp dụng hoặc không có |
+| `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | không áp dụng hoặc không có |
 | `proxy_cache_path /some/dir …` | file luôn được ghi vào `/var/cache/hitechcloud-edge/<zone>/` |
 | `access_log … buffer= flush=` | các dòng luôn được gom theo lô và đẩy ra đĩa mỗi giây |
 | tín hiệu mở lại log trong `postrotate` | không cần: file được mở lại khi inode của nó thay đổi |

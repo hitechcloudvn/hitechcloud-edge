@@ -304,6 +304,95 @@ impl GeoVar {
     }
 }
 
+/// MurmurHash2 (32 bit, seed = length) as used by the classic `split_clients`, so a key lands in the same bucket.
+pub fn murmur2(data: &[u8]) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    let mut h: u32 = data.len() as u32;
+    let mut chunks = data.chunks_exact(4);
+    for c in &mut chunks {
+        let mut k = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        k = k.wrapping_mul(M);
+        k ^= k >> 24;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M);
+        h ^= k;
+    }
+    let rest = chunks.remainder();
+    if !rest.is_empty() {
+        if rest.len() >= 3 {
+            h ^= (rest[2] as u32) << 16;
+        }
+        if rest.len() >= 2 {
+            h ^= (rest[1] as u32) << 8;
+        }
+        h ^= rest[0] as u32;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    h
+}
+
+/// `split_clients <key> $var { 10% a; 5.5% b; * c; }`: the MurmurHash2 of the evaluated key picks a bucket; the
+/// percentages are cumulative shares of the 32-bit hash space, `*` takes the rest. No match = empty value.
+#[derive(Debug)]
+pub struct SplitVar {
+    pub source: Template,
+    /// (upper bound of the hash, exclusive; None = `*`), value.
+    parts: Vec<(Option<u32>, Template)>,
+}
+
+impl SplitVar {
+    pub fn build(d: &Directive) -> Result<(String, SplitVar), String> {
+        let (src, dst) = match d.args.as_slice() {
+            [src, dst] => (src.as_str(), dst.as_str()),
+            _ => return Err(format!("invalid number of arguments in \"split_clients\" in {}", d.at())),
+        };
+        let name = dst.strip_prefix('$').filter(|n| !n.is_empty()).ok_or_else(|| format!("invalid variable name \"{dst}\" in {}", d.at()))?;
+        let mut parts = Vec::new();
+        // shares in hundredths of a percent (10000 = 100%)
+        let mut sum: u64 = 0;
+        for e in d.children() {
+            let [v] = e.args.as_slice() else { return Err(format!("invalid number of arguments in a split_clients entry in {}", e.at())) };
+            if e.name == "*" {
+                parts.push((None, Template::new(v)));
+                sum = 10_000;
+                continue;
+            }
+            let pct = e
+                .name
+                .strip_suffix('%')
+                .and_then(parse_percent)
+                .filter(|p| *p > 0)
+                .ok_or_else(|| format!("invalid percent value \"{}\" in {}", e.name, e.at()))?;
+            sum += pct;
+            if sum > 10_000 {
+                return Err(format!("percent total is greater than 100% in {}", e.at()));
+            }
+            parts.push((Some((sum * 0xffff_ffff / 10_000) as u32), Template::new(v)));
+        }
+        Ok((name.to_string(), SplitVar { source: Template::new(src), parts }))
+    }
+
+    /// Template of the bucket of an evaluated key (None = no bucket).
+    pub fn lookup(&self, key: &str) -> Option<&Template> {
+        let h = murmur2(key.as_bytes());
+        self.parts.iter().find(|(bound, _)| bound.is_none_or(|b| h < b)).map(|(_, t)| t)
+    }
+}
+
+/// "10", "5.5", "0.25" → hundredths of a percent (at most two decimals).
+fn parse_percent(v: &str) -> Option<u64> {
+    let (int, frac) = v.split_once('.').unwrap_or((v, ""));
+    if int.is_empty() && frac.is_empty() || frac.len() > 2 || !int.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let i: u64 = if int.is_empty() { 0 } else { int.parse().ok()? };
+    let f: u64 = if frac.is_empty() { 0 } else { format!("{frac:0<2}").parse().ok()? };
+    Some(i * 100 + f)
+}
+
 // ───────────────────────────── if ─────────────────────────────
 
 #[derive(Debug)]
@@ -407,6 +496,38 @@ impl Cond {
 mod tests {
     use super::*;
     use crate::conf::parse::parse_text;
+
+    #[test]
+    fn murmur2_matches_the_classic_hash() {
+        let v: Vec<u32> = ["", "a", "ab", "abc", "abcd", "hello world", "127.0.0.1"].iter().map(|s| murmur2(s.as_bytes())).collect();
+        assert_eq!(v, [0, 2456313694, 446775395, 324500635, 646393889, 1151865881, 3054706065]);
+    }
+
+    #[test]
+    fn split_clients_buckets() {
+        let d = &parse_text("split_clients $k $v { 10% canary; 5.5% beta; * stable; }", "t", std::path::Path::new("/tmp")).unwrap()[0];
+        let (name, sp) = SplitVar::build(d).unwrap();
+        assert_eq!(name, "v");
+        let mut n = HashMap::new();
+        for i in 0..20000 {
+            let t = sp.lookup(&format!("client-{i}")).unwrap();
+            *n.entry(t.eval(&mut R(HashMap::new()))).or_insert(0u32) += 1;
+        }
+        assert!((1800..=2200).contains(&n["canary"]), "{n:?}");
+        assert!((900..=1300).contains(&n["beta"]), "{n:?}");
+        assert_eq!(n.values().sum::<u32>(), 20000);
+        // no `*`: the rest gets an empty value; shares above 100% are an error
+        let d = &parse_text("split_clients $k $v { 50% a; }", "t", std::path::Path::new("/tmp")).unwrap()[0];
+        let (_, sp) = SplitVar::build(d).unwrap();
+        assert!((0..100).any(|i| sp.lookup(&i.to_string()).is_none()));
+        for bad in
+            ["split_clients $k $v { 60% a; 50% b; }", "split_clients $k $v { 0% a; }", "split_clients $k $v { 1.234% a; }", "split_clients $k v { * a; }"]
+        {
+            let d = &parse_text(bad, "t", std::path::Path::new("/tmp")).unwrap()[0];
+            assert!(SplitVar::build(d).is_err(), "{bad}");
+        }
+        assert_eq!((parse_percent("5.5"), parse_percent("0.25"), parse_percent("100"), parse_percent("x")), (Some(550), Some(25), Some(10000), None));
+    }
 
     struct R(HashMap<String, String>);
     impl Resolver for R {

@@ -45,7 +45,20 @@ pub struct TlsSettings {
 /// hitechcloud-edge: picks the ServerConfig from the ClientHello (SNI → per-virtual-host certificates,
 /// client-certificate policy and ALPN). `None` aborts the handshake.
 pub type ConfigSelector =
-    Arc<dyn Fn(&pingora_rustls::ClientHello<'_>) -> Option<Arc<ServerConfig>> + Send + Sync>;
+    Arc<dyn Fn(&pingora_rustls::ClientHello<'_>) -> Selection + Send + Sync>;
+
+/// hitechcloud-edge: what a [`ConfigSelector`] decided — a configuration now, or one to wait for (e.g. a
+/// certificate being issued on demand). `None` aborts the handshake.
+pub enum Selection {
+    Ready(Option<Arc<ServerConfig>>),
+    Wait(std::pin::Pin<Box<dyn std::future::Future<Output = Option<Arc<ServerConfig>>> + Send>>),
+}
+
+impl From<Option<Arc<ServerConfig>>> for Selection {
+    fn from(c: Option<Arc<ServerConfig>>) -> Self {
+        Selection::Ready(c)
+    }
+}
 
 pub struct Acceptor {
     pub acceptor: RusTlsAcceptor,

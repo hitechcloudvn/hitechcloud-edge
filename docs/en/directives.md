@@ -66,6 +66,7 @@ compatibility only (listed by `-t --stats`). Directives of compiled-in modules a
 | `map <source> $<var> { [hostnames;] [volatile;] [default <v>;] <key> <value>; … }` | http | — | Value lookup; `~` / `~*` regex keys. |
 | `geo [<source>] $<var> { [default <v>;] <cidr> <value>; … }` | http | source `$remote_addr` | Longest-prefix CIDR lookup. `proxy`, `proxy_recursive`, `ranges`, `delete` are rejected. |
 | `geoip2 <file.mmdb> { $<var> [default=<v>] <path>…; }` | http | — | MaxMind database lookup for the client address. `source=` is rejected. |
+| `split_clients <key> $<var> { <percent>% <value>; … * <value>; }` | http | — | Percentage split by a MurmurHash2 of the key (same buckets as the classic server); canary releases. Since 1.6.0. See [Traffic](traffic.md#split_clients). |
 
 ## Access control
 
@@ -108,7 +109,11 @@ The three directives are read from the server if it has any, otherwise from `htt
 | `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Failures that pass the request to the next peer. `POST`/`PATCH`/`LOCK` already sent are retried only with `non_idempotent`; any `http_*` buffers the request body. Since 1.4.0 (before: fixed, timeouts not retried). See [Configuration](configuration.md#retries-proxy_next_upstream). |
 | `proxy_next_upstream_tries <n>;` | http, server, loc | number of peers, at most `3` | Maximum attempts, the first one included (`0` = every peer once; never more than 16). Default since 1.5.0 (before: unlimited). |
 | `proxy_next_upstream_timeout <time>;` | http, server, loc | `proxy_read_timeout` | No new attempt after this time since the first one (`0` = unlimited). Default since 1.5.0 (before: unlimited). |
-| `proxy_buffering on \| off;` | http, server, loc | `on` | Accepted, no effect yet (the buffered path is chosen by WAF, error interception or cache). |
+| `proxy_buffering on \| off;` | http, server, loc | `on` | `on`: the response may be read ahead of a slow client up to `proxy_buffers`; `off` (or `X-Accel-Buffering: no` from the upstream): nothing is held, compression flushes every chunk. Never delays the first byte. Since 1.6.0 (before: no effect). See [Configuration](configuration.md#response-buffering-proxy_buffering-since-160). |
+| `proxy_buffers <number> <size>;` | http, server, loc | 4 chunks | Read-ahead per response with `proxy_buffering on` (`number × size`, at most 32 MiB; below 128 KiB the built-in depth). Since 1.6.0. |
+| `proxy_read_ahead_limit <size>;` | http, server, loc | `256m` | Total read-ahead all responses of the process may hold; a response that would go over it keeps the built-in depth (counted in `hitechcloud_edge_proxy_read_ahead_limited_total`; in use: `hitechcloud_edge_proxy_read_ahead_bytes`). `0` = no read-ahead beyond the built-in depth. Since 1.6.0. |
+| `mirror <uri> \| off;` | http, server, loc | `off` | Sends a copy of each main request to an internal location; its answer is discarded. Since 1.6.0. See [Traffic](traffic.md#mirroring-mirror). |
+| `mirror_request_body on \| off;` | http, server, loc | `on` | Whether the copies carry the request body (read before the request goes on). Since 1.6.0. |
 | `proxy_ssl_sigalgs <list>;` | http, server, loc | backend default | Signature algorithms offered to TLS upstreams, e.g. `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
 | `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Same as `proxy_ssl_sigalgs` (other commands are rejected). |
 | `proxy_ssl_verify on \| off;` | http, server, loc | `on` | Verify the certificate chain and name of TLS upstreams (since 1.4.0; before, never verified). See [Configuration](configuration.md#upstream-tls-verification). |
@@ -128,7 +133,7 @@ accepted, no effect.
 | Directive | Context | Default | Description |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Group of peers. |
-| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` caps active requests (`0` = none); `slow_start` ramps the weight up after the peer comes back; `route=` is the peer's id for `sticky` (since 1.5.1); `resolve` (host names only) re-resolves the name every `resolver_interval`, each address becomes a peer. Other parameters are rejected. `unix:/path` (or `unix:@abstract`) is a unix domain socket peer (since 1.5.0; shown as `unix:/path` in `$upstream_addr`). See [Configuration](configuration.md#upstreams-and-load-balancing). |
+| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [route=id] [backup] [down] [resolve] [service=name];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` caps active requests (`0` = none); `slow_start` ramps the weight up after the peer comes back; `route=` is the peer's id for `sticky` (since 1.5.1); `resolve` (host names only) re-resolves the name every `resolver_interval`, each address becomes a peer; `service=` (with `resolve`, since 1.6.0) discovers the peers from DNS SRV records. Other parameters are rejected. `unix:/path` (or `unix:@abstract`) is a unix domain socket peer (since 1.5.0; shown as `unix:/path` in `$upstream_addr`). See [Configuration](configuration.md#upstreams-and-load-balancing). |
 | (no method) | upstream | smooth weighted round-robin | Default method. Only one method per block (`load balancing method redefined`). See [Configuration](configuration.md#load-balancing-methods). |
 | `least_conn;` | upstream | — | Fewest active requests / weight; ties rotate (smooth weighted round-robin). |
 | `ip_hash;` | upstream | — | Client address hash (first three IPv4 octets, whole IPv6 address). |
@@ -145,7 +150,9 @@ accepted, no effect.
 | `keepalive_timeout <time>;` | upstream | `60s` | Idle time of pooled connections. |
 | `keepalive_requests <n>;` | upstream | `1000` | Requests per upstream connection; the last one is sent with `Connection: close` (`0` = unlimited). |
 | `keepalive_time <time>;` | upstream | `1h` | Maximum lifetime of an upstream connection. |
-| `zone` | upstream | — | Accepted, no effect (state is per process). Any other directive in `upstream` (`queue`…) is rejected. |
+| `outlier_detection [consecutive_errors=5] [consecutive_gateway_errors=N] [error_rate=P%] [latency=T] [min_requests=20] [window=10s] [base_ejection=30s] [max_ejection=300s] [max_ejected=50%];` | upstream, s-upstream | off | Ejects peers that fail, answer 5xx or are slow; never the whole group. Since 1.6.0. See [Configuration](configuration.md#outlier-detection-outlier_detection). |
+| `circuit_breaker max_requests=N;` | upstream, s-upstream | off | Refuses new requests with 503 (stream: closes the session) while the group has N in progress. Since 1.6.0. See [Configuration](configuration.md#circuit-breaker-circuit_breaker). |
+| `zone` | upstream | — | Accepted, no effect (state is per process). Any other directive in `upstream` is rejected. |
 
 ## FastCGI
 
@@ -158,6 +165,23 @@ accepted, no effect.
 | `fastcgi_hide_header <name>;` | http, server, loc | `Status X-Accel-*` | Hide a response header. |
 | `fastcgi_connect_timeout`, `fastcgi_read_timeout`, `fastcgi_send_timeout <time>;` | http, server, loc | `60s` | Timeouts. |
 | `fastcgi_cache`, `fastcgi_cache_*`, `fastcgi_no_cache`, `fastcgi_ignore_headers` | | | See [Cache](#cache). |
+
+## gRPC
+
+Since 1.6.0. See [gRPC](grpc.md).
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `grpc_pass grpc://host:port \| grpcs://host:port \| host:port \| <upstream>;` | loc, if | — | Proxy to a gRPC server over HTTP/2 (h2c or TLS); an upstream group uses its balancing. |
+| `grpc_web on \| off;` | http, server, loc | `off` | gRPC-Web bridge for browsers. |
+| `grpc_set_header`, `grpc_pass_request_headers`, `grpc_hide_header`, `grpc_pass_header` | http, server, loc | as `proxy_*` | Request / response headers. |
+| `grpc_connect_timeout`, `grpc_read_timeout`, `grpc_send_timeout <time>;` | http, server, loc | `60s` | Timeouts. |
+| `grpc_next_upstream`, `grpc_next_upstream_tries`, `grpc_next_upstream_timeout` | http, server, loc | as `proxy_*` | Retries (in practice connection failures only). |
+| `grpc_ssl_verify`, `grpc_ssl_trusted_certificate`, `grpc_ssl_name` | http, server, loc | verify `on` | Verification of `grpcs://` upstreams. |
+
+`grpc_buffer_size`, `grpc_socket_keepalive`, `grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`,
+`grpc_ssl_ciphers` are accepted, no effect; `grpc_intercept_errors`, `grpc_bind`, `grpc_ssl_certificate`(`_key`) warn
+"not implemented".
 
 ## Static files
 
@@ -224,7 +248,8 @@ kept in a 64 MiB in-memory cache (variants up to 2 MiB) so each file is compress
 | `<p>_cache_lock on \| off;` | http, server, loc | `off` | One request fills a missing entry, others wait. |
 | `<p>_cache_lock_timeout <time>;` | http, server, loc | `5s` | Maximum wait for the lock. |
 | `<p>_cache_background_update on \| off;` | http, server, loc | `off` | Used by `fastcgi_cache` with `updating`; `proxy_cache` refreshes within the request that found the stale entry. |
-| `<p>_cache_revalidate on \| off;` | http, server, loc | `off` | Accepted, no effect yet. |
+| `<p>_cache_revalidate on \| off;` | http, server, loc | `off` | An expired entry with `ETag` / `Last-Modified` is revalidated with a conditional request; a `304` serves it again (`REVALIDATED`). Since 1.6.0 (before: no effect). |
+| `<p>_cache_purge <condition>…;` | http, server, loc | — | When a condition is non-empty and not `0`, the request removes its own key (`*` at the end: a prefix) — `204`/`404`. Since 1.6.0. See [Caching](caching.md). |
 
 ## Rate and connection limits
 
@@ -281,7 +306,14 @@ See [Logging](logging.md).
 | `ssl_protocols <TLSv1.2 \| TLSv1.3>…;` | http, server | `TLSv1.2 TLSv1.3` | Allowed versions. |
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Client certificate verification (any value other than `off` and `on` behaves like `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | CA certificates for client verification (required with `ssl_verify_client`). |
-| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_*`, `ssl_stapling*`, `ssl_dhparam` | — | — | Accepted, no effect (fixed modern policy, see [Configuration](configuration.md#tls)). |
+| `ssl_session_tickets on \| off;` | http, server | `off` | Stateless session tickets (keys shared by the processes of the host, rotated every 12 h). Since 1.6.0 (before: accepted, no effect). See [Configuration](configuration.md#session-tickets). |
+| `ssl_session_ticket_key <file>;` | http, server | automatic keys | 48- or 80-byte key file; the first encrypts, every file decrypts. Since 1.6.0. |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Lifetime hint of a ticket. Since 1.6.0. |
+| `ssl_stapling on \| off;` | http, server | `off` | OCSP stapling, fetched in the background. Since 1.6.0. See [Configuration](configuration.md#ocsp-stapling). |
+| `ssl_stapling_verify on \| off;`, `ssl_trusted_certificate <file>;`, `ssl_stapling_responder <url>;`, `ssl_stapling_file <file>;` | http, server | `off`, —, from the certificate, — | Response signature check, issuer certificates, responder override, response from a file. Since 1.6.0. |
+| `acme_on_demand on \| off;` | server | `off` | Certificate ordered during the handshake for a name that has none; needs `acme_on_demand_allow` and/or `acme_on_demand_ask`. Since 1.6.0. See [ACME](acme.md#on-demand-certificates). |
+| `acme_on_demand_allow`, `acme_on_demand_ask`, `acme_on_demand_rate`, `acme_on_demand_timeout` | http, server | —, —, `10/m burst=10 max=1000`, `30s` | Who may get a certificate, rate and cap, handshake wait. Since 1.6.0. |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers`, `ssl_session_cache`, `ssl_dhparam` | — | — | Accepted, no effect (fixed modern policy, see [Configuration](configuration.md#tls)). |
 | `acme on \| off \| <name>…;` | server | — | Automatic certificate for the server's names (instead of `ssl_certificate`). Since 1.5.0. See [ACME](acme.md). |
 | `acme_ca <url> [root=…] [eab_kid=… eab_hmac_key=…];` | http | `letsencrypt` | ACME CA (repeatable, tried in order). |
 | `acme_email`, `acme_storage`, `acme_renew_before`, `acme_key_type`, `acme_hook` | http | see [ACME](acme.md) | Account contact, storage directory, renewal margin without ARI, key type, event program. |

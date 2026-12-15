@@ -1,6 +1,7 @@
 //! ACME end to end against Pebble (the test CA of Let's Encrypt): HTTP-01 behind a redirect, TLS-ALPN-01, a wildcard
 //! through DNS-01 with the `exec` provider (pebble-challtestsrv as DNS server), the event hook, the metrics and a
-//! second process sharing the storage (it serves the stored certificates and does not order).
+//! second process sharing the storage (it serves the stored certificates and does not order); on-demand certificates
+//! (allow-list, ask endpoint, placeholder for refused names).
 //!
 //! Needs `PEBBLE` and `PEBBLE_CHALLTESTSRV` (paths of the binaries, github.com/letsencrypt/pebble releases), `openssl`
 //! and `curl`; skipped without them.
@@ -108,7 +109,8 @@ fn served_leaf(port: u16, sni: &str) -> Vec<u8> {
         .with_no_client_auth();
     let mut conn = rustls::ClientConnection::new(Arc::new(cfg), rustls_pki_types::ServerName::try_from(sni.to_string()).unwrap()).unwrap();
     let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    // on-demand orders happen during the handshake
+    sock.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     while conn.is_handshaking() {
         conn.complete_io(&mut sock).unwrap();
     }
@@ -157,24 +159,12 @@ fn edge(dir: &Path, conf: &str, name: &str, admin: u16) -> Child {
         .unwrap()
 }
 
-#[test]
-fn acme_with_pebble() {
-    let (Some(pebble), Some(challtest)) = (std::env::var_os("PEBBLE"), std::env::var_os("PEBBLE_CHALLTESTSRV")) else {
-        eprintln!("acme_with_pebble skipped: set PEBBLE and PEBBLE_CHALLTESTSRV");
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!("edge-acme-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    for d in ["rules", "cdn"] {
-        std::fs::create_dir_all(dir.join(d)).unwrap();
-    }
-    let mut procs = Procs(Vec::new(), dir.clone());
-    pebble_tls(&dir);
-    let (http, https, acme_port, acme_mgmt, dns, dns_mgmt, admin, admin2, https2) =
-        (free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port());
-
+/// Starts pebble-challtestsrv (DNS: every name → 127.0.0.1) and Pebble (validations on `http` / `https`).
+fn start_pebble(dir: &Path, procs: &mut Procs, bins: (&std::ffi::OsStr, &std::ffi::OsStr), ports: (u16, u16, u16, u16, u16, u16)) {
+    let (pebble, challtest) = bins;
+    let (http, https, acme_port, acme_mgmt, dns, dns_mgmt) = ports;
     procs.0.push(
-        Command::new(&challtest)
+        Command::new(challtest)
             .args(["-dnsserver", &format!("127.0.0.1:{dns}"), "-management", &format!("127.0.0.1:{dns_mgmt}")])
             .args(["-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", "", "-defaultIPv4", "127.0.0.1", "-defaultIPv6", ""])
             .stdout(Stdio::null())
@@ -191,7 +181,7 @@ fn acme_with_pebble() {
     );
     std::fs::write(dir.join("pebble.json"), cfg).unwrap();
     procs.0.push(
-        Command::new(&pebble)
+        Command::new(pebble)
             .arg("-config")
             .arg(dir.join("pebble.json"))
             .args(["-dnsserver", &format!("127.0.0.1:{dns}")])
@@ -205,6 +195,25 @@ fn acme_with_pebble() {
     );
     wait_port(acme_port, "pebble");
     wait_port(dns_mgmt, "challtestsrv");
+}
+
+#[test]
+fn acme_with_pebble() {
+    let (Some(pebble), Some(challtest)) = (std::env::var_os("PEBBLE"), std::env::var_os("PEBBLE_CHALLTESTSRV")) else {
+        eprintln!("acme_with_pebble skipped: set PEBBLE and PEBBLE_CHALLTESTSRV");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("edge-acme-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["rules", "cdn"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    let mut procs = Procs(Vec::new(), dir.clone());
+    pebble_tls(&dir);
+    let (http, https, acme_port, acme_mgmt, dns, dns_mgmt, admin, admin2, https2) =
+        (free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port());
+
+    start_pebble(&dir, &mut procs, (pebble.as_os_str(), challtest.as_os_str()), (http, https, acme_port, acme_mgmt, dns, dns_mgmt));
 
     let d = dir.display();
     std::fs::write(
@@ -284,4 +293,91 @@ fn acme_with_pebble() {
         assert!(t0.elapsed() < Duration::from_secs(10), "{m}");
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// Ask endpoint for on-demand certificates: 200 for names starting with "yes", 403 otherwise; logs the names asked.
+fn ask_endpoint(log: PathBuf) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let name = req.split("domain=").nth(1).and_then(|r| r.split([' ', '&']).next()).unwrap_or("").to_string();
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
+            let _ = writeln!(f, "{name}");
+            let status = if name.starts_with("yes") { "200 OK" } else { "403 Forbidden" };
+            let _ = s.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes());
+        }
+    });
+    port
+}
+
+#[test]
+fn acme_on_demand_with_pebble() {
+    let (Some(pebble), Some(challtest)) = (std::env::var_os("PEBBLE"), std::env::var_os("PEBBLE_CHALLTESTSRV")) else {
+        eprintln!("acme_on_demand_with_pebble skipped: set PEBBLE and PEBBLE_CHALLTESTSRV");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("edge-acme-od-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["rules", "cdn"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    let mut procs = Procs(Vec::new(), dir.clone());
+    pebble_tls(&dir);
+    let (http, https, acme_port, acme_mgmt, dns, dns_mgmt, admin) = (free_port(), free_port(), free_port(), free_port(), free_port(), free_port(), free_port());
+    start_pebble(&dir, &mut procs, (pebble.as_os_str(), challtest.as_os_str()), (http, https, acme_port, acme_mgmt, dns, dns_mgmt));
+    let ask = ask_endpoint(dir.join("asked"));
+    let d = dir.display();
+    let conf = format!(
+        "http {{
+    access_log off;
+    acme_ca https://127.0.0.1:{acme_port}/dir root={d}/ca.pem;
+    acme_storage {d}/acme;
+    server {{ listen 127.0.0.1:{http}; server_name _; return 301 https://$host$request_uri; }}
+    server {{
+        listen 127.0.0.1:{https} ssl;
+        server_name _;
+        acme_on_demand on;
+        acme_on_demand_allow .od.test;
+        acme_on_demand_ask http://127.0.0.1:{ask}/check?domain=;
+        acme_on_demand_rate 30/m burst=5 max=10;
+        acme_on_demand_timeout 60s;
+        location / {{ return 200 \"od\\n\"; }}
+    }}
+}}
+"
+    );
+    procs.0.push(edge(&dir, &conf, "edge", admin));
+    wait_port(https, "edge");
+    let store = dir.join("acme/certificates");
+
+    // allowed + accepted by the ask endpoint: the first handshake waits for the order and gets the issued certificate
+    let t0 = Instant::now();
+    let leaf = served_leaf(https, "yes1.od.test");
+    assert!(t0.elapsed() < Duration::from_secs(60));
+    assert!(issuer_cn(&leaf).contains("Pebble"), "{}; log:\n{}", issuer_cn(&leaf), std::fs::read_to_string(dir.join("edge.log")).unwrap_or_default());
+    assert_eq!(Some(leaf.clone()), stored_leaf(&store.join("yes1.od.test")));
+    // then at once, from memory
+    assert_eq!(served_leaf(https, "yes1.od.test"), leaf);
+    // refused by the ask endpoint, outside the allow-list, concurrent handshakes: placeholder, no order
+    assert!(!issuer_cn(&served_leaf(https, "no.od.test")).contains("Pebble"));
+    assert!(!issuer_cn(&served_leaf(https, "yes.other.test")).contains("Pebble"));
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap_or_default();
+    assert!(asked.contains("yes1.od.test") && asked.contains("no.od.test"), "{asked}");
+    assert!(!asked.contains("other.test"), "names outside the allow-list never reach the ask endpoint: {asked}");
+    // the refusal is remembered: no second ask
+    assert!(!issuer_cn(&served_leaf(https, "no.od.test")).contains("Pebble"));
+    assert_eq!(std::fs::read_to_string(dir.join("asked")).unwrap().matches("no.od.test").count(), 1);
+    // concurrent first handshakes for one name share one order
+    let hs: Vec<_> = (0..4).map(|_| std::thread::spawn(move || served_leaf(https, "yes2.od.test"))).collect();
+    let leaves: Vec<Vec<u8>> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+    assert!(leaves.iter().all(|l| *l == leaves[0] && issuer_cn(l).contains("Pebble")));
+    let (_, m) = get(admin, "localhost", "/metrics");
+    assert!(m.contains("hitechcloud_edge_acme_on_demand_total{result=\"issued\"} 2"), "{m}");
+    assert!(m.contains("hitechcloud_edge_acme_on_demand_total{result=\"denied\"} 2"), "{m}");
+    assert!(m.contains("hitechcloud_edge_acme_orders_total{certificate=\"yes2.od.test\",result=\"success\"} 1"), "{m}");
 }

@@ -39,6 +39,7 @@ Một response được lưu khi thoả mãn tất cả các điều kiện sau:
 | `HIT` | phục vụ từ cache |
 | `MISS` | không có trong cache; được lấy về và có thể được lưu |
 | `EXPIRED` | mục đã quá cũ; được lấy lại |
+| `REVALIDATED` | mục đã quá cũ, upstream xác nhận bằng `304 Not Modified` (`*_cache_revalidate on`); bản đã lưu được trả và tươi trở lại |
 | `UPDATING` | mục đã quá cũ, một request khác đang làm mới nó, bản cũ được trả (`*_cache_use_stale updating`) |
 | `STALE` | upstream lỗi (error, timeout, 5xx theo `*_cache_use_stale`), bản cũ được trả |
 | `BYPASS` | `*_cache_bypass` khớp; lấy về mà không dùng cache |
@@ -49,6 +50,16 @@ Một response được lưu khi thoả mãn tất cả các điều kiện sau:
   `*_cache_lock_timeout`, mặc định 5 giây) rồi đọc từ cache.
 - `*_cache_use_stale updating`: với `proxy_cache`, request đầu tiên gặp mục đã hết hạn sẽ làm mới nó ngay
   trong request đó; các request đồng thời nhận `UPDATING`. Không dùng tác vụ nền.
+- `*_cache_revalidate on` (từ 1.6.0): khi một mục đã hết hạn và có validator (`ETag` và/hoặc `Last-Modified`), request
+  lên upstream mang `If-None-Match` / `If-Modified-Since` với giá trị **của mục cache**; các header điều kiện của client
+  (`If-None-Match`, `If-Modified-Since`, `If-Match`, `If-Unmodified-Since`, `If-Range`) bị bỏ khỏi request đó. `304` làm
+  mới mục (các trường của 304 thay trường đã lưu, trừ `Content-*`, trường khung truyền và `Set-Cookie`; thời hạn mới lấy
+  từ `X-Accel-Expires` / `Cache-Control` / `Expires` của 304 nếu không bị bỏ qua, nếu không thì từ `*_cache_valid` của
+  status đã lưu) và client nhận bản đã lưu với `REVALIDATED`. Mọi trả lời khác thay mục như trước (`EXPIRED`). Mục còn
+  tươi, miss và mục không có validator không bị ảnh hưởng, nên `HIT`/`MISS` và số request lên upstream không đổi. Hoạt
+  động cùng `*_cache_lock`, `*_cache_use_stale updating` (request làm mới mục là request xác thực lại; các request khác
+  nhận `UPDATING`) và, với `fastcgi_cache`, cùng `fastcgi_cache_background_update` (request nền cũng xác thực lại). Đếm
+  trong `hitechcloud_edge_cache_revalidated_total{zone}`.
 - Location có `proxy_cache` luôn dùng đường proxy có đệm (response của upstream được đọc hết trước khi
   được gửi đi).
 
@@ -127,14 +138,37 @@ Metrics Prometheus (xem [Vận hành](operations.md#metrics-và-trạng-thái)):
 - `hitechcloud_edge_cache_requests_total{zone, result="hit|miss"}`
 - `hitechcloud_edge_cache_stores_total{zone}`
 - `hitechcloud_edge_cache_bytes{zone}`
+- `hitechcloud_edge_cache_purged_total{zone}`, `hitechcloud_edge_cache_revalidated_total{zone}` (1.6.0)
 
 ## Xoá cache
 
-Không có directive xoá cache (purge). Để làm trống một vùng, hãy ngừng dùng vùng đó hoặc chấp nhận thời hạn sống ngắn; để
-xoá toàn bộ, dừng dịch vụ, xoá `/var/cache/hitechcloud-edge/<zone>/` rồi khởi động lại.
+- Admin API: `POST /cache/purge` theo khoá, tiền tố khoá hoặc toàn bộ ([Admin API](admin-api.md#xoá-cache)).
+- `proxy_cache_purge <điều kiện>…` / `fastcgi_cache_purge` (từ 1.6.0): khi một điều kiện (được dùng biến) khác rỗng và
+  khác `0`, request sẽ xoá chính khoá cache của nó (`*_cache_key`) trong vùng của location thay vì được proxy. `204` = đã
+  xoá mục, `404` = không có gì được cache dưới khoá đó. Khoá kết thúc bằng `*` xoá mọi khoá có tiền tố đó (luôn `204`;
+  file được xoá ở nền, mục được lưu cùng giây với lệnh purge cũng bị bỏ). Purge chạy sau pha access, nên hãy bảo vệ
+  bằng `allow`/`deny` (hoặc `auth_request`):
+
+```
+geo $purger { default 0; 127.0.0.1 1; 10.0.0.0/8 1; }
+map "$request_method:$purger" $purge { "PURGE:1" 1; default 0; }
+server {
+    location / {
+        proxy_pass http://app;
+        proxy_cache PAGES;
+        proxy_cache_key "$scheme$host$request_uri";
+        proxy_cache_purge $purge;    # PURGE /blog/post → trang đó; PURGE /blog/* → mọi khoá dưới /blog/
+    }
+}
+```
+
+Nếu không thêm gì, `PURGE` từ địa chỉ khác được proxy như mọi request; để từ chối, dùng map thứ hai, ví dụ
+`map "$request_method:$purger" $purge_denied { "PURGE:0" 1; default 0; }` và `if ($purge_denied) { return 403; }`
+trong location, hoặc đặt purge trong location riêng có `allow`/`deny`.
+
+Không dùng API hay location purge: dừng dịch vụ, xoá `/var/cache/hitechcloud-edge/<zone>/` rồi khởi động lại.
 
 ## Hạn chế (1.4.0)
 
-- `*_cache_revalidate` được chấp nhận nhưng chưa triển khai xác thực lại có điều kiện (`If-Modified-Since`).
 - `proxy_cache_background_update` không có tác dụng (việc làm mới diễn ra trong request).
 - Body lớn hơn 8 MiB không được `proxy_cache` lưu.

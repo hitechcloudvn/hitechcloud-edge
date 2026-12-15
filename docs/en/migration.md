@@ -40,10 +40,12 @@ Things to look for in particular:
 | Old setting | In hitechcloud-edge |
 |---|---|
 | `worker_processes`, `worker_connections`, `pid`, `error_log` | command-line options `--threads`, `--pid`, `--error-log`; `RUST_LOG` for the level |
-| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_*`, OCSP stapling | fixed modern policy (AEAD only, post-quantum key exchange first, no session tickets) |
+| `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_session_cache` | fixed modern policy (AEAD only, post-quantum key exchange first) |
+| `ssl_session_tickets`, `ssl_session_ticket_key`, `ssl_session_timeout` | supported since 1.6.0, but tickets are **off unless `ssl_session_tickets on`** (the classic default is on); automatic keys are shared by the processes of the host — see [Configuration](configuration.md#session-tickets) |
+| `ssl_stapling`, `ssl_stapling_verify`, `ssl_stapling_file`, `ssl_stapling_responder`, `ssl_trusted_certificate` | supported since 1.6.0 — see [Configuration](configuration.md#ocsp-stapling) |
 | `proxy_ssl_verify`, `proxy_ssl_trusted_certificate`, `proxy_ssl_name` | supported; verification is **on by default** (old configurations often relied on it being off): add `proxy_ssl_verify off;` or a CA with `proxy_ssl_trusted_certificate` where upstreams use self-signed or private certificates |
 | `proxy_next_upstream …`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` | supported (default `error timeout`, like the classic server); `http_*` classes buffer the request body — see [Configuration](configuration.md#retries-proxy_next_upstream) |
-| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | buffering is automatic; the buffered path is used for WAF, error interception and cache |
+| `proxy_buffering`, `proxy_buffer_size`, `proxy_buffers` | `proxy_buffering on` reads ahead up to `proxy_buffers` (memory only); `off` / `X-Accel-Buffering: no` / SSE: nothing held, compression flushes per chunk; `proxy_buffer_size` has no effect |
 | `hash` (also `consistent`), `random` (also `two`), `least_time` in `upstream` | supported — see [Configuration](configuration.md#load-balancing-methods) |
 | `health_check` in `upstream`; `server … max_conns= slow_start=` | supported, also over TLS (`tls`, since 1.5.1) — see [Configuration](configuration.md#health-checks) |
 | `sticky cookie` | supported, as are `sticky route` and `sticky learn` (since 1.5.1) — see [Configuration](configuration.md#session-persistence-sticky) |
@@ -51,7 +53,7 @@ Things to look for in particular:
 | `server … resolve`, `resolver` | `resolve` is supported and uses the system resolver; the `resolver` directive is ignored — set the interval with `resolver_interval` |
 | `geo` with `ranges`/`proxy`, `geoip2 … source=` | rejected |
 | `listen … proxy_protocol`, `real_ip_header proxy_protocol` | supported (PROXY protocol v1/v2 on TCP listeners) |
-| `ssl_stapling`, `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | not applicable or not available |
+| `http2_push`, `brotli`, `sendfile`, `aio`, `open_file_cache` | not applicable or not available |
 | `proxy_cache_path /some/dir …` | files always go to `/var/cache/hitechcloud-edge/<zone>/` |
 | `access_log … buffer= flush=` | lines are always batched and flushed every second |
 | log reopening signal in `postrotate` | not needed: files are reopened when their inode changes |

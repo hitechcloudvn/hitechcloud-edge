@@ -286,6 +286,7 @@ upstream app {
 | `backup` | chỉ dùng khi không còn peer chính nào dùng được |
 | `down` | không bao giờ được dùng (và không được kiểm tra sức khoẻ) |
 | `resolve` | giữ nguyên tên host và tra lại sau mỗi `resolver_interval` |
+| `service=<tên>` | cùng `resolve`: lấy danh sách peer từ bản ghi DNS SRV (từ 1.6.0, xem bên dưới) |
 | `route=id` | mã route của peer cho `sticky` (chữ, số, `_-.`, tối đa 64 ký tự; mặc định: giá trị băm của địa chỉ). Từ 1.5.1 |
 
 ### Các phương pháp cân bằng tải
@@ -405,6 +406,62 @@ Hàng đợi cũng áp dụng cho nhóm stream TCP (phiên chờ một chỗ k�
 Metric: `hitechcloud_edge_upstream_queue_waiting{upstream}` và
 `hitechcloud_edge_upstream_queue_rejected_total{upstream,reason="full"|"timeout"}`.
 
+### Phát hiện peer bất thường (`outlier_detection`)
+
+```
+upstream app {
+    server 192.0.2.10:8080 slow_start=30s;
+    server 192.0.2.11:8080 slow_start=30s;
+    server 192.0.2.12:8080 slow_start=30s;
+    outlier_detection consecutive_errors=5 consecutive_gateway_errors=3 error_rate=50% min_requests=20 window=10s
+                      latency=800ms base_ejection=30s max_ejection=300s max_ejected=34%;
+}
+```
+
+`outlier_detection [tham số];` (từ 1.6.0) theo dõi kết quả của từng lần thử trên từng peer — mã trạng thái phản hồi,
+hoặc lỗi cục bộ (kết nối bị từ chối, hết thời gian, phản hồi hỏng) — và **loại tạm** (eject) peer hoạt động bất
+thường: peer không được chọn cho đến khi hết thời gian loại, giống như peer trượt health check. Tiêu chí (mỗi tiêu
+chí dùng riêng được; phải bật ít nhất một):
+
+| Tham số | Mặc định | Loại peer khi… |
+|---|---|---|
+| `consecutive_errors=N` | `5` (`0` = tắt) | N lần thử liên tiếp là lỗi hoặc phản hồi 5xx |
+| `consecutive_gateway_errors=N` | tắt | N lần thử liên tiếp là lỗi hoặc 502/503/504 |
+| `error_rate=P%` | tắt | trong `window`, có ít nhất `min_requests` lần thử và P phần trăm trong số đó lỗi |
+| `latency=T` | tắt | sau `min_requests` lần thử trong cửa sổ, trung bình trượt thời gian nhận header phản hồi vượt T |
+
+Tham số khác: `min_requests=20`, `window=10s` (cửa sổ tính tỉ lệ), `base_ejection=30s`, `max_ejection=300s`,
+`max_ejected=50%`.
+
+- Lần loại thứ n của một peer kéo dài `base_ejection × n`, tối đa `max_ejection`. Hệ số bắt đầu lại khi peer đã phục
+  vụ liên tục `max_ejection`.
+- Cùng lúc chỉ loại tối đa `max_ejected` phần trăm nhóm (ít nhất một peer), và **không bao giờ loại toàn bộ peer
+  của nhóm**: nhóm mà mọi peer đều lỗi vẫn giữ một peer ngoài diện loại thay vì trả 502 (peer đang down vì
+  `max_fails` hoặc trượt health check không được tính đến).
+- Khi hết thời gian loại, peer được `slow_start` lại (trọng số tăng dần).
+- Phát hiện bất thường độc lập với `max_fails`/`fail_timeout` và health check; dùng chung được. Phản hồi 5xx vẫn
+  được tính cho phát hiện bất thường kể cả khi `proxy_next_upstream` không thử lại chúng.
+- Bản sao `mirror` được tính là lần thử trên peer của nhóm nhận bản sao.
+- Áp dụng cả cho nhóm stream: kết nối thất bại là lỗi, kết nối thành công là thành công.
+
+Sự kiện: `upstream.peer_down` và `upstream.peer_up` với `"reason": "outlier"` (sự kiện down có thêm `ejection_s`).
+Metric: `hitechcloud_edge_upstream_peer_ejections_total{upstream,peer}` và
+`hitechcloud_edge_upstream_peer_ejected{upstream,peer}` (nhóm stream: `hitechcloud_edge_stream_upstream_peer_*`).
+
+### Ngắt mạch (`circuit_breaker`)
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    circuit_breaker max_requests=2000;
+}
+```
+
+`circuit_breaker max_requests=N;` (từ 1.6.0): khi nhóm đã có N request đang xử lý (cộng trên mọi peer), request mới bị
+từ chối ngay với **503** thay vì dồn thêm tải lên backend đang quá tải. Khác `queue`, không có gì phải chờ. Với nhóm
+stream, giới hạn tính theo phiên TCP (phiên bị từ chối bị đóng). Số lần từ chối ở
+`hitechcloud_edge_upstream_circuit_breaker_rejected_total{upstream}`. Giới hạn theo từng peer dùng `max_conns`.
+
 ### Thử lại (`proxy_next_upstream`)
 
 ```
@@ -486,6 +543,27 @@ http {
 - Số peer hiện tại nằm trong metric `hitechcloud_edge_upstream_peers{upstream="…"}`
   ([Vận hành](operations.md#metrics-và-trạng-thái)).
 
+#### Khám phá qua DNS SRV (`service=`, từ 1.6.0)
+
+```
+upstream app {
+    server app.service.example.com service=http resolve max_fails=2;    # SRV _http._tcp.app.service.example.com
+    server db.example.com service=_pg._tcp resolve;                      # SRV _pg._tcp.db.example.com
+    resolver_interval 10s;
+}
+```
+
+- Tên ghi không kèm cổng. `service=http` tra `_http._tcp.<tên>`; giá trị bắt đầu bằng `_` (`_svc._proto`) được dùng
+  nguyên văn.
+- Mỗi `resolver_interval`, edge hỏi các nameserver trong `/etc/resolv.conf` bản ghi SRV (UDP, chuyển TCP khi trả lời bị
+  cắt; không áp dụng search domain, hãy ghi tên đầy đủ). Target của từng bản ghi được phân giải ra địa chỉ qua resolver
+  hệ thống và mỗi địa chỉ thành một peer trên cổng của bản ghi.
+- Weight = weight của bản ghi (tối thiểu 1, tối đa 100). Các bản ghi có priority thấp nhất hiện có là peer chính; bản
+  ghi priority cao hơn thành peer `backup` (chỉ dùng khi mọi peer chính đều down). Các tham số khác của dòng
+  (`max_fails`, `max_conns`, `slow_start`…) áp dụng cho mọi peer.
+- Như `resolve`: peer không đổi giữ nguyên trạng thái; truy vấn lỗi (timeout, NXDOMAIN, lỗi server) giữ peer cũ; trả lời
+  rỗng làm nhóm rỗng; target `.` ("dịch vụ không có") không tạo peer.
+
 ### Ví dụ đầy đủ
 
 ```
@@ -546,6 +624,26 @@ location /api/ {
   các location có ModSecurity hoặc `proxy_cache`, dùng đường proxy có đệm (body request được đọc hết trước khi gửi
   đi).
 
+### Đệm response (`proxy_buffering`, từ 1.6.0)
+
+Edge không bao giờ chờ response của upstream hoàn tất rồi mới gửi: mỗi đoạn được chuyển tiếp ngay khi client nhận được,
+nên `proxy_buffering` không làm thay đổi thời gian tới byte đầu tiên.
+
+- `proxy_buffering on` (mặc định): response của upstream được **đọc trước** so với client chậm, tối đa
+  `proxy_buffers <số> <cỡ>` byte (ví dụ `proxy_buffers 128 32k` = 4 MiB, tối đa 32 MiB) mỗi response trong bộ nhớ, để
+  kết nối upstream được giải phóng sớm hơn. Không có `proxy_buffers` (hoặc nhỏ hơn 128 KiB) thì độ sâu đọc trước giữ ở
+  mức có sẵn 4 đoạn — như các phiên bản trước. Không ghi gì ra đĩa (`proxy_max_temp_file_size`, `proxy_temp_path` không
+  có tác dụng).
+- `proxy_buffering off`, hoặc header `X-Accel-Buffering: no` từ upstream (chỉ cho response đó; header không được chuyển
+  cho client): không giữ lại gì ở đâu cả — đặc biệt nén gzip / brotli / zstd flush sau mỗi đoạn thay vì gom thành khối.
+  Response kiểu `text/event-stream` (server-sent events) luôn được xử lý như vậy, bất kể `proxy_buffering`.
+- `proxy_read_ahead_limit <cỡ>` (mặc định `256m`): ngân sách đọc trước chung cho cả tiến trình. Mỗi response đọc trước
+  vượt độ sâu có sẵn lấy `(độ sâu − 4) × 32 KiB` từ ngân sách cho tới khi kết thúc; khi ngân sách đã hết, response mới
+  giữ độ sâu có sẵn (vẫn được phục vụ, chỉ giữ kết nối upstream lâu hơn chút). Nhờ vậy bộ nhớ mà một loạt client chậm có
+  thể khiến edge giữ luôn có trần. Metric: `hitechcloud_edge_proxy_read_ahead_bytes` (đang cấp) và
+  `hitechcloud_edge_proxy_read_ahead_limited_total`. `0` tắt đọc trước ở mọi nơi áp dụng.
+- `proxy_buffer_size`, `proxy_busy_buffers_size` được chấp nhận và không có tác dụng.
+
 ### Xác minh TLS upstream
 
 ```
@@ -594,13 +692,78 @@ server {
 - Các nhóm trao đổi khoá, theo thứ tự ưu tiên: **X25519MLKEM768** (hậu lượng tử lai), X25519, P-256, P-384.
 - Bộ mã chỉ gồm AEAD: TLS 1.3 AES-GCM và ChaCha20-Poly1305; TLS 1.2 ECDHE với AES-GCM hoặc ChaCha20-Poly1305.
   `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers` được chấp nhận và bỏ qua.
-- `ssl_protocols` thu hẹp các phiên bản (`TLSv1.2`, `TLSv1.3`; mặc định cả hai). Không cấp session ticket.
+- `ssl_protocols` thu hẹp các phiên bản (`TLSv1.2`, `TLSv1.3`; mặc định cả hai). Chỉ cấp session ticket khi có
+  `ssl_session_tickets on` (xem [Session ticket](#session-ticket)).
 - Chứng chỉ được chọn theo server sau ClientHello (SNI), với cùng quy tắc tên như `server_name`; mỗi server được phép
   có nhiều cặp `ssl_certificate`/`ssl_certificate_key` (ví dụ ECDSA + RSA). File PEM phải chứa đầy đủ chuỗi chứng
   chỉ.
 - **TLS hai chiều (mTLS)**: `ssl_verify_client on | optional` cùng `ssl_client_certificate <CA file>`; kết quả nằm
   trong `$ssl_client_verify` và `$ssl_client_s_dn`. Chỉ các host yêu cầu chứng chỉ client mới gửi yêu cầu này.
 - ALPN chỉ cung cấp `h2` khi server có `http2 on;` hoặc `listen … http2`.
+- Chứng chỉ cũng có thể được cấp tự động, kể cả cấp theo yêu cầu cho tên chưa biết trước: xem [ACME](acme.md).
+
+### Session ticket
+
+Session ticket không trạng thái (RFC 5077, RFC 8446 §4.6.1) giúp client quay lại bỏ qua handshake đầy đủ, kể cả khi
+rơi vào worker hoặc process khác. Tính năng **tắt theo mặc định** (khác server cổ điển, nơi mặc định bật): khi tắt,
+việc nối lại phiên dùng bộ nhớ đệm phiên trong bộ nhớ của từng process.
+
+```
+server {
+    listen 443 ssl;
+    ssl_session_tickets on;
+    ssl_session_timeout 1h;                          # thời hạn gợi ý của ticket (mặc định 5m)
+    # ssl_session_ticket_key keys/current.key;       # tuỳ chọn: file khoá 48 hoặc 80 byte
+    # ssl_session_ticket_key keys/previous.key;      # các file sau chỉ dùng để giải mã (xoay khoá thủ công)
+}
+```
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `ssl_session_tickets on \| off;` | http, server | `off` | Cấp và nhận session ticket. |
+| `ssl_session_ticket_key <file>;` | http, server | — | File khoá (48 hoặc 80 byte ngẫu nhiên, định dạng cổ điển). File đầu tiên dùng để mã hoá, mọi file đều dùng để giải mã. Không có thì khoá được tạo tự động. Không có tác dụng nếu thiếu `ssl_session_tickets on` (có cảnh báo). |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Thời hạn gửi kèm mỗi ticket (tối đa bằng chu kỳ xoay 12 giờ của khoá tự động). |
+
+Khoá tự động được tạo khi cấp ticket đầu tiên và lưu trong một file dùng chung cho mọi process trên máy,
+`/run/hitechcloud-edge/ticket-keys` (quyền 0600; biến môi trường `HITECHCLOUD_EDGE_TICKET_KEYS` đặt đường dẫn
+khác). Cứ 12 giờ một khoá mới được tạo dưới khoá độc quyền (flock) và khoá trước được giữ lại để giải mã, nên
+ticket vẫn dùng được sau khi nâng cấp không gián đoạn và giữa các process. Nếu không ghi được thư mục, khoá nằm trong
+bộ nhớ từng process và có cảnh báo trong log. Ticket được niêm phong bằng AES-256-GCM; khoá ticket nhạy cảm như khoá
+chứng chỉ — chỉ cho server đọc file khoá. Ticket áp dụng cho listener TCP; HTTP/3 vẫn nối lại phiên theo process.
+
+### OCSP stapling
+
+Với `ssl_stapling on`, edge hỏi OCSP responder của từng chứng chỉ ở nền và gửi kèm ("staple") câu trả lời hiện
+hành trong handshake, để client không phải tự hỏi CA.
+
+```
+server {
+    listen 443 ssl;
+    ssl_certificate     ssl/example.com.crt;         # chuỗi: leaf + intermediate
+    ssl_certificate_key ssl/example.com.key;
+    ssl_stapling on;
+    ssl_stapling_verify on;
+    # ssl_trusted_certificate ssl/issuer.pem;        # issuer khi chuỗi không chứa nó
+}
+```
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `ssl_stapling on \| off;` | http, server | `off` | Staple phản hồi OCSP cho các chứng chỉ của server (cả chứng chỉ `acme on`). |
+| `ssl_stapling_verify on \| off;` | http, server | `off` | Kiểm tra chữ ký phản hồi: do issuer ký, hoặc do chứng chỉ OCSP responder được uỷ quyền (do issuer ký). |
+| `ssl_trusted_certificate <file>;` | http, server | — | Các chứng chỉ PEM dùng để tìm issuer khi chuỗi phục vụ không chứa nó. |
+| `ssl_stapling_responder <url>;` | http, server | lấy từ chứng chỉ | URL responder (`http://` hoặc `https://`) thay cho URL trong chứng chỉ (Authority Information Access). |
+| `ssl_stapling_file <file>;` | http, server | — | Staple phản hồi DER trong file này thay vì hỏi responder (đọc lại khi file thay đổi). |
+
+- Chỉ staple phản hồi thành công, đúng chứng chỉ này, trạng thái `good` và còn hiệu lực (`thisUpdate` không ở tương
+  lai, chưa qua `nextUpdate`). Phản hồi được làm mới ở nửa đường tới `nextUpdate`; làm mới lỗi thì thử lại mỗi 5 phút
+  và phản hồi cũ vẫn được staple tới khi hết hạn.
+- Một chứng chỉ dùng ở nhiều server chỉ có một nguồn OCSP: `ssl_stapling_file` của một server nếu có, nếu không
+  thì responder của chứng chỉ.
+- Chứng chỉ không có OCSP responder được bỏ qua im lặng (Let's Encrypt và nhiều CA đã ngừng OCSP năm 2025). Chứng chỉ
+  có phần mở rộng "must-staple" (RFC 7633) mà không có responder sẽ có cảnh báo.
+- Metric: `hitechcloud_edge_ocsp_response_expiry_timestamp_seconds{certificate}` (`nextUpdate` của phản hồi đang
+  staple, 0 nếu không có).
 
 ## HTTP/2
 

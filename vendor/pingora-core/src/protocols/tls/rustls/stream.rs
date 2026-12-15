@@ -327,8 +327,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> InnerStream<T> {
             )
             .await
             .explain_err(TLSHandshakeFailure, |e| format!("TLS ClientHello read failed: {e}"))?;
-            let config = selector(&start.client_hello())
-                .or_err(TLSHandshakeFailure, "no TLS configuration for this server name")?;
+            let config = match selector(&start.client_hello()) {
+                crate::listeners::tls::Selection::Ready(c) => c,
+                crate::listeners::tls::Selection::Wait(f) => f.await,
+            }
+            .or_err(TLSHandshakeFailure, "no TLS configuration for this server name")?;
             let stream = start
                 .into_stream(config)
                 .await

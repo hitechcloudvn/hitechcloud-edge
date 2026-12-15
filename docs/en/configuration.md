@@ -283,6 +283,7 @@ upstream app {
 | `backup` | used only when no primary peer is usable |
 | `down` | never used (and not health-checked) |
 | `resolve` | keep the host name and look it up again every `resolver_interval` |
+| `service=<name>` | with `resolve`: discover the peers from DNS SRV records (since 1.6.0, see below) |
 | `route=id` | route id of the peer for `sticky` (letters, digits, `_-.`, up to 64 characters; default: a hash of the address). Since 1.5.1 |
 
 ### Load-balancing methods
@@ -402,6 +403,63 @@ UDP sessions are not queued.
 Metrics: `hitechcloud_edge_upstream_queue_waiting{upstream}` and
 `hitechcloud_edge_upstream_queue_rejected_total{upstream,reason="full"|"timeout"}`.
 
+### Outlier detection (`outlier_detection`)
+
+```
+upstream app {
+    server 192.0.2.10:8080 slow_start=30s;
+    server 192.0.2.11:8080 slow_start=30s;
+    server 192.0.2.12:8080 slow_start=30s;
+    outlier_detection consecutive_errors=5 consecutive_gateway_errors=3 error_rate=50% min_requests=20 window=10s
+                      latency=800ms base_ejection=30s max_ejection=300s max_ejected=34%;
+}
+```
+
+`outlier_detection [parameters];` (since 1.6.0) watches the result of every attempt on every peer — the response
+status, or a local failure (connection refused, timeout, broken response) — and **ejects** a peer that misbehaves:
+it is not selected until the ejection ends, exactly like a peer failing its health check. Criteria (each can be
+used alone; at least one must be on):
+
+| Parameter | Default | Ejects the peer when… |
+|---|---|---|
+| `consecutive_errors=N` | `5` (`0` = off) | N attempts in a row were failures or 5xx responses |
+| `consecutive_gateway_errors=N` | off | N attempts in a row were failures or 502/503/504 |
+| `error_rate=P%` | off | within `window`, at least `min_requests` attempts were made and P percent of them failed |
+| `latency=T` | off | after `min_requests` attempts in the window, the moving average of its response header time is above T |
+
+Other parameters: `min_requests=20`, `window=10s` (the rate window), `base_ejection=30s`, `max_ejection=300s`,
+`max_ejected=50%`.
+
+- The n-th ejection of a peer lasts `base_ejection × n`, at most `max_ejection`. The multiplier starts over once the
+  peer stayed in service for `max_ejection`.
+- At most `max_ejected` percent of the group (at least one peer) is ejected at the same time, and **never every peer
+  of the group**: a group where everything fails keeps one peer outside outlier ejection instead of answering 502
+  (peers down for `max_fails` or a failed health check are not taken into account).
+- When an ejection ends the peer gets its `slow_start` again (its weight ramps up).
+- Outlier detection is independent of `max_fails`/`fail_timeout` and of health checks; all of them can be used
+  together. Responses with a 5xx status count for outlier detection even when `proxy_next_upstream` does not retry
+  them.
+- Mirror copies (`mirror`) count as attempts on the shadow group's peers.
+- It applies to stream groups too: a failed connection is a failure, an established one a success.
+
+Events: `upstream.peer_down` and `upstream.peer_up` with `"reason": "outlier"` (the down event also carries
+`ejection_s`). Metrics: `hitechcloud_edge_upstream_peer_ejections_total{upstream,peer}` and
+`hitechcloud_edge_upstream_peer_ejected{upstream,peer}` (stream groups: `hitechcloud_edge_stream_upstream_peer_*`).
+
+### Circuit breaker (`circuit_breaker`)
+
+```
+upstream app {
+    server 192.0.2.10:8080;
+    circuit_breaker max_requests=2000;
+}
+```
+
+`circuit_breaker max_requests=N;` (since 1.6.0): when the group already has N requests in progress (over all of its
+peers), new requests are refused at once with **503** instead of piling more load on a struggling backend. Unlike
+`queue`, nothing waits. For stream groups the limit counts TCP sessions (refused sessions are closed). Refusals are
+counted in `hitechcloud_edge_upstream_circuit_breaker_rejected_total{upstream}`. Use `max_conns` for a per-peer limit.
+
 ### Retries (`proxy_next_upstream`)
 
 ```
@@ -483,6 +541,27 @@ http {
 - The current number of peers is in the metric `hitechcloud_edge_upstream_peers{upstream="…"}`
   ([Operations](operations.md#metrics-and-status)).
 
+#### DNS SRV discovery (`service=`, since 1.6.0)
+
+```
+upstream app {
+    server app.service.example.com service=http resolve max_fails=2;    # SRV _http._tcp.app.service.example.com
+    server db.example.com service=_pg._tcp resolve;                      # SRV _pg._tcp.db.example.com
+    resolver_interval 10s;
+}
+```
+
+- The name is given without a port. `service=http` queries `_http._tcp.<name>`; a value starting with `_`
+  (`_svc._proto`) is used as it is.
+- Every `resolver_interval` the edge asks the nameservers of `/etc/resolv.conf` for the SRV records (UDP, TCP when
+  the answer is truncated; search domains are not applied, write the full name). Each record's target is resolved to
+  its addresses through the system resolver and every address becomes a peer on the record's port.
+- Weight = the record's weight (at least 1, at most 100). The records with the lowest priority present are the
+  primary peers; records with a higher priority become `backup` peers (used only when every primary peer is down).
+  The other parameters of the line (`max_fails`, `max_conns`, `slow_start`…) apply to every peer.
+- As with `resolve`: unchanged peers keep their state; a failed query (timeout, NXDOMAIN, server error) keeps the
+  previous peers; an empty answer empties the group; a target `.` ("service not available") gives no peer.
+
 ### Full example
 
 ```
@@ -543,6 +622,28 @@ location /api/ {
 - `proxy_intercept_errors on` lets `error_page` replace upstream error responses; such locations, and locations with
   ModSecurity or `proxy_cache`, use a buffered path (the request body is read completely before it is sent).
 
+### Response buffering (`proxy_buffering`, since 1.6.0)
+
+The edge never waits for the upstream response to be complete before sending it: every chunk is passed on as soon
+as the client can take it, so `proxy_buffering` does not change the time to first byte.
+
+- `proxy_buffering on` (default): the upstream response may be **read ahead** of a slow client, up to
+  `proxy_buffers <number> <size>` bytes (for example `proxy_buffers 128 32k` = 4 MiB, at most 32 MiB) per response
+  in memory, so the upstream connection is released sooner. Without `proxy_buffers` (or with less than 128 KiB) the
+  read-ahead stays at the built-in depth of 4 chunks — the behaviour of earlier versions. Nothing is written to disk
+  (`proxy_max_temp_file_size`, `proxy_temp_path` have no effect).
+- `proxy_buffering off`, or the header `X-Accel-Buffering: no` from the upstream (for that response only; the
+  header is not passed to the client): nothing is held anywhere — in particular gzip / brotli / zstd compression
+  flushes after every chunk instead of collecting a block. Responses of type `text/event-stream` (server-sent
+  events) are always handled this way, whatever `proxy_buffering` says.
+- `proxy_read_ahead_limit <size>` (default `256m`): a process-wide budget for the read-ahead. Each response that reads
+  ahead beyond the built-in depth takes `(depth − 4) × 32 KiB` from it until it ends; when the budget is used up, a
+  new response keeps the built-in depth (it is still served, only the upstream connection is held a little longer).
+  The memory a burst of slow clients can make the edge hold is bounded this way. Metrics:
+  `hitechcloud_edge_proxy_read_ahead_bytes` (granted now) and `hitechcloud_edge_proxy_read_ahead_limited_total`.
+  `0` turns the read-ahead off everywhere it applies.
+- `proxy_buffer_size`, `proxy_busy_buffers_size` are accepted and have no effect.
+
 ### Upstream TLS verification
 
 ```
@@ -592,13 +693,80 @@ server {
 - Key exchange groups, in order of preference: **X25519MLKEM768** (hybrid post-quantum), X25519, P-256, P-384.
 - Cipher suites are AEAD only: TLS 1.3 AES-GCM and ChaCha20-Poly1305; TLS 1.2 ECDHE with AES-GCM or
   ChaCha20-Poly1305. `ssl_ciphers`, `ssl_ecdh_curve`, `ssl_prefer_server_ciphers` are accepted and ignored.
-- `ssl_protocols` narrows the versions (`TLSv1.2`, `TLSv1.3`; default both). Session tickets are not issued.
+- `ssl_protocols` narrows the versions (`TLSv1.2`, `TLSv1.3`; default both). Session tickets are only issued with
+  `ssl_session_tickets on` (see [Session tickets](#session-tickets)).
 - Certificates are chosen per server after the ClientHello (SNI), with the same name rules as `server_name`; several
   `ssl_certificate`/`ssl_certificate_key` pairs per server are allowed (e.g. ECDSA + RSA). PEM files with the full
   chain are expected.
 - **Mutual TLS**: `ssl_verify_client on | optional` with `ssl_client_certificate <CA file>`; the result is in
   `$ssl_client_verify` and `$ssl_client_s_dn`. Only hosts that ask for client certificates send the request.
 - ALPN offers `h2` only when the server has `http2 on;` or a `listen … http2`.
+- Certificates can also be obtained automatically, including on demand for names not known in advance: see
+  [ACME](acme.md).
+
+### Session tickets
+
+Stateless session tickets (RFC 5077, RFC 8446 §4.6.1) let returning clients skip the full handshake even when they
+reach another worker or process. They are **off by default** (unlike the classic server, where they are on):
+resumption then uses the in-memory session cache of the process.
+
+```
+server {
+    listen 443 ssl;
+    ssl_session_tickets on;
+    ssl_session_timeout 1h;                          # lifetime hint of a ticket (default 5m)
+    # ssl_session_ticket_key keys/current.key;       # optional: 48- or 80-byte key files
+    # ssl_session_ticket_key keys/previous.key;      # further files only decrypt (rotation by hand)
+}
+```
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `ssl_session_tickets on \| off;` | http, server | `off` | Issue and accept session tickets. |
+| `ssl_session_ticket_key <file>;` | http, server | — | Key file (48 or 80 random bytes, the classic formats). The first file encrypts, every file decrypts. Without it keys are automatic. Has no effect without `ssl_session_tickets on` (a warning says so). |
+| `ssl_session_timeout <time>;` | http, server | `5m` | Lifetime announced with each ticket (at most the 12-hour rotation of automatic keys). |
+
+Automatic keys are created on the first ticket and kept in one file shared by every process of the host,
+`/run/hitechcloud-edge/ticket-keys` (mode 0600; the `HITECHCLOUD_EDGE_TICKET_KEYS` environment variable sets
+another path). A new key is created every 12 hours under an exclusive lock and the previous one is kept for
+decryption, so tickets survive a zero-downtime upgrade and work across processes. When the directory cannot be
+written the keys stay in the memory of each process and a warning is logged. Tickets are sealed with AES-256-GCM;
+ticket keys are as sensitive as certificate keys — keep key files readable by the server only. Tickets apply to
+TCP listeners; HTTP/3 keeps per-process resumption.
+
+### OCSP stapling
+
+With `ssl_stapling on` the edge asks the OCSP responder of each certificate in the background and sends ("staples")
+the current answer in the handshake, so clients do not have to ask the CA themselves.
+
+```
+server {
+    listen 443 ssl;
+    ssl_certificate     ssl/example.com.crt;         # chain: leaf + intermediate
+    ssl_certificate_key ssl/example.com.key;
+    ssl_stapling on;
+    ssl_stapling_verify on;
+    # ssl_trusted_certificate ssl/issuer.pem;        # issuer when the chain does not contain it
+}
+```
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `ssl_stapling on \| off;` | http, server | `off` | Staple OCSP responses for the certificates of the server (also `acme on` certificates). |
+| `ssl_stapling_verify on \| off;` | http, server | `off` | Check the response signature: by the issuer or by a delegated OCSP responder certificate signed by it. |
+| `ssl_trusted_certificate <file>;` | http, server | — | PEM certificates used to find the issuer when it is not in the served chain. |
+| `ssl_stapling_responder <url>;` | http, server | from the certificate | Responder URL (`http://` or `https://`) instead of the one in the certificate (Authority Information Access). |
+| `ssl_stapling_file <file>;` | http, server | — | Staple the DER response in this file instead of asking a responder (re-read when it changes). |
+
+- A response is only stapled when it is successful, about this certificate, `good` and current (`thisUpdate` not in
+  the future, `nextUpdate` not passed). It is refreshed half-way to `nextUpdate`; a failed refresh is retried
+  every 5 minutes while the previous answer stays stapled until it expires.
+- A certificate used by several servers has one OCSP source: the `ssl_stapling_file` of one of them if any,
+  otherwise its responder.
+- Certificates without an OCSP responder are skipped quietly (Let's Encrypt and other CAs stopped OCSP in 2025).
+  Certificates with the "must-staple" extension (RFC 7633) and no responder get a warning.
+- Metric: `hitechcloud_edge_ocsp_response_expiry_timestamp_seconds{certificate}` (`nextUpdate` of the stapled
+  response, 0 without one).
 
 ## HTTP/2
 

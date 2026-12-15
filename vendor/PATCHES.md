@@ -38,3 +38,11 @@ OpenSSL/BoringSSL-only: #1118 #1027.
 - Commit 10a8345 (issue #935): skip empty chunks in the chunked body writer (v1/body.rs).
 - PR #1003 (core part, by hand): the pre-TLS callback also runs on cleartext listeners (listeners/mod.rs) —
   used by the edge's PROXY protocol listeners.
+
+## v1.6.0
+- pingora-proxy: `Session::upstream_read_ahead` (default `TASK_BUFFER_SIZE`, now public) sizes the upstream →
+  downstream task pipe of HTTP/1 and HTTP/2 upstreams, so `proxy_buffering on` + `proxy_buffers` can read ahead of a
+  slow client without delaying the first byte.
+- pingora-core (listeners/tls/rustls, protocols/tls/rustls/stream.rs): `ConfigSelector` returns a `Selection` —
+  a configuration now (`Ready`) or a future to wait for (`Wait`), so the TLS handshake of a name without a
+  certificate can wait for an on-demand ACME order.

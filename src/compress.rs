@@ -145,7 +145,62 @@ pub fn best_accepted(accept: Option<&str>) -> &'static str {
     accept.and_then(|a| negotiate(a, &Coding::ALL)).map(Coding::token).unwrap_or("")
 }
 
+/// Streaming encoder for responses that must not be held back (`proxy_buffering off`, `X-Accel-Buffering: no`,
+/// `text/event-stream`): every chunk is compressed and flushed (deflate sync flush, brotli / zstd block flush), so the
+/// client gets each piece as soon as the upstream sends it.
+enum Flushing {
+    Gzip(flate2::write::GzEncoder<Vec<u8>>),
+    Br(Box<brotli::CompressorWriter<Vec<u8>>>),
+    Zstd(zstd::stream::write::Encoder<'static, Vec<u8>>),
+    Done,
+}
+
+impl Flushing {
+    fn new(coding: Coding, level: u32) -> Option<Flushing> {
+        Some(match coding {
+            Coding::Gzip => Flushing::Gzip(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(level))),
+            Coding::Br => Flushing::Br(Box::new(brotli::CompressorWriter::new(Vec::new(), 4096, level, 22))),
+            Coding::Zstd => Flushing::Zstd(zstd::stream::write::Encoder::new(Vec::new(), level as i32).ok()?),
+        })
+    }
+
+    fn encode(&mut self, input: &[u8], end: bool) -> std::io::Result<Bytes> {
+        use std::io::Write;
+        let out = match self {
+            Flushing::Gzip(w) => {
+                w.write_all(input)?;
+                w.flush()?;
+                std::mem::take(w.get_mut())
+            }
+            Flushing::Br(w) => {
+                w.write_all(input)?;
+                w.flush()?;
+                std::mem::take(w.get_mut())
+            }
+            Flushing::Zstd(w) => {
+                w.write_all(input)?;
+                w.flush()?;
+                std::mem::take(w.get_mut())
+            }
+            Flushing::Done => Vec::new(),
+        };
+        if !end {
+            return Ok(Bytes::from(out));
+        }
+        let mut out = out;
+        match std::mem::replace(self, Flushing::Done) {
+            Flushing::Gzip(w) => out.extend_from_slice(&w.finish()?),
+            Flushing::Br(w) => out.extend_from_slice(&w.into_inner()),
+            Flushing::Zstd(w) => out.extend_from_slice(&w.finish()?),
+            Flushing::Done => {}
+        }
+        Ok(Bytes::from(out))
+    }
+}
+
 pub struct EdgeCompress {
+    /// flushing encoder of an unbuffered response (instead of `encoder`).
+    flushing: Option<Flushing>,
     encoder: Option<Box<dyn Encode + Send + Sync>>,
     /// compressed-variant cache key (static files) and the hit / accumulated output.
     key: Option<u64>,
@@ -214,7 +269,18 @@ impl HttpModule for EdgeCompress {
             Some((m, k)) => (m, u64::from_str_radix(k, 16).ok()),
             None => (raw.as_str(), None),
         };
+        let (m, flush) = match m.strip_suffix('!') {
+            Some(m) => (m, true),
+            None => (m, false),
+        };
         let Some((coding, level)) = m.split_once(':').and_then(|(c, l)| Some((Coding::of(c)?, l.parse::<u32>().ok()?))) else { return Ok(()) };
+        if flush {
+            let Some(enc) = Flushing::new(coding, level) else { return Ok(()) };
+            encoded_headers(resp, coding, None)?;
+            COMPRESSED[coding as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.flushing = Some(enc);
+            return Ok(());
+        }
         if let Some(k) = key {
             let k = k ^ ((coding as u64) << 56) ^ level as u64;
             self.key = Some(k);
@@ -237,6 +303,15 @@ impl HttpModule for EdgeCompress {
     fn response_body_filter(&mut self, body: &mut Option<Bytes>, end: bool) -> Result<()> {
         if let Some(h) = self.hit.as_ref() {
             *body = if end { Some(h.clone()) } else { None };
+            return Ok(());
+        }
+        if let Some(f) = self.flushing.as_mut() {
+            let input = body.as_deref().unwrap_or(&[]);
+            let out = f.encode(input, end).map_err(|e| {
+                log::error!("compression failed: {e}");
+                pingora::Error::because(pingora::ErrorType::InternalError, "compression failed", e)
+            })?;
+            *body = if out.is_empty() && !end { None } else { Some(out) };
             return Ok(());
         }
         let Some(enc) = self.encoder.as_mut() else { return Ok(()) };
@@ -271,7 +346,7 @@ pub struct EdgeCompressBuilder;
 
 impl HttpModuleBuilder for EdgeCompressBuilder {
     fn init(&self) -> Module {
-        Box::new(EdgeCompress { encoder: None, key: None, hit: None, acc: None })
+        Box::new(EdgeCompress { flushing: None, encoder: None, key: None, hit: None, acc: None })
     }
 }
 
@@ -331,6 +406,12 @@ pub fn mark(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
     let Some(coding) = ctx.req.header("accept-encoding").and_then(|a| negotiate(a, &candidates)) else { return };
     let raw = scope.first(ctx, &format!("{}_comp_level", coding.directive())).and_then(|d| d.arg(0)).map(str::to_string);
     let level = raw.map(|v| Template::new(&v).eval(ctx)).and_then(|v| v.parse::<u32>().ok()).unwrap_or(coding.default_level()).clamp(1, coding.max_level());
+    // unbuffered responses: compressed chunk by chunk with a flush after each (marker "!"), never a stored variant
+    let flush = ctx.vars.contains_key(crate::proxy::pass::UNBUFFERED_VAR) || ct == "text/event-stream";
+    if flush {
+        let _ = resp.insert_header(MARKER, format!("{}:{level}!", coding.token()));
+        return;
+    }
     let key = ctx.static_key.as_ref().map(|k| {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -343,6 +424,46 @@ pub fn mark(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flushing_encoders_emit_every_chunk() {
+        use std::io::Read;
+        for coding in Coding::ALL {
+            let mut f = Flushing::new(coding, coding.default_level()).unwrap();
+            let mut out = Vec::new();
+            let first = f.encode(b"data: one\n\n", false).unwrap();
+            assert!(!first.is_empty(), "{coding:?}: the first chunk is not held back");
+            out.extend_from_slice(&first);
+            // what was sent so far already decodes to the first chunk
+            let partial = match coding {
+                Coding::Gzip => {
+                    let mut v = Vec::new();
+                    let _ = flate2::read::GzDecoder::new(&out[..]).read_to_end(&mut v);
+                    v
+                }
+                Coding::Br => {
+                    let mut v = Vec::new();
+                    let _ = brotli::Decompressor::new(&out[..], 4096).read_to_end(&mut v);
+                    v
+                }
+                Coding::Zstd => {
+                    let mut v = Vec::new();
+                    let _ = zstd::stream::read::Decoder::new(&out[..]).unwrap().read_to_end(&mut v);
+                    v
+                }
+            };
+            assert_eq!(partial, b"data: one\n\n", "{coding:?}");
+            out.extend_from_slice(&f.encode(b"data: two\n\n", false).unwrap());
+            out.extend_from_slice(&f.encode(b"", true).unwrap());
+            let mut all = Vec::new();
+            match coding {
+                Coding::Gzip => flate2::read::GzDecoder::new(&out[..]).read_to_end(&mut all).map(|_| ()).unwrap(),
+                Coding::Br => brotli::Decompressor::new(&out[..], 4096).read_to_end(&mut all).map(|_| ()).unwrap(),
+                Coding::Zstd => all = zstd::decode_all(&out[..]).unwrap(),
+            }
+            assert_eq!(all, b"data: one\n\ndata: two\n\n", "{coding:?}");
+        }
+    }
 
     #[test]
     fn accept_encoding_negotiation() {
