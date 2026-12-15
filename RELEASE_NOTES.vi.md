@@ -1,6 +1,12 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
-# hitechcloud-edge v1.4.0
+# hitechcloud-edge v1.4.1
+
+Sửa quy trình phát hành; mã nguồn giống hệt v1.4.0. Release v1.4.0 được đăng thủ công sau khi job publish lỗi (không giải nén được artifact bản ghi build image), nên các gói của v1.4.0 không có attestation nguồn gốc build. v1.4.1 là bản phát hành đầy đủ: gói kèm SHA256SUMS và attestation, image container có ký và attestation, Helm chart. Hãy dùng v1.4.1 thay cho v1.4.0. Ghi chú của v1.4.0 ở bên dưới.
+
+- **Quy trình phát hành**: job publish chỉ tải các artifact gói; bước build image không còn tải lên bản ghi build.
+
+# hitechcloud-edge v1.4.0 (phát hành cùng v1.4.1)
 
 Bản vá bảo mật, hỗ trợ Kubernetes, xác minh TLS upstream và cân bằng tải. **Lưu ý khi nâng cấp:** upstream HTTPS nay được xác minh mặc định — đọc mục "Xác minh TLS upstream" bên dưới trước khi nâng cấp; quá thời gian chờ ở upstream nay được thử lại trên peer kế tiếp — xem mục "Cân bằng tải".
 
@@ -24,7 +30,7 @@ Bản vá bảo mật, hỗ trợ Kubernetes, xác minh TLS upstream và cân b�
   - Tham số `server` `max_conns=N` (giới hạn số request đang hoạt động; mọi peer chạm giới hạn → 502) và `slow_start=T` (sau khi peer quay lại, trọng số tăng tuyến tính từ 1 lên `weight` trong khoảng `T`). `weight` giới hạn 1–10000.
   - `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text];` (tên khác `rise=`/`fall=`): kiểm tra bằng kết nối TCP, hoặc HTTP/1.1 `GET` văn bản thường khi có `uri=`, kiểm tra mã trạng thái và 64 KiB đầu của body. Không có directive này, mọi nhóm vẫn được kiểm tra TCP mỗi 5 s. Chưa có kiểm tra HTTPS.
   - `sticky cookie <name> [expires=T|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict|lax|none];`: giữ phiên; route là giá trị băm của địa chỉ peer, ổn định qua các lần nạp lại và giữa các instance. Chưa có `sticky route`/`sticky learn`.
-  - `proxy_next_upstream error|timeout|invalid_header|http_500|http_502|http_503|http_504|http_403|http_404|http_429|non_idempotent|off`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` nay có tác dụng (trước đây: chấp nhận, không có tác dụng). Lỗi kết nối luôn được thử lại; `POST`/`PATCH`/`LOCK` đã gửi chỉ khi có `non_idempotent`; `http_500/502/503/504/429` cũng được tính là lỗi thụ động; bất kỳ `http_*` nào cũng khiến body request được đệm; tối đa 16 lần thử. **Lưu ý khi nâng cấp:** trước đây quá thời gian chờ được trả 504 ngay; mặc định `error timeout` nay chuyển sang peer kế tiếp — đặt `proxy_next_upstream error;` để giữ hành vi cũ.
+  - `proxy_next_upstream error|timeout|invalid_header|http_500|http_502|http_503|http_504|http_403|http_404|http_429|non_idempotent|off`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` nay có tác dụng (trước đây: chấp nhận, không có tác dụng). Lỗi kết nối luôn được thử lại; `POST`/`PATCH`/`LOCK` đã gửi chỉ khi có `non_idempotent`; `http_500/502/503/504/429` cũng được tính là lỗi thụ động; bất kỳ `http_*` nào cũng khiến body request được đệm; tối đa 16 lần thử. **Lưu ý khi nâng cấp:** trước đây quá thời gian chờ được trả 504 ngay; mặc định `error timeout` (như mặc định của máy chủ cổ điển) nay chuyển sang peer kế tiếp — đặt `proxy_next_upstream error;` để giữ hành vi cũ.
   - Kết nối upstream: `keepalive_requests N` (mặc định 1000) và `keepalive_time T` (mặc định 1h) nay có tác dụng; `keepalive N` quyết định kích thước pool rảnh dùng chung (tổng của các nhóm, tối thiểu 1024). `zone` vẫn được chấp nhận, không có tác dụng.
   - Metric theo nhóm `hitechcloud_edge_upstream_info{upstream,method}` và theo peer `hitechcloud_edge_upstream_peer_up`, `_peer_backup`, `_peer_weight`, `_peer_max_conns`, `_peer_health_checks_total{result}`, `_peer_header_seconds_sum`/`_count`, `_peer_header_seconds_avg`, `_peer_response_seconds_avg` ([docs/vi/operations.md](docs/vi/operations.md#metrics-và-trạng-thái)).
 - **Keepalive HTTP/2**: kết nối HTTP/2 rảnh bị đóng sau `keepalive_timeout` (cấp http, mặc định 75 s; trước đây chỉ khi client đóng). `keepalive_requests <n>` ở cấp http giới hạn số request trên một kết nối của client (mặc định không giới hạn).

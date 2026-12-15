@@ -89,7 +89,7 @@ Container image `ghcr.io/hitechcloudvn/hitechcloud-edge` (linux/amd64 + arm64, n
 reloaded by `hitechcloud-edge run` without restarting pods. Guide: [Kubernetes](docs/en/kubernetes.md).
 
 ```sh
-helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.0 -n edge --create-namespace
+helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.1 -n edge --create-namespace
 ```
 
 ## Documentation

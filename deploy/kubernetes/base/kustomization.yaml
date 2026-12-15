@@ -26,4 +26,4 @@ configMapGenerator:
       disableNameSuffixHash: true
 images:
   - name: ghcr.io/hitechcloudvn/hitechcloud-edge
-    newTag: "1.4.0"
+    newTag: "1.4.1"

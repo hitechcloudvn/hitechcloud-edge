@@ -89,7 +89,7 @@ Image container `ghcr.io/hitechcloudvn/hitechcloud-edge` (linux/amd64 + arm64, k
 `hitechcloud-edge run` nạp nóng mà không khởi động lại pod. Hướng dẫn: [Kubernetes](docs/vi/kubernetes.md).
 
 ```sh
-helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.0 -n edge --create-namespace
+helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.1 -n edge --create-namespace
 ```
 
 ## Tài liệu

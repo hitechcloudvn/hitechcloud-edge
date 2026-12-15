@@ -70,26 +70,26 @@ công bố qua một Service ClusterIP riêng (`<tên>-metrics`), không bao gi�
 - Kiểm tra image phát hành:
 
 ```sh
-cosign verify ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.0 \
+cosign verify ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.1 \
   --certificate-identity-regexp '^https://github.com/hitechcloudvn/hitechcloud-edge/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.0 -R hitechcloudvn/hitechcloud-edge
-docker buildx imagetools inspect ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.0 --format '{{ json .SBOM }}'
+gh attestation verify oci://ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.1 -R hitechcloudvn/hitechcloud-edge
+docker buildx imagetools inspect ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.1 --format '{{ json .SBOM }}'
 ```
 
 - Không dùng Kubernetes:
 
 ```sh
-docker run --rm -p 8080:8080 -p 9180:9180 ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.0
-docker run --rm -p 8080:8080 -v "$PWD/conf:/etc/hitechcloud-edge/conf:ro" ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.0
+docker run --rm -p 8080:8080 -p 9180:9180 ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.1
+docker run --rm -p 8080:8080 -v "$PWD/conf:/etc/hitechcloud-edge/conf:ro" ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.1
 docker run --rm -v "$PWD/conf:/etc/hitechcloud-edge/conf:ro" --entrypoint /usr/local/bin/hitechcloud-edge \
-  ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.0 -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf   # chỉ kiểm tra
+  ghcr.io/hitechcloudvn/hitechcloud-edge:1.4.1 -t -c /etc/hitechcloud-edge/hitechcloud-edge.conf   # chỉ kiểm tra
 ```
 
 ## Bắt đầu nhanh với Helm
 
 ```sh
-helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.0 \
+helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.1 \
   --namespace edge --create-namespace
 kubectl -n edge get svc edge-hitechcloud-edge -w            # EXTERNAL-IP của load balancer
 curl http://EXTERNAL-IP/                                     # hitechcloud-edge is running

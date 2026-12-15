@@ -1,6 +1,12 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
-# hitechcloud-edge v1.4.0
+# hitechcloud-edge v1.4.1
+
+Release-pipeline fix; the code is the same as v1.4.0. The v1.4.0 release was published by hand after its publish job failed (the image build record artifact could not be extracted), so its packages carry no build provenance attestation. v1.4.1 is the complete release: packages with SHA256SUMS and attestations, the signed and attested container image, and the Helm chart. Use v1.4.1 instead of v1.4.0. The v1.4.0 notes follow.
+
+- **Release workflow**: the publish job downloads only the package artifacts; image builds no longer upload a build record.
+
+# hitechcloud-edge v1.4.0 (released with v1.4.1)
 
 Security fixes, Kubernetes support, upstream TLS verification and load balancing. **Upgrade notes:** HTTPS upstreams are now verified by default — see "Upstream TLS verification" below before upgrading; upstream timeouts are now retried on the next peer — see "Load balancing".
 
@@ -24,7 +30,7 @@ Security fixes, Kubernetes support, upstream TLS verification and load balancing
   - `server` parameters `max_conns=N` (cap on active requests; every peer at its cap → 502) and `slow_start=T` (after a peer comes back its weight grows linearly from 1 to `weight` over `T`). `weight` is limited to 1–10000.
   - `health_check [interval=5s] [timeout=2s] [fails=2] [passes=1] [uri=/path] [port=N] [status=200-399] [host=name] [body=text];` (`rise=`/`fall=` aliases): TCP connect check, or a plain-text HTTP/1.1 `GET` with `uri=` checking the status and the first 64 KiB of the body. Without it every group keeps the TCP check every 5 s. HTTPS checks are not implemented.
   - `sticky cookie <name> [expires=T|max] [domain=D] [path=P] [httponly] [secure] [samesite=strict|lax|none];`: session persistence; the route is a hash of the peer address, stable across reloads and instances. `sticky route`/`sticky learn` are not implemented.
-  - `proxy_next_upstream error|timeout|invalid_header|http_500|http_502|http_503|http_504|http_403|http_404|http_429|non_idempotent|off`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` now work (before: accepted, no effect). Connection failures are always retried; `POST`/`PATCH`/`LOCK` already sent only with `non_idempotent`; `http_500/502/503/504/429` also count as a passive failure; any `http_*` buffers the request body; at most 16 attempts. **Upgrade note:** before, a timeout was answered with 504 at once; the default `error timeout` now passes it to the next peer — set `proxy_next_upstream error;` for the old behaviour.
+  - `proxy_next_upstream error|timeout|invalid_header|http_500|http_502|http_503|http_504|http_403|http_404|http_429|non_idempotent|off`, `proxy_next_upstream_tries`, `proxy_next_upstream_timeout` now work (before: accepted, no effect). Connection failures are always retried; `POST`/`PATCH`/`LOCK` already sent only with `non_idempotent`; `http_500/502/503/504/429` also count as a passive failure; any `http_*` buffers the request body; at most 16 attempts. **Upgrade note:** before, a timeout was answered with 504 at once; the default `error timeout` (the classic server's default) now passes it to the next peer — set `proxy_next_upstream error;` for the old behaviour.
   - Upstream connections: `keepalive_requests N` (default 1000) and `keepalive_time T` (default 1h) now take effect; `keepalive N` sizes the shared idle pool (sum over groups, at least 1024). `zone` is still accepted without effect.
   - Metrics per group `hitechcloud_edge_upstream_info{upstream,method}` and per peer `hitechcloud_edge_upstream_peer_up`, `_peer_backup`, `_peer_weight`, `_peer_max_conns`, `_peer_health_checks_total{result}`, `_peer_header_seconds_sum`/`_count`, `_peer_header_seconds_avg`, `_peer_response_seconds_avg` ([docs/en/operations.md](docs/en/operations.md#metrics-and-status)).
 - **HTTP/2 keepalive**: idle HTTP/2 connections are closed after `keepalive_timeout` (http level, default 75 s; before, only when the client closed them). `keepalive_requests <n>` at http level limits the requests per client connection (no limit by default).

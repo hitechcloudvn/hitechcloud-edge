@@ -20,10 +20,10 @@ Full guide: [docs/en/kubernetes.md](../../docs/en/kubernetes.md).
 
 ```sh
 # from the GitHub release asset
-helm install edge https://github.com/hitechcloudvn/hitechcloud-edge/releases/download/v1.4.0/hitechcloud-edge-1.4.0.tgz \
+helm install edge https://github.com/hitechcloudvn/hitechcloud-edge/releases/download/v1.4.1/hitechcloud-edge-1.4.1.tgz \
   --namespace edge --create-namespace
 # or from the OCI registry
-helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.0 --namespace edge --create-namespace
+helm install edge oci://ghcr.io/hitechcloudvn/charts/hitechcloud-edge --version 1.4.1 --namespace edge --create-namespace
 # or from a checkout
 helm install edge charts/hitechcloud-edge --namespace edge --create-namespace
 ```

@@ -2,8 +2,8 @@ apiVersion: v2
 name: hitechcloud-edge
 description: hitechcloud-edge web server and reverse proxy (Pingora) for Kubernetes, with hot reload of configuration and certificates and an optional ingress controller
 type: application
-version: 1.4.0
-appVersion: "1.4.0"
+version: 1.4.1
+appVersion: "1.4.1"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/hitechcloudvn/hitechcloud-edge
 sources:
