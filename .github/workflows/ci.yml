@@ -109,6 +109,7 @@ jobs:
           00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6  pebble-challtestsrv-linux-amd64.tar.gz
           SUMS
           for f in *.tar.gz; do tar xzf "$f"; done
+          chmod +x */linux/amd64/*
           cd "$GITHUB_WORKSPACE"
           PEBBLE=/tmp/pebble/pebble-linux-amd64/linux/amd64/pebble \
           PEBBLE_CHALLTESTSRV=/tmp/pebble/pebble-challtestsrv-linux-amd64/linux/amd64/pebble-challtestsrv \

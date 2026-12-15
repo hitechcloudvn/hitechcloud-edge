@@ -97,7 +97,7 @@ pub async fn run(acme: Arc<Acme>, mut shutdown: pingora::server::ShutdownWatch) 
     let mut lock = None;
     let mut states: HashMap<String, State> = HashMap::new();
     loop {
-        for m in &acme.certs {
+        for m in &acme.managed {
             match m.slot.reload() {
                 Ok(true) => log::warn!("acme: certificate \"{}\" loaded from storage", m.id),
                 Ok(false) => {}
@@ -109,7 +109,7 @@ pub async fn run(acme: Arc<Acme>, mut shutdown: pingora::server::ShutdownWatch) 
             acme.issuer.store(lock.is_some() as u64, Ordering::Relaxed);
         }
         if lock.is_some() {
-            for m in &acme.certs {
+            for m in &acme.managed {
                 let st = states.entry(m.id.clone()).or_default();
                 if st.retry_at.is_some_and(|t| Instant::now() < t) {
                     continue;

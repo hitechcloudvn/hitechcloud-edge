@@ -210,7 +210,7 @@ pub struct Acme {
     pub renew_before: Duration,
     pub key_type: KeyType,
     pub hook: Option<String>,
-    pub certs: Vec<Arc<Managed>>,
+    pub managed: Vec<Arc<Managed>>,
     /// Managed certificate of each `server` (address of the `Arc<Server>`).
     by_server: HashMap<usize, Arc<Managed>>,
     /// 1 while this process holds the storage lock (issues and renews).
@@ -308,7 +308,7 @@ impl Acme {
         };
         let hook = hd.iter().find(|d| d.name == "acme_hook").and_then(|d| d.arg(0)).map(crate::util::conf_path);
 
-        let mut certs: Vec<Arc<Managed>> = Vec::new();
+        let mut managed: Vec<Arc<Managed>> = Vec::new();
         let mut by_server = HashMap::new();
         // DNS providers are built once per directive (shared by the servers that inherit it).
         let mut providers: HashMap<String, Arc<Dns>> = HashMap::new();
@@ -376,7 +376,7 @@ impl Acme {
             sorted.sort();
             sorted.dedup();
             let id = names[0].replace('*', "_wildcard");
-            let m = match certs.iter().find(|m| m.id == id) {
+            let m = match managed.iter().find(|m| m.id == id) {
                 Some(m) if m.names == sorted => m.clone(),
                 Some(_) => return Err(err(d, format!("another \"acme\" server has a different set of names for \"{}\"", names[0]))),
                 None => {
@@ -389,16 +389,16 @@ impl Acme {
                     let slot = Arc::new(Slot { dir, state: RwLock::new(SlotState { key, mtime: None, info: None }) });
                     let _ = slot.reload();
                     let m = Arc::new(Managed { id, names, challenges, dns, slot, orders_ok: AtomicU64::new(0), orders_failed: AtomicU64::new(0) });
-                    certs.push(m.clone());
+                    managed.push(m.clone());
                     m
                 }
             };
             by_server.insert(Arc::as_ptr(s) as usize, m);
         }
-        if certs.is_empty() {
+        if managed.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Acme { cas, email, storage, renew_before, key_type, hook, certs, by_server, issuer: AtomicU64::new(0), alpn: Mutex::default() }))
+        Ok(Some(Acme { cas, email, storage, renew_before, key_type, hook, managed, by_server, issuer: AtomicU64::new(0), alpn: Mutex::default() }))
     }
 
     /// The managed certificate of a server.
@@ -457,12 +457,12 @@ impl Acme {
     pub fn metrics(&self, o: &mut String) {
         use std::fmt::Write;
         let _ = writeln!(o, "# TYPE hitechcloud_edge_acme_certificate_expiry_timestamp_seconds gauge");
-        for m in &self.certs {
+        for m in &self.managed {
             let exp = m.slot.info().map(|i| i.not_after).unwrap_or(0);
             let _ = writeln!(o, "hitechcloud_edge_acme_certificate_expiry_timestamp_seconds{{certificate=\"{}\"}} {exp}", m.id);
         }
         let _ = writeln!(o, "# TYPE hitechcloud_edge_acme_orders_total counter");
-        for m in &self.certs {
+        for m in &self.managed {
             let _ = writeln!(o, "hitechcloud_edge_acme_orders_total{{certificate=\"{}\",result=\"success\"}} {}", m.id, m.orders_ok.load(Ordering::Relaxed));
             let _ =
                 writeln!(o, "hitechcloud_edge_acme_orders_total{{certificate=\"{}\",result=\"failure\"}} {}", m.id, m.orders_failed.load(Ordering::Relaxed));
