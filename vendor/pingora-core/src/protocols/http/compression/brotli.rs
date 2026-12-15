@@ -110,9 +110,13 @@ impl Encode for Compressor {
             .or_err(COMPRESSION_ERROR, "while compress Brotli")?;
         // write to vec will never fail.
         if end {
-            self.compress
-                .flush()
-                .or_err(COMPRESSION_ERROR, "while compress Brotli")?;
+            // hitechcloud-edge: finish the stream (last meta-block). A flush alone leaves the stream open and
+            // decoders reject the body as truncated.
+            let w = std::mem::replace(&mut self.compress, CompressorWriter::new(vec![], 4096, 0, 19));
+            let out = w.into_inner();
+            self.total_out += out.len();
+            self.duration += start.elapsed();
+            return Ok(out.into());
         }
         self.total_out += self.compress.get_ref().len();
         self.duration += start.elapsed();
@@ -148,13 +152,9 @@ mod tests_stream {
     fn compress_brotli_data() {
         let mut compressor = Compressor::new(11);
         let compressed = compressor.encode(&b"adcdefgabcdefgh\n"[..], true).unwrap();
-
-        assert_eq!(
-            &compressed[..],
-            &[
-                0x85, 0x07, 0x00, 0xf8, 0x45, 0x07, 0x87, 0x3e, 0x10, 0xfb, 0x55, 0x92, 0xec, 0x12,
-                0x09, 0xcc, 0x38, 0xdd, 0x51, 0x1e,
-            ],
-        );
+        // a complete stream: decodes back to the input
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut brotli::Decompressor::new(&compressed[..], 4096), &mut out).unwrap();
+        assert_eq!(&out[..], &b"adcdefgabcdefgh\n"[..]);
     }
 }

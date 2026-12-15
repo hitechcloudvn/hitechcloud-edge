@@ -75,6 +75,10 @@ tương thích (`-t --stats` liệt kê). Directive của các module đã biên
 | `limit_except <method>… { allow …; deny …; }` | loc | — | Luật áp dụng cho các method không được liệt kê (`GET` bao gồm `HEAD`). |
 | `auth_basic <realm> \| off;` | http, server, loc, if | `off` | Xác thực HTTP basic (kiểm tra sau `allow`/`deny`). |
 | `auth_basic_user_file <file>;` | http, server, loc, if | — | File htpasswd: `$apr1$`, bcrypt `$2y$`/`$2b$`/`$2a$`, `{SHA}`, `{PLAIN}`. Được đọc lại khi file thay đổi. |
+| `auth_request <uri> \| off;` | http, server, loc | — | Sub-request quyết định truy cập: 2xx cho phép, 401 (kèm `WWW-Authenticate` của nó) và 403 được chuyển tiếp, mọi mã khác 500. Từ 1.5.0. Xem [Xác thực](auth.md#auth_request). |
+| `auth_request_set $<var> <value>;` | http, server, loc | — | Gán biến từ kết quả sub-request (`$upstream_http_*`, `$upstream_status`). Từ 1.5.0. |
+| `forward_auth <url> [copy_headers=…] [cache=…] [cache_key=…] [timeout=…] \| off;` | http, server, loc | — | Dịch vụ xác thực bên ngoài; lần từ chối của nó (chuyển hướng, 401…) được gửi lại client. Module `http.auth.forward`, từ 1.5.0. Xem [Xác thực](auth.md#forward_auth-module-httpauthforward). |
+| `auth_jwt <realm> [token=…] \| off;` và `auth_jwt_key_file`, `auth_jwt_key_url`, `auth_jwt_algorithms`, `auth_jwt_issuer`, `auth_jwt_audience`, `auth_jwt_leeway`, `auth_jwt_claim_set`, `auth_jwt_claim_header` | http, server, loc | — | Kiểm tra JSON Web Token (HS/RS/PS/ES/EdDSA, JWKS có xoay khoá, claim vào biến/header). Module `http.auth.jwt`, từ 1.5.0. Xem [Xác thực](auth.md#jwt-module-httpauthjwt). |
 
 ## IP thật của client
 
@@ -90,7 +94,7 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
-| `proxy_pass http[s]://<host or upstream>[:port][/uri];` | loc, if | — | Chuyển tiếp tới một upstream. |
+| `proxy_pass http[s]://<host or upstream>[:port][/uri];` / `proxy_pass http://unix:<path>:[/uri];` | loc, if | — | Chuyển tiếp tới một upstream; dạng `unix:` kết nối tới unix domain socket (từ 1.5.0). |
 | `proxy_set_header <name> <value>;` | http, server, loc, if | `Host $proxy_host`, `Connection close` | Đặt hoặc thay một header của request (giá trị rỗng = không gửi). |
 | `proxy_pass_request_headers on \| off;` | http, server, loc | `on` | Chuyển các header của client. |
 | `proxy_hide_header <name>;` | http, server, loc | `Date Server X-Pad X-Accel-*` | Ẩn một header trong response của upstream. |
@@ -111,6 +115,9 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_ssl_trusted_certificate <file.pem>;` | http, server, loc | kho tin cậy của hệ thống | Các chứng chỉ CA dùng để xác minh thay cho kho của hệ thống. |
 | `proxy_ssl_name <name>;` | http, server, loc | host của `proxy_pass` | Tên gửi trong SNI và được xác minh. Không hỗ trợ biến. |
 | `proxy_ssl_trusted_public_key <file.pem>…;` | http, server, loc | — | Chỉ chấp nhận các khoá công khai thô này (RFC 7250, TLS 1.3) từ upstream; thay cho việc xác minh chuỗi chứng chỉ. |
+| `proxy_cookie_domain off \| <domain> <replacement>;` | http, server, loc | — | Viết lại thuộc tính `Domain` của `Set-Cookie` từ upstream (không phân biệt hoa thường, bỏ qua dấu chấm đầu; `~regex` với `$1`…). Từ 1.5.0. |
+| `proxy_cookie_path off \| <path> <replacement>;` | http, server, loc | — | Thay tiền tố `Path` (regex `~`/`~*` trên toàn giá trị). Từ 1.5.0. |
+| `proxy_cookie_flags off \| <name \| ~regex \| ~> [secure] [httponly] [samesite=strict\|lax\|none] [nosecure] [nohttponly] [nosamesite];` | http, server, loc | — | Thêm, đổi hoặc bỏ cờ cookie; `~` đứng một mình khớp mọi cookie. Directive khớp đầu tiên được áp dụng; cấp không có dòng riêng thì thừa kế. Từ 1.5.0. |
 | `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | Xem [Cache](#cache). |
 
 Các directive `proxy_ssl_*` khác (`proxy_ssl_certificate`, `proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) được
@@ -121,7 +128,7 @@ chấp nhận, không có tác dụng.
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Nhóm peer. |
-| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` giới hạn số request đang hoạt động (`0` = không giới hạn); `slow_start` tăng dần trọng số sau khi peer quay lại; `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`, mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. Xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
+| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` giới hạn số request đang hoạt động (`0` = không giới hạn); `slow_start` tăng dần trọng số sau khi peer quay lại; `resolve` (chỉ với tên host) phân giải lại tên sau mỗi `resolver_interval`, mỗi địa chỉ thành một peer. Các tham số khác bị từ chối. `unix:/path` (hoặc `unix:@abstract`) là peer unix domain socket (từ 1.5.0; hiện là `unix:/path` trong `$upstream_addr`). Xem [Cấu hình](configuration.md#upstream-và-cân-bằng-tải). |
 | (không đặt phương pháp) | upstream | round-robin có trọng số mượt | Phương pháp mặc định. Mỗi khối chỉ một phương pháp (`load balancing method redefined`). Xem [Cấu hình](configuration.md#các-phương-pháp-cân-bằng-tải). |
 | `least_conn;` | upstream | — | Ít request đang hoạt động nhất / trọng số; khi hoà thì luân phiên (round-robin có trọng số mượt). |
 | `ip_hash;` | upstream | — | Băm địa chỉ client (ba octet đầu của IPv4, toàn bộ địa chỉ IPv6). |
@@ -162,8 +169,15 @@ chấp nhận, không có tác dụng.
 | `charset <name> \| off;` | http, server, loc, if | `off` | Thêm `; charset=` vào response thuộc `charset_types`. |
 | `charset_types <mime>…;` | http, server, loc | `text/html text/xml text/plain text/vnd.wap.wml application/javascript application/rss+xml` | Các kiểu được thêm charset. |
 | `stub_status;` | loc | — | Bộ đếm dạng văn bản thuần (kết nối đang hoạt động, kết nối đã nhận, request). |
+| `autoindex on \| off;` | http, server, loc | `off` | Liệt kê thư mục khi không có file `index`. Từ 1.5.0. Xem [Nén và liệt kê](compression.md#liệt-kê-thư-mục-autoindex). |
+| `autoindex_format html \| json;` | http, server, loc | `html` | Định dạng danh sách. |
+| `autoindex_exact_size on \| off;` | http, server, loc | `on` | Kích thước theo byte hoặc làm tròn (`1.2K`). |
+| `autoindex_localtime on \| off;` | http, server, loc | `off` | Ngày theo giờ địa phương thay vì UTC. |
+| `precompressed off \| <br \| zstd \| gzip>…;` | http, server, loc | `off` | Phục vụ `<file>.br` / `.zst` / `.gz` khi client chấp nhận kiểu nén. Từ 1.5.0. Xem [Nén](compression.md#file-nén-sẵn). |
+| `gzip_static`, `brotli_static`, `zstd_static on \| off \| always;` | http, server, loc | `off` | Dạng cổ điển của `precompressed` cho một kiểu nén. Từ 1.5.0. |
 
-Response tĩnh hỗ trợ `GET`, `HEAD` và `POST`, request `Range` một đoạn, `ETag`/`Last-Modified` và 304.
+Response tĩnh hỗ trợ `GET`, `HEAD` và `POST`, request `Range` một đoạn, `ETag`/`Last-Modified`, 304,
+`If-Match`/`If-Unmodified-Since` (412) và `If-Range` (từ 1.5.0).
 
 ## Header response và bộ lọc body
 
@@ -175,19 +189,19 @@ Response tĩnh hỗ trợ `GET`, `HEAD` và `POST`, request `Range` một đoạ
 | `cors <origin>… [credentials] [methods=…] [headers=…] [expose=…] [max_age=…];` | http, server, loc | — | CORS: edge trả lời preflight, thêm `Access-Control-*` cho origin được phép. Từ 1.5.0. |
 | `security_headers [strict] [hsts=<s>\|off] [hsts_subdomains] [hsts_preload];` | http, server, loc | — | `nosniff`, `Referrer-Policy`, `X-Frame-Options`, HSTS trên HTTPS (+ COOP, Permissions-Policy với `strict`). Từ 1.5.0. |
 | `alt_svc auto \| off \| "<giá trị>";` | http, server, loc | `off` | Header `Alt-Svc` quảng bá HTTP/3 (`auto`: cổng của `listen … quic`). Từ 1.5.0. |
-| `gzip on \| off;` | http, server, loc, if | `off` | Nén response (chỉ gzip) có mã trạng thái 200/403/404. |
-| `gzip_types <mime>… \| *;` | http, server, loc | `text/html` | Các kiểu được nén (`text/html` luôn được bao gồm). |
-| `gzip_comp_level <1-9>;` | http, server, loc | `1` | Mức nén. |
-| `gzip_min_length <bytes>;` | http, server, loc | `20` | `Content-Length` tối thiểu. |
-| `gzip_proxied off \| any …;` | http, server, loc | `off` | Request có `Via` chỉ được nén khi có `any`. |
-| `gzip_vary on \| off;` | http, server, loc | `off` | Thêm `Vary: Accept-Encoding`. |
+| `gzip`, `brotli`, `zstd on \| off;` | http, server, loc, if | `off` | Nén response có mã 200/403/404 (brotli và zstd từ 1.5.0); kiểu nén thương lượng theo `Accept-Encoding`. Xem [Nén](compression.md). |
+| `gzip_types`, `brotli_types`, `zstd_types <mime>… \| *;` | http, server, loc | `text/html` | Các kiểu được nén (`text/html` luôn được bao gồm). |
+| `gzip_comp_level <1-9>;`, `brotli_comp_level <0-11>;`, `zstd_comp_level <1-19>;` | http, server, loc | `1`, `6`, `3` | Mức nén. |
+| `gzip_min_length`, `brotli_min_length`, `zstd_min_length <bytes>;` | http, server, loc | `20` | `Content-Length` tối thiểu. |
+| `gzip_proxied off \| any …;` | http, server, loc | `off` | Request có `Via` chỉ được nén khi có `any` (mọi kiểu nén). |
+| `gzip_vary on \| off;` | http, server, loc | `off` | Thêm `Vary: Accept-Encoding` (luôn thêm khi bật brotli hoặc zstd). |
 | `sub_filter <string> <replacement>;` | http, server, loc | — | Thay chuỗi nguyên văn, không phân biệt hoa thường, trong body response (chỉ body không nén). |
 | `sub_filter_once on \| off;` | http, server, loc | `on` | Chỉ thay lần xuất hiện đầu tiên của mỗi chuỗi. |
 | `sub_filter_types <mime>…;` | http, server, loc | `text/html` | Các kiểu được `sub_filter` xử lý. |
 | `sub_filter_last_modified on \| off;` | http, server, loc | `off` | Giữ `Last-Modified` (nếu không thì bị xoá và `ETag` chuyển thành dạng yếu). |
 
-Mọi response đều mang `Server: hitechcloud-edge` (không có phiên bản) và `Date`. File tĩnh đã nén gzip được giữ trong
-cache bộ nhớ 64 MiB (mỗi biến thể tối đa 2 MiB) để mỗi file chỉ bị nén một lần cho mỗi lần sửa đổi.
+Mọi response đều mang `Server: hitechcloud-edge` (không có phiên bản) và `Date`. Biến thể đã nén của file tĩnh được giữ
+trong cache bộ nhớ 64 MiB (mỗi biến thể tối đa 2 MiB) để mỗi file chỉ bị nén một lần cho mỗi lần sửa đổi.
 
 ## Cache
 
@@ -243,6 +257,17 @@ Xem [Log](logging.md).
 |---|---|---|---|
 | `log_format <name> [escape=default \| json \| none] <string>…;` | http | `combined` định nghĩa sẵn | Định dạng access log. |
 | `access_log <path> [<format>] [if=<condition>] \| off;` | http, server, loc, if | `/var/log/hitechcloud-edge/access.log combined` | File access log (cho phép biến trong đường dẫn); các tham số ghi đệm (`buffer=`, `flush=`, `gzip`) được chấp nhận, không có tác dụng. |
+
+## OpenTelemetry
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `otel_exporter <url> [protocol=http\|grpc] [interval=…] [batch_size=…] [queue=…] [timeout=…] [header=…] [metrics=on] [metrics_interval=…];` | http | — | Exporter OTLP cho span (và metrics). Từ 1.5.0. Xem [OpenTelemetry](opentelemetry.md). |
+| `otel_service_name <name>;` / `otel_resource_attr <key> <value>;` | http | `hitechcloud-edge` | Thuộc tính resource. |
+| `otel_trace on \| off \| <template>;` | http, server, loc | `off` | Truy vết request của phạm vi này. |
+| `otel_trace_context ignore \| extract \| inject \| propagate;` | http, server, loc | `ignore` | W3C `traceparent` từ client / tới upstream. |
+| `otel_sample_ratio <0..1>;` | http, server, loc | `1` | Lấy mẫu trace mới (trace được tiếp tục theo cờ của client). |
+| `otel_span_name <template>;` / `otel_span_attr <key> <template>;` | http, server, loc | `<METHOD> <location>` | Tên span và thuộc tính bổ sung. |
 
 ## TLS
 

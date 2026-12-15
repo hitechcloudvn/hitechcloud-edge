@@ -44,6 +44,7 @@ Biến môi trường:
 | `RUST_LOG` | mức log daemon (mặc định `warn`) |
 | `HITECHCLOUD_EDGE_RULES_DIR` | thư mục luật tường lửa (mặc định `/etc/hitechcloud-edge/rules.d`) |
 | `HITECHCLOUD_EDGE_CDN_DIR` | thư mục danh sách IP CDN (mặc định `/etc/hitechcloud-edge/cdn-ips.d`) |
+| `HITECHCLOUD_EDGE_CACHE_DIR` | gốc của các vùng cache (mặc định `/var/cache/hitechcloud-edge`; mỗi vùng ở `<gốc>/<vùng>`). Từ 1.5.0 |
 | `HITECHCLOUD_EDGE_MODSEC_AUDIT_LOG` | ghi đè đường dẫn `SecAuditLog` của ModSecurity |
 | `EDGE_LOG_FORMAT` | `json` = giống `--log-format json` (tuỳ chọn được ưu tiên) |
 
@@ -183,7 +184,10 @@ Các metric chính (tiền tố `hitechcloud_edge_`):
 | `limit_conn_rejected_total` | `zone` | giới hạn kết nối |
 | `waf_transactions_total` | `result` (`inspected`, `blocked`) | ModSecurity |
 | `firewall_evaluated_total`, `firewall_reload_errors_total`, `firewall_rule_hits_total` | `rule`, `action` | luật tường lửa tuỳ biến |
-| `gzip_variant_total` | `result` (`hit`, `miss`) | biến thể gzip đã cache của file tĩnh |
+| `gzip_variant_total` | `result` (`hit`, `miss`) | biến thể đã nén (mọi kiểu nén) được cache của file tĩnh |
+| `compressed_responses_total` | `coding` (`br`, `zstd`, `gzip`) | response do edge nén (xem [Nén](compression.md)) |
+| `auth_requests_total`, `jwt_total`, `jwks_fetches_total` | `result` | kiểm tra `auth_request` và JWT (xem [Xác thực](auth.md)) |
+| `otel_spans_total`, `otel_export_failures_total` | `result` | xuất OpenTelemetry (xem [OpenTelemetry](opentelemetry.md)) |
 | `http3_listeners`, `http3_connections_total`, `http3_connections_active`, `http3_handshake_failures_total`, `http3_retries_total`, `http3_requests_total`, `http3_stream_errors_total` | | HTTP/3 |
 | `module_info`, `module_calls_total`, `module_responses_total`, `module_panics_total` | `module`, … | module được biên dịch vào và các hook (xem [Module](extensions.md#metrics)) |
 | `acme_certificate_expiry_timestamp_seconds`, `acme_orders_total`, `acme_issuer` | `certificate`, `result` | chứng chỉ tự động (xem [ACME](acme.md#metrics)) |

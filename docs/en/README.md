@@ -23,6 +23,9 @@ used in examples. It describes version **1.4.0**.
 | add features with modules, build a custom binary (`edge-build`), understand directive warnings | [Modules and custom builds](extensions.md) |
 | get and renew certificates automatically (Let's Encrypt, wildcard through DNS) | [Automatic certificates (ACME)](acme.md) |
 | set or remove response/request headers, CORS, security headers, `Alt-Svc` | [Headers, CORS and security headers](headers.md) |
+| compress responses (gzip, brotli, zstd), serve precompressed files, list directories | [Compression and directory listings](compression.md) |
+| protect locations with a sub-request, an external auth service or JWT | [Authentication](auth.md) |
+| trace requests with OpenTelemetry (W3C Trace Context, OTLP export) | [OpenTelemetry](opentelemetry.md) |
 | build the binary or the packages myself | [Building from source](building.md) |
 | understand the CI checks and how a release is published | [CI/CD and releases](ci-release.md) |
 | fix an error message or an unexpected behaviour | [Troubleshooting / FAQ](troubleshooting.md) |

@@ -263,6 +263,10 @@ upstream app {
   [resolve]`; defaults `weight=1`, `max_fails=1`, `fail_timeout=10s`, port 80. Host names are resolved once when the
   configuration is loaded, unless the `resolve` parameter is given (see
   [Re-resolving host names](#re-resolving-host-names-resolve)). Other parameters are rejected.
+- `server unix:/run/app.sock;` (since 1.5.0) is a peer listening on a unix domain socket (`unix:@name` for the
+  Linux abstract namespace); it takes the same parameters except `resolve`, health checks work on it, and it shows
+  as `unix:/run/app.sock` in `$upstream_addr`, logs and metrics. A single socket can also be written directly:
+  `proxy_pass http://unix:/run/app.sock:/prefix/;` (the colon ends the path).
 
 | Parameter | Meaning |
 |---|---|

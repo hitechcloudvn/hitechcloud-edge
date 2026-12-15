@@ -54,6 +54,35 @@
   trên HTTPS, COOP và Permissions-Policy với `strict`). Directive lõi `alt_svc auto|off|"…"`.
 - `edge-api` 0.1 có thêm (kèm cài đặt mặc định, tương thích): `Exchange::set_request_header`, `Module::dns_provider`
   và trait `DnsProvider`.
+- **Nén** (mốc M3; [docs/vi/compression.md](docs/vi/compression.md)): `brotli` và `zstd` bên cạnh `gzip`, mỗi loại có
+  `*_types`, `*_comp_level`, `*_min_length`; kiểu nén được thương lượng theo `Accept-Encoding` có q-value (bằng nhau:
+  br, zstd, gzip). Response upstream đã nén, `Cache-Control: no-transform`, `HEAD` và HTTP/1.0 không bao giờ bị nén;
+  `Vary: Accept-Encoding` được đặt trên mọi response có thể nén (kể cả bản không nén); response đã nén bỏ
+  `Accept-Ranges` và `ETag` mạnh chuyển thành yếu. File nén sẵn: `precompressed br zstd gzip;` (hoặc `gzip_static`,
+  `brotli_static`, `zstd_static`). Micro-cache không bao giờ trả kiểu nén mà client không chấp nhận;
+  `$edge_accept_encoding` cho kiểu nén đã thương lượng để dùng trong khoá cache. Sửa bộ nén brotli vendored vốn không
+  kết thúc luồng (bộ giải nén chặt chẽ từ chối body). Metric `hitechcloud_edge_compressed_responses_total{coding}`.
+- **Liệt kê thư mục**: `autoindex on;` với `autoindex_format html|json`, `autoindex_exact_size`,
+  `autoindex_localtime` (tên được escape, ẩn file bắt đầu bằng dấu chấm, tối đa 10 000 mục).
+- **File tĩnh**: `If-Match` / `If-Unmodified-Since` (412) và `If-Range` (chỉ trả range khi validator còn khớp).
+- **Upstream qua unix socket**: `server unix:/path;` trong `upstream` (có health check) và
+  `proxy_pass http://unix:/path:/uri;`.
+- **Cookie của response proxy**: `proxy_cookie_flags` (`secure`, `httponly`, `samesite=…` và dạng `no…`; `~` khớp
+  mọi cookie), `proxy_cookie_path`, `proxy_cookie_domain`. Trước đây các directive này bị báo chưa triển khai và bị bỏ
+  qua — cấu hình dựa vào `proxy_cookie_flags ~ secure;` nay nhận được cờ.
+- **Xác thực** ([docs/vi/auth.md](docs/vi/auth.md)): `auth_request` + `auth_request_set` (sub-request tới một
+  location: 2xx cho phép, 401 kèm challenge, 403, còn lại 500); module `http.auth.forward` — `forward_auth <url>`
+  (dịch vụ ngoài, header được chép mà client không giả mạo được, lần từ chối như chuyển hướng đăng nhập được chuyển
+  nguyên, cache tuỳ chọn cho câu trả lời cho phép); module `http.auth.jwt` — `auth_jwt` (HS/RS/PS/ES/EdDSA, khoá từ
+  file hoặc URL JWKS có làm mới và xoay khoá, `iss`/`aud`/`exp`/`nbf` có độ lệch cho phép, claim vào biến và header
+  upstream, `$jwt_claim_*`). `edge-api` 0.1.1: `Exchange::set_var`.
+- **OpenTelemetry** ([docs/vi/opentelemetry.md](docs/vi/opentelemetry.md)): `otel_trace`, nhận và chèn W3C Trace
+  Context (`otel_trace_context`), lấy mẫu theo tỉ lệ dựa trên cha, span server và upstream theo quy ước ngữ nghĩa
+  HTTP, xuất qua OTLP/HTTP hoặc OTLP/gRPC (`otel_exporter`, gom lô, hàng đợi có giới hạn), metrics OTLP tuỳ chọn,
+  `$otel_trace_id` cho log.
+- `HITECHCLOUD_EDGE_CACHE_DIR` đổi gốc của các vùng cache (mặc định `/var/cache/hitechcloud-edge`), cho lúc chạy
+  không có quyền root.
+- Test: test supervisor Kubernetes chờ theo điều kiện thay vì độ trễ cố định (từng lỗi trên runner bận).
 
 # hitechcloud-edge v1.4.1
 
