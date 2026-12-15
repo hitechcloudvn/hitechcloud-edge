@@ -1,8 +1,10 @@
 [package]
 name = "hitechcloud-edge"
-version = "1.3.1"
+version = "1.3.2"
 edition = "2021"
 description = "HiTechCloud edge web server on Pingora"
+repository = "https://github.com/hitechcloudvn/hitechcloud-edge"
+readme = "README.md"
 
 [[bin]]
 name = "hitechcloud-edge"
@@ -31,7 +33,6 @@ bytes = "1"
 http = "1"
 env_logger = "0.11"
 wirefilter-engine = "0.6.1"
-aya = { version = "0.13", default-features = false }
 x509-parser = "0.16"
 # HTTP/3 (QUIC): quinn + h3 on the same tokio/rustls (aws-lc-rs) stack as TCP TLS.
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "log"] }
@@ -43,6 +44,16 @@ h3-quinn = "0.0.12"
 socket2 = { version = "0.6", features = ["all"] }
 futures-util = "0.3"
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# XDP count-only layer (Linux only).
+aya = { version = "0.13", default-features = false }
+
+[features]
+default = ["modsecurity"]
+# ModSecurity v3 through libmodsecurity (dynamic by default; MODSECURITY_STATIC=1 links it statically, see build.rs).
+# Without it `modsecurity on` is rejected by the configuration check.
+modsecurity = []
 
 [patch.crates-io]
 h2 = { path = "vendor/h2" }
@@ -71,3 +82,40 @@ TinyUFO = { path = "vendor/tinyufo" }
 # HTTP/2 client for the end-to-end tests (same versions as the vendored / locked ones).
 h2 = "0.4"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+
+# Release packages (built by .github/workflows/release.yml through packaging/build-linux.sh).
+[package.metadata.deb]
+maintainer = "HiTechCloud <356550441+thanhan92f1@users.noreply.github.com>"
+section = "httpd"
+priority = "optional"
+depends = "libc6 (>= 2.28), libstdc++6, libgcc-s1 | libgcc1"
+extended-description = """\
+Web server and reverse proxy on Pingora with the classic http/server/location configuration syntax: \
+TLS 1.2/1.3 with post-quantum key exchange (X25519MLKEM768), HTTP/2, HTTP/3, ModSecurity v3, \
+wirefilter firewall rules, caching, rate limiting and zero-downtime upgrades."""
+assets = [
+    ["target/release/hitechcloud-edge", "usr/sbin/", "755"],
+    ["packaging/hitechcloud-edge-reload", "usr/sbin/", "755"],
+    ["packaging/hitechcloud-edge.conf", "etc/hitechcloud-edge/", "644"],
+    ["packaging/hitechcloud-edge.env", "etc/hitechcloud-edge/", "644"],
+    ["README.md", "usr/share/doc/hitechcloud-edge/", "644"],
+    ["RELEASE_NOTES.md", "usr/share/doc/hitechcloud-edge/", "644"],
+]
+conf-files = ["/etc/hitechcloud-edge/hitechcloud-edge.conf", "/etc/hitechcloud-edge/hitechcloud-edge.env"]
+# installed but neither enabled nor started: port 80 may belong to another server
+systemd-units = { unit-name = "hitechcloud-edge", unit-scripts = "packaging", enable = false, start = false }
+
+[package.metadata.generate-rpm]
+license = "NOASSERTION"
+summary = "HiTechCloud edge web server on Pingora"
+assets = [
+    { source = "target/release/hitechcloud-edge", dest = "/usr/sbin/hitechcloud-edge", mode = "755" },
+    { source = "packaging/hitechcloud-edge-reload", dest = "/usr/sbin/hitechcloud-edge-reload", mode = "755" },
+    { source = "packaging/hitechcloud-edge.service", dest = "/usr/lib/systemd/system/hitechcloud-edge.service", mode = "644" },
+    { source = "packaging/hitechcloud-edge.conf", dest = "/etc/hitechcloud-edge/hitechcloud-edge.conf", mode = "644", config = "noreplace" },
+    { source = "packaging/hitechcloud-edge.env", dest = "/etc/hitechcloud-edge/hitechcloud-edge.env", mode = "644", config = "noreplace" },
+    { source = "README.md", dest = "/usr/share/doc/hitechcloud-edge/README.md", mode = "644", doc = true },
+    { source = "RELEASE_NOTES.md", dest = "/usr/share/doc/hitechcloud-edge/RELEASE_NOTES.md", mode = "644", doc = true },
+]
+post_install_script = "systemctl daemon-reload >/dev/null 2>&1 || :"
+post_uninstall_script = "systemctl daemon-reload >/dev/null 2>&1 || :"

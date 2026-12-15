@@ -97,10 +97,14 @@ fn fd_key(addr: &SocketAddr) -> String {
     format!("quic/{addr}")
 }
 
-/// SO_RCVBUF/SO_SNDBUF; the *FORCE variants (CAP_NET_ADMIN) go past net.core.[rw]mem_max.
+/// SO_RCVBUF/SO_SNDBUF; on Linux the *FORCE variants (CAP_NET_ADMIN) go past net.core.[rw]mem_max.
 fn grow_buffers(fd: i32) {
     let v: libc::c_int = SOCKET_BUFFER as libc::c_int;
-    for (force, plain) in [(libc::SO_RCVBUFFORCE, libc::SO_RCVBUF), (libc::SO_SNDBUFFORCE, libc::SO_SNDBUF)] {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let opts = [(libc::SO_RCVBUFFORCE, libc::SO_RCVBUF), (libc::SO_SNDBUFFORCE, libc::SO_SNDBUF)];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let opts = [(libc::SO_RCVBUF, libc::SO_RCVBUF), (libc::SO_SNDBUF, libc::SO_SNDBUF)];
+    for (force, plain) in opts {
         // SAFETY: valid fd and a c_int option value of the right size.
         unsafe {
             let p = &v as *const libc::c_int as *const libc::c_void;

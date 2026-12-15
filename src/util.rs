@@ -31,3 +31,60 @@ pub fn conf_path(p: &str) -> String {
         format!("{}/{p}", CONF_DIR.get().map(String::as_str).unwrap_or("/etc/hitechcloud-edge"))
     }
 }
+
+/// Time zone of the daemon/error log (the access log has its own `$time_local` / `$time_iso8601`).
+/// `false` (default) = local time of the host (TZ / localtime), `true` = UTC.
+static LOG_UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Parses a `log_timezone` value: `local` or `utc`.
+pub fn parse_log_timezone(v: &str) -> Option<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "local" => Some(false),
+        "utc" => Some(true),
+        _ => None,
+    }
+}
+
+pub fn set_log_utc(utc: bool) {
+    LOG_UTC.store(utc, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Timestamp of a daemon/error log line, RFC 3339 with milliseconds and an explicit offset:
+/// "2026-12-15T12:01:28.855+07:00" (local) or "2026-12-15T05:01:28.855Z" (UTC).
+pub fn log_timestamp(t: SystemTime) -> String {
+    format_log_timestamp(t, LOG_UTC.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn format_log_timestamp(t: SystemTime, utc: bool) -> String {
+    if utc {
+        let d: DateTime<chrono::Utc> = t.into();
+        d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    } else {
+        let d: DateTime<Local> = t.into();
+        d.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
+    }
+}
+
+#[cfg(test)]
+mod log_time_tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn utc_and_local_formats() {
+        let t = UNIX_EPOCH + Duration::from_millis(1_797_310_888_855);
+        assert_eq!(format_log_timestamp(t, true), "2026-12-15T05:01:28.855Z");
+        let local = format_log_timestamp(t, false);
+        let parsed = DateTime::parse_from_rfc3339(&local).expect("rfc3339");
+        assert_eq!(parsed.timestamp_millis(), 1_797_310_888_855);
+        // explicit numeric offset, never a bare "Z"
+        assert!(local.ends_with(&parsed.offset().to_string()), "{local}");
+    }
+
+    #[test]
+    fn parse_values() {
+        assert_eq!(parse_log_timezone("local"), Some(false));
+        assert_eq!(parse_log_timezone("UTC"), Some(true));
+        assert_eq!(parse_log_timezone("+07:00"), None);
+    }
+}

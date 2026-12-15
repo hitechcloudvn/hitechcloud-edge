@@ -30,8 +30,25 @@ struct MscIntervention {
 #[allow(non_camel_case_types)]
 type msc_ptr = *mut c_void;
 
-#[link(name = "modsecurity")]
-extern "C" {
+/// libmodsecurity C API. Builds without the `modsecurity` feature (portable/static packages, non-Linux) get
+/// stubs that are never reached: [`Rules::build`] rejects `modsecurity on` before any of them is called.
+macro_rules! msc_api {
+    ($(fn $name:ident($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
+        #[cfg(feature = "modsecurity")]
+        extern "C" {
+            $(fn $name($($a: $t),*) $(-> $r)?;)*
+        }
+        $(
+            #[cfg(not(feature = "modsecurity"))]
+            #[allow(unused_variables)]
+            unsafe fn $name($($a: $t),*) $(-> $r)? {
+                unreachable!("built without ModSecurity")
+            }
+        )*
+    };
+}
+
+msc_api! {
     fn msc_init() -> msc_ptr;
     fn msc_set_connector_info(ms: msc_ptr, info: *const c_char);
     fn msc_set_log_cb(ms: msc_ptr, cb: extern "C" fn(*mut c_void, *const c_void));
@@ -162,6 +179,9 @@ impl Rules {
         let mut r = Rules::default();
         if !any_on {
             return Ok(r);
+        }
+        if !cfg!(feature = "modsecurity") {
+            return Err("\"modsecurity on\": this build of hitechcloud-edge has no ModSecurity support (cargo feature `modsecurity`)".into());
         }
         let _ = engine();
         let mut http_own = own_rules(http)?;

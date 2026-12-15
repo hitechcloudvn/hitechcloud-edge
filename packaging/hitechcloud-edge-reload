@@ -1,0 +1,24 @@
+#!/bin/sh
+# Zero-downtime reload of hitechcloud-edge (systemctl reload): validate the configuration, start the new
+# process with -u (it receives the listening sockets), then SIGQUIT the old one so it hands them over and drains.
+set -eu
+BIN=${EDGE_BIN:-/usr/sbin/hitechcloud-edge}
+CONF=${EDGE_CONF:-/etc/hitechcloud-edge/hitechcloud-edge.conf}
+PIDF=${EDGE_PID:-/run/hitechcloud-edge.pid}
+"$BIN" -t -c "$CONF"
+OLD=$(cat "$PIDF")
+# shellcheck disable=SC2086 # EDGE_OPTS is a list of options
+"$BIN" serve -c "$CONF" -d -u ${EDGE_OPTS:-} &
+sleep 1
+kill -QUIT "$OLD"
+i=0
+while [ "$i" -lt 30 ]; do
+  NEW=$(cat "$PIDF" 2>/dev/null || true)
+  if [ -n "$NEW" ] && [ "$NEW" != "$OLD" ] && kill -0 "$NEW" 2>/dev/null; then
+    exit 0
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "hitechcloud-edge reload: new process did not take over" >&2
+exit 1

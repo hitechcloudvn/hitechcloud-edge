@@ -160,9 +160,31 @@ fn serve(args: &[String], rt: engine::Runtime) -> ! {
     server.run_forever()
 }
 
+const USAGE: &str = "\
+usage: hitechcloud-edge -t [-c FILE]                    check the configuration and firewall rules
+       hitechcloud-edge serve [-c FILE] [OPTIONS]        run the server
+       hitechcloud-edge -v | --version
+
+serve options: -d (daemon), -u (take over the sockets of the running process), --threads N, --metrics ADDR,
+  --xdp IFACE (Linux), --pid FILE, --upgrade-sock FILE, --error-log FILE, --log-timezone local|utc,
+  --grace S, --shutdown-timeout S, --port-offset N
+default FILE: /etc/hitechcloud-edge/hitechcloud-edge.conf
+";
+
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("-v" | "--version") => {
+            println!("hitechcloud-edge {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some("-h" | "--help") => {
+            print!("{USAGE}");
+            return;
+        }
+        _ => {}
+    }
+    init_logger();
     let conf_path =
         args.windows(2).find(|w| w[0] == "-c").map(|w| PathBuf::from(&w[1])).unwrap_or_else(|| "/etc/hitechcloud-edge/hitechcloud-edge.conf".into());
     let prefix = conf_path.parent().map(PathBuf::from).unwrap_or_else(|| "/etc/hitechcloud-edge".into());
@@ -176,6 +198,10 @@ fn main() {
                     std::process::exit(1);
                 }
             };
+            if let Err(e) = apply_log_timezone(&args, &http) {
+                eprintln!("hitechcloud-edge: [emerg] {e}");
+                std::process::exit(1);
+            }
             let sockets = if args.iter().any(|a| a == "--sockets") { Some(http.sockets()) } else { None };
             match engine::Runtime::build(http) {
                 Ok(rt) => {
@@ -224,6 +250,37 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// Daemon/error log (stderr, `daemon.log` when daemonized): `[2026-12-15T12:01:28.855+07:00 WARN  target] message`.
+/// The time zone is the host's local one unless `log_timezone utc` / `--log-timezone utc`.
+fn init_logger() {
+    use std::io::Write;
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        .format(|buf, record| {
+            writeln!(buf, "[{} {:<5} {}] {}", util::log_timestamp(std::time::SystemTime::now()), record.level(), record.target(), record.args())
+        })
+        .init();
+}
+
+/// `--log-timezone local|utc` overrides the main-context directive `log_timezone local|utc` (default `local`).
+fn apply_log_timezone(args: &[String], http: &conf::model::Http) -> Result<(), String> {
+    let directive = http.main.iter().rev().find(|d| d.name == "log_timezone");
+    if let Some(d) = directive {
+        if d.args.len() != 1 {
+            return Err("invalid number of arguments in \"log_timezone\" directive".into());
+        }
+    }
+    let (value, source) = match opt(args, "--log-timezone") {
+        Some(v) => (v.to_string(), "--log-timezone"),
+        None => match directive.and_then(|d| d.arg(0)) {
+            Some(v) => (v.to_string(), "log_timezone"),
+            None => return Ok(()),
+        },
+    };
+    let utc = util::parse_log_timezone(&value).ok_or_else(|| format!("invalid value \"{value}\" in \"{source}\" (expected local or utc)"))?;
+    util::set_log_utc(utc);
+    Ok(())
 }
 
 /// Work that needs threads, run once the server is up (after daemonize): cache index load, upstream health
