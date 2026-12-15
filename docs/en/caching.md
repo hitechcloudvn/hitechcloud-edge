@@ -79,7 +79,7 @@ http {
             proxy_set_header Host $host;
 
             proxy_cache PAGES;
-            proxy_cache_key "$scheme|$host|$request_uri|$http_accept_encoding";
+            proxy_cache_key "$scheme|$host|$request_uri|$edge_accept_encoding";
             proxy_cache_valid 200 15s;
             proxy_cache_lock on;
             proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
@@ -94,7 +94,8 @@ http {
 Design rules for a safe micro-cache:
 
 1. **Put everything that changes the page in the key** — host, URI, language cookie or header, device class,
-   compression (`Accept-Encoding` or a normalised `map` of it).
+   compression (`$edge_accept_encoding`, the negotiated coding, since 1.5.0 — fewer variants than the raw
+   `Accept-Encoding`). The cache never answers with an encoding the client does not accept.
 2. **Bypass everything personal** — session cookies, `Authorization`, non-GET methods, preview/draft parameters.
    Prefer an allow-list of harmless cookies (analytics, consent) and bypass on any other cookie.
 3. Keep the lifetime short (5–30 s) for HTML; longer lifetimes belong in the application's own `Cache-Control`.

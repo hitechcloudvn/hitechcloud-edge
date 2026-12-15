@@ -31,7 +31,9 @@ pub struct Compiled {
 
 /// The modules of this binary (first-party and from `edge-build`).
 pub fn compiled() -> Vec<Compiled> {
-    let first_party = [crate::mods::headers::module()].into_iter().map(|module| Compiled { module, krate: "hitechcloud-edge" });
+    let first_party = [crate::mods::headers::module(), crate::mods::forward_auth::module(), crate::mods::jwt::module()]
+        .into_iter()
+        .map(|module| Compiled { module, krate: "hitechcloud-edge" });
     first_party.chain(generated::modules().into_iter().map(|(module, krate)| Compiled { module, krate })).collect()
 }
 
@@ -382,6 +384,9 @@ impl edge_api::Exchange for Exch<'_> {
         self.0.req_edits.retain(|(k, _)| *k != n);
         self.0.req_edits.push((n, value.to_string()));
     }
+    fn set_var(&mut self, name: &str, value: &str) {
+        self.0.vars.insert(name.trim_start_matches('$').to_string(), value.to_string());
+    }
 }
 
 /// [`edge_api::ResponseHeaders`] over a Pingora response header.
@@ -479,7 +484,7 @@ mod tests {
         let r = check(
             "events { worker_connections 1024; }
              http {
-               sendfile on; proxy_cookie_flags ~ secure;
+               sendfile on; mirror /m;
                map $x $y { default 1; bot 2; }
                server { listen 80; location / { proxy_cache_lockk on; proxy_pass http://a; } }
                upstream a { server 127.0.0.1:1; zone a 64k; }
@@ -488,7 +493,7 @@ mod tests {
         );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
-        assert!(r.warnings[0].starts_with("directive \"proxy_cookie_flags\" is not implemented in t:3"), "{}", r.warnings[0]);
+        assert!(r.warnings[0].starts_with("directive \"mirror\" is not implemented in t:3"), "{}", r.warnings[0]);
         assert_eq!(r.warnings[1], "unknown directive \"proxy_cache_lockk\" in t:5 (did you mean \"proxy_cache_lock\"?); ignored");
         assert_eq!(r.no_effect.get("sendfile"), Some(&1));
         assert_eq!(r.no_effect.get("worker_connections"), Some(&1));

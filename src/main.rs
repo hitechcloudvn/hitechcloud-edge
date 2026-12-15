@@ -2,8 +2,10 @@
 
 mod acme;
 mod auth;
+mod autoindex;
 mod cache;
 mod cdn;
+mod compress;
 mod conf;
 mod content;
 mod engine;
@@ -11,12 +13,13 @@ mod ext;
 mod fastcgi;
 mod firewall;
 mod geoip;
-mod gzip;
 mod h3;
+mod httpc;
 mod limit;
 mod log;
 mod metrics;
 mod mods;
+mod otel;
 mod proxy;
 mod proxyproto;
 mod server;

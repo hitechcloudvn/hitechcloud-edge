@@ -196,6 +196,7 @@ impl Edge {
                     if let Some(s) = ctx.scope_hint.take() {
                         st.scope = s;
                     }
+                    crate::otel::start(ctx, &st.scope);
                     if body.is_none() && location.is_none() && status >= 400 {
                         let scope = st.scope.clone();
                         if let Some((over, d)) = phase::error_page(ctx, &scope, status) {
@@ -215,6 +216,7 @@ impl Edge {
                 Decision::Content(scope) => {
                     st.scope = scope;
                     let ctx = st.ctx.as_mut().expect("ctx");
+                    crate::otel::start(ctx, &st.scope);
                     if !st.fw_done && !ctx.internal {
                         st.fw_done = true;
                         if let crate::firewall::Verdict::Block(code) = crate::firewall::check(ctx) {
@@ -250,6 +252,11 @@ impl Edge {
                         decision = Decision::Respond { status: code, body: None, location: None };
                         continue;
                     }
+                    if let Some(d) = self.auth_request(session, ctx, &st.scope).await? {
+                        decision = d;
+                        continue;
+                    }
+                    let ctx = st.ctx.as_mut().expect("ctx");
                     // module access hooks (forward auth, JWT, …): after the built-in checks, before the content
                     if let Some(r) = crate::ext::access(ctx, &st.scope).await {
                         ctx.extra_headers.extend(r.headers);
@@ -347,7 +354,14 @@ impl Edge {
             Some(n) => n.clone(),
             None => t.proxy_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(&t.proxy_host).trim_matches(['[', ']']).to_string(),
         };
-        let mut peer = HttpPeer::new(p.addr, t.tls, sni);
+        let mut peer = match crate::proxy::upstream::unix_path(&p.addr).map(|path| HttpPeer::new_uds(&path, t.tls, sni.clone())) {
+            Some(Ok(peer)) => peer,
+            Some(Err(e)) => {
+                log::error!("upstream {}: {e}", p.label());
+                HttpPeer::new(p.addr, t.tls, sni)
+            }
+            None => HttpPeer::new(p.addr, t.tls, sni),
+        };
         peer.options.connection_timeout = Some(t.connect_timeout);
         peer.options.read_timeout = Some(t.read_timeout);
         peer.options.write_timeout = Some(t.send_timeout);
@@ -369,6 +383,141 @@ impl Edge {
         peer.options.sigalgs = t.sigalgs.clone().map(Into::into);
         peer.options.server_raw_public_keys = t.raw_public_keys.clone();
         peer
+    }
+
+    /// `auth_request <uri>`: a subrequest to `<uri>` (usually an `internal` location with `proxy_pass`, or one that
+    /// answers with `return`) decides on access — 2xx allows, 401 and 403 are passed to the client (401 with the
+    /// subrequest's `WWW-Authenticate`), anything else is a 500. `auth_request_set $var <value>` evaluates values
+    /// with the subrequest's response (`$upstream_http_*`, `$upstream_status`) into variables of the request.
+    /// Some(decision) = deny.
+    async fn auth_request(&self, session: &Session, ctx: &mut Ctx, scope: &Scope) -> Result<Option<Decision>> {
+        let Some(uri) = scope.first(ctx, "auth_request").and_then(|d| d.arg(0)).filter(|u| *u != "off").map(str::to_string) else { return Ok(None) };
+        let uri = crate::engine::vars::Template::new(&uri).eval(ctx);
+        let sets: Vec<(String, String)> = scope
+            .get(ctx, "auth_request_set")
+            .into_iter()
+            .filter_map(|d| Some((d.arg(0)?.trim_start_matches('$').to_string(), d.arg(1)?.to_string())))
+            .collect();
+        // the subrequest runs on the request's context: keep what it may change
+        let saved = (ctx.uri.clone(), ctx.args.clone(), ctx.internal, ctx.caps.clone(), ctx.scope_hint.take(), ctx.resp.clone());
+        let saved_vars = (ctx.vars.get("proxy_host").cloned(), ctx.vars.get("proxy_port").cloned());
+        let (p, q) = uri.split_once('?').map(|(p, q)| (p.to_string(), q.to_string())).unwrap_or((uri.clone(), String::new()));
+        ctx.uri = p;
+        ctx.args = q;
+        ctx.internal = true;
+        let outcome = self.subrequest(session, ctx).await;
+        let (status, headers) = match outcome {
+            Ok(x) => x,
+            Err(e) => {
+                log::error!("auth request \"{uri}\" failed: {e}");
+                (500, Vec::new())
+            }
+        };
+        let (uri0, args0, internal0, caps0, hint0, resp0) = saved;
+        ctx.uri = uri0;
+        ctx.args = args0;
+        ctx.internal = internal0;
+        ctx.caps = caps0;
+        ctx.scope_hint = hint0;
+        // auth_request_set sees the subrequest's response
+        ctx.resp.upstream_headers = headers.clone();
+        ctx.resp.upstream_status = Some(status.to_string());
+        for (var, value) in &sets {
+            let v = crate::engine::vars::Template::new(value).eval(ctx);
+            ctx.vars.insert(var.clone(), v);
+        }
+        ctx.resp = resp0;
+        for (k, v) in [("proxy_host", saved_vars.0), ("proxy_port", saved_vars.1)] {
+            match v {
+                Some(v) => ctx.vars.insert(k.into(), v),
+                None => ctx.vars.remove(k),
+            };
+        }
+        crate::metrics::auth_request(status);
+        Ok(match status {
+            200..=299 => None,
+            401 => {
+                for (n, v) in headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("www-authenticate")) {
+                    ctx.extra_headers.push((n.clone(), v.clone()));
+                }
+                Some(Decision::Respond { status: 401, body: None, location: None })
+            }
+            403 => Some(Decision::Respond { status: 403, body: None, location: None }),
+            s => {
+                log::error!("auth request \"{uri}\" unexpected status {s}");
+                Some(Decision::Respond { status: 500, body: None, location: None })
+            }
+        })
+    }
+
+    /// Runs `ctx.uri` as a subrequest without a body: (status, response headers). The location may answer with
+    /// `return` or pass the request with `proxy_pass` (one attempt; the response body is discarded).
+    async fn subrequest(&self, session: &Session, ctx: &mut Ctx) -> std::result::Result<(u16, Vec<(String, String)>), String> {
+        let scope = match phase::process(ctx) {
+            Decision::Content(s) => s,
+            Decision::Respond { status, location, .. } => {
+                let h = location.map(|l| vec![("location".to_string(), l)]).unwrap_or_default();
+                return Ok((status, h));
+            }
+            Decision::Close => return Err("the auth location closed the connection".into()),
+        };
+        let Some(t) = pass::target(ctx, &scope)? else { return Err("the auth location has neither proxy_pass nor return".into()) };
+        let mut req = pass::upstream_request(ctx, &scope, &t, session.req_header())?;
+        req.remove_header("Transfer-Encoding");
+        if req.headers.contains_key("content-length") {
+            let _ = req.insert_header("Content-Length", "0");
+        }
+        let (key, route) = pick_attrs(ctx, &t.upstream);
+        let pk = Pick { client: ctx.remote.ip(), key: key.as_deref(), route: route.as_deref() };
+        let p = t.upstream.select(&pk, &[]).ok_or("no live upstreams")?;
+        let peer = Self::make_peer(&t, &p);
+        p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let started = Instant::now();
+        let attempt = async {
+            let (mut s, _) = self.connector.get_http_session(&peer).await?;
+            s.write_request_header(Box::new(req)).await?;
+            s.finish_request_body().await?;
+            s.read_response_header().await?;
+            while s.response_header().is_some_and(|h| h.status.is_informational()) {
+                s.read_response_header().await?;
+            }
+            let h = s.response_header().cloned().ok_or_else(|| err(502, "no response header"))?;
+            // drain a small body so the connection can be reused
+            let mut drained = 0usize;
+            let mut reusable = true;
+            while !s.response_done() {
+                match s.read_response_body().await? {
+                    Some(b) => {
+                        drained += b.len();
+                        if drained > 64 * 1024 {
+                            reusable = false;
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            Ok::<_, Box<Error>>((s, h, reusable))
+        };
+        match tokio::time::timeout(t.read_timeout + t.connect_timeout, attempt).await {
+            Ok(Ok((s, h, reusable))) => {
+                p.report_success();
+                p.observe_header(started.elapsed());
+                if reusable {
+                    self.connector.release_http_session(s, &peer, Some(t.upstream.keepalive_timeout)).await;
+                }
+                let headers = h.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+                Ok((h.status.as_u16(), headers))
+            }
+            Ok(Err(e)) => {
+                p.report_failure();
+                Err(format!("upstream {}: {e}", p.label()))
+            }
+            Err(_) => {
+                p.report_failure();
+                Err(format!("upstream {}: timed out", p.label()))
+            }
+        }
     }
 
     /// ModSecurity request phases (connection, URI, headers, body). Some(decision) = intervention.
@@ -427,7 +576,7 @@ impl Edge {
             if pol.bypass {
                 label = "BYPASS";
             } else {
-                if let Some(e) = pol.zone.lookup(&pol.hash) {
+                if let Some(e) = pol.zone.lookup_accepting(&pol.hash, ctx.req.header("accept-encoding")) {
                     if e.fresh() {
                         if send_cached(ctx, &st.scope, &t, session, &pol.zone, &e, "HIT").await? {
                             return Ok(None);
@@ -449,10 +598,12 @@ impl Edge {
                             let waiter = n.notified();
                             tokio::pin!(waiter);
                             waiter.as_mut().enable();
-                            if pol.zone.locked(&pol.hash, &n) && pol.zone.lookup(&pol.hash).filter(|e| e.fresh()).is_none() {
+                            if pol.zone.locked(&pol.hash, &n)
+                                && pol.zone.lookup_accepting(&pol.hash, ctx.req.header("accept-encoding")).filter(|e| e.fresh()).is_none()
+                            {
                                 let _ = tokio::time::timeout(pol.lock_timeout, waiter).await;
                             }
-                            if let Some(e) = pol.zone.lookup(&pol.hash).filter(|e| e.fresh()) {
+                            if let Some(e) = pol.zone.lookup_accepting(&pol.hash, ctx.req.header("accept-encoding")).filter(|e| e.fresh()) {
                                 if send_cached(ctx, &st.scope, &t, session, &pol.zone, &e, "HIT").await? {
                                     return Ok(None);
                                 }
@@ -515,15 +666,15 @@ impl Edge {
                         } else {
                             p.report_success();
                         }
-                        log::warn!("upstream {} answered {status}: passing the request to the next peer", p.addr);
+                        log::warn!("upstream {} answered {status}: passing the request to the next peer", p.label());
                         s.shutdown().await;
                         continue;
                     }
                     p.report_success();
                     p.observe_header(started.elapsed());
                     ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
-                        Some(prev) => format!("{prev}, {}", p.addr),
-                        None => p.addr.to_string(),
+                        Some(prev) => format!("{prev}, {}", p.label()),
+                        None => p.label(),
                     });
                     ctx.resp.upstream_header_time = Some(format!("{:.3}", started.elapsed().as_secs_f64()));
                     break (s, peer, p, started);
@@ -539,14 +690,14 @@ impl Edge {
                         stale_retries += 1;
                         tried.pop();
                         t.upstream.retries.retried(RetryReason::StaleConnection);
-                        log::debug!("upstream {}: reused connection failed ({e}), retrying", p.addr);
+                        log::debug!("upstream {}: reused connection failed ({e}), retrying", p.label());
                         continue;
                     }
                     p.report_failure();
-                    log::error!("upstream {} failed: {e}", p.addr);
+                    log::error!("upstream {} failed: {e}", p.label());
                     ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
-                        Some(prev) => format!("{prev}, {}", p.addr),
-                        None => p.addr.to_string(),
+                        Some(prev) => format!("{prev}, {}", p.label()),
+                        None => p.label(),
                     });
                     let more = t.next.retry_error(fail_kind(&e), sent, &ctx.method) && next_attempt(&t, tried.len(), since, RetryReason::of(fail_kind(&e)));
                     if !more {
@@ -745,10 +896,10 @@ impl ProxyHttp for Edge {
     }
 
     fn init_downstream_modules(&self, modules: &mut pingora::modules::http::HttpModules) {
-        // classic gzip semantics (gzip only, per-response decision) instead of Pingora's default module.
+        // per-response compression (gzip, brotli, zstd) instead of Pingora's default module.
         modules.add_module(Box::new(crate::waf_module::WafBuilder));
         modules.add_module(Box::new(crate::subfilter::SubFilterBuilder));
-        modules.add_module(Box::new(crate::gzip::EdgeGzipBuilder));
+        modules.add_module(Box::new(crate::compress::EdgeCompressBuilder));
     }
 
     async fn request_filter(&self, session: &mut Session, st: &mut State) -> Result<bool> {
@@ -844,6 +995,7 @@ impl ProxyHttp for Edge {
         p.active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         p.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let peer = Self::make_peer(t, &p);
+        let a = p.label();
         if let Some(old) = st.peer.replace(p) {
             old.active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -860,7 +1012,6 @@ impl ProxyHttp for Edge {
                 });
             _session.set_ignore_info_resp(!pass);
         }
-        let a = peer._address.to_string();
         ctx.resp.upstream_addr = Some(match ctx.resp.upstream_addr.take() {
             Some(prev) => format!("{prev}, {a}"),
             None => a,
@@ -1019,6 +1170,7 @@ impl ProxyHttp for Edge {
             if let Some(w) = ctx.waf.take() {
                 w.lock().unwrap().set_status(ctx.resp.status);
             }
+            crate::otel::finish(ctx);
             crate::log::write(ctx, &st.scope);
         }
     }

@@ -80,6 +80,17 @@ pub static TLS13: AtomicU64 = AtomicU64::new(0);
 pub static TLS12: AtomicU64 = AtomicU64::new(0);
 pub static BYTES_SENT: AtomicU64 = AtomicU64::new(0);
 pub static UPSTREAM_ERRORS: AtomicU64 = AtomicU64::new(0);
+/// `auth_request` subrequest results: allowed (2xx), denied (401/403), error (anything else).
+pub static AUTH_REQUESTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+pub fn auth_request(status: u16) {
+    let i = match status {
+        200..=299 => 0,
+        401 | 403 => 1,
+        _ => 2,
+    };
+    AUTH_REQUESTS[i].fetch_add(1, Ordering::Relaxed);
+}
 
 /// Per-request TLS accounting (first request of a connection is enough for ratios).
 pub fn observe_tls(protocol: &str, group: Option<&str>) {
@@ -148,6 +159,27 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         l(&TLS_CLASSIC)
     );
     let _ = writeln!(o, "# TYPE hitechcloud_edge_upstream_errors_total counter\nhitechcloud_edge_upstream_errors_total {}", l(&UPSTREAM_ERRORS));
+    let _ = writeln!(
+        o,
+        "# TYPE hitechcloud_edge_otel_spans_total counter\nhitechcloud_edge_otel_spans_total{{result=\"exported\"}} {}\nhitechcloud_edge_otel_spans_total{{result=\"dropped\"}} {}\n# TYPE hitechcloud_edge_otel_export_failures_total counter\nhitechcloud_edge_otel_export_failures_total {}",
+        l(&crate::otel::SPANS_EXPORTED),
+        l(&crate::otel::SPANS_DROPPED),
+        l(&crate::otel::EXPORT_FAILURES)
+    );
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_jwt_total counter");
+    for (i, r) in ["valid", "missing", "invalid"].iter().enumerate() {
+        let _ = writeln!(o, "hitechcloud_edge_jwt_total{{result=\"{r}\"}} {}", l(&crate::mods::jwt::RESULTS[i]));
+    }
+    let _ = writeln!(
+        o,
+        "# TYPE hitechcloud_edge_jwks_fetches_total counter\nhitechcloud_edge_jwks_fetches_total{{result=\"ok\"}} {}\nhitechcloud_edge_jwks_fetches_total{{result=\"error\"}} {}",
+        l(&crate::mods::jwt::JWKS_FETCHES[0]),
+        l(&crate::mods::jwt::JWKS_FETCHES[1])
+    );
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_auth_requests_total counter");
+    for (i, r) in ["allowed", "denied", "error"].iter().enumerate() {
+        let _ = writeln!(o, "hitechcloud_edge_auth_requests_total{{result=\"{r}\"}} {}", l(&AUTH_REQUESTS[i]));
+    }
     let _ = writeln!(o, "# HELP hitechcloud_edge_upstream_peer Upstream peers: requests, errors, active, healthy.\n# TYPE hitechcloud_edge_upstream_peer_requests_total counter");
     let mut ups: Vec<_> = rt.upstreams.named.values().collect();
     ups.sort_by(|a, b| a.name.cmp(&b.name));
@@ -156,7 +188,7 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_upstream_peers{{upstream=\"{}\"}} {}", u.name, peers.len());
         let _ = writeln!(o, "hitechcloud_edge_upstream_info{{upstream=\"{}\",method=\"{}\"}} 1", u.name, u.method.name());
         for p in peers.iter() {
-            let lbl = format!("upstream=\"{}\",peer=\"{}\"", u.name, p.addr);
+            let lbl = format!("upstream=\"{}\",peer=\"{}\"", u.name, p.label());
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_requests_total{{{lbl}}} {}", l(&p.requests));
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_errors_total{{{lbl}}} {}", l(&p.errors));
             let _ = writeln!(o, "hitechcloud_edge_upstream_peer_active{{{lbl}}} {}", l(&p.active));
@@ -249,7 +281,12 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         };
         let _ = writeln!(o, "hitechcloud_edge_firewall_rule_hits_total{{rule=\"{}\",action=\"{action}\"}} {}", r.id.replace('"', ""), l(&r.hits));
     }
-    let _ = writeln!(o, "# TYPE hitechcloud_edge_gzip_variant_total counter\nhitechcloud_edge_gzip_variant_total{{result=\"hit\"}} {}\nhitechcloud_edge_gzip_variant_total{{result=\"miss\"}} {}", l(&crate::gzip::VARIANT_HITS), l(&crate::gzip::VARIANT_MISSES));
+    // name kept from 1.4 (dashboards): the variant cache now holds every coding
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_gzip_variant_total counter\nhitechcloud_edge_gzip_variant_total{{result=\"hit\"}} {}\nhitechcloud_edge_gzip_variant_total{{result=\"miss\"}} {}", l(&crate::compress::VARIANT_HITS), l(&crate::compress::VARIANT_MISSES));
+    let _ = writeln!(o, "# TYPE hitechcloud_edge_compressed_responses_total counter");
+    for c in crate::compress::Coding::ALL {
+        let _ = writeln!(o, "hitechcloud_edge_compressed_responses_total{{coding=\"{}\"}} {}", c.token(), l(&crate::compress::COMPRESSED[c as usize]));
+    }
     crate::h3::prometheus(&mut o);
     let (cpu, rss, fds) = proc_self();
     let _ = writeln!(o, "# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total {cpu}");

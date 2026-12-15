@@ -75,6 +75,10 @@ compatibility only (listed by `-t --stats`). Directives of compiled-in modules a
 | `limit_except <method>… { allow …; deny …; }` | loc | — | Rules applied to methods not listed (`GET` implies `HEAD`). |
 | `auth_basic <realm> \| off;` | http, server, loc, if | `off` | HTTP basic authentication (checked after `allow`/`deny`). |
 | `auth_basic_user_file <file>;` | http, server, loc, if | — | htpasswd file: `$apr1$`, bcrypt `$2y$`/`$2b$`/`$2a$`, `{SHA}`, `{PLAIN}`. Re-read when it changes. |
+| `auth_request <uri> \| off;` | http, server, loc | — | Sub-request that decides access: 2xx allowed, 401 (with its `WWW-Authenticate`) and 403 passed on, anything else 500. Since 1.5.0. See [Authentication](auth.md#auth_request). |
+| `auth_request_set $<var> <value>;` | http, server, loc | — | Set a variable from the sub-request's result (`$upstream_http_*`, `$upstream_status`). Since 1.5.0. |
+| `forward_auth <url> [copy_headers=…] [cache=…] [cache_key=…] [timeout=…] \| off;` | http, server, loc | — | External authentication service; its denial (redirect, 401…) goes back to the client. Module `http.auth.forward`, since 1.5.0. See [Authentication](auth.md#forward_auth-module-httpauthforward). |
+| `auth_jwt <realm> [token=…] \| off;` and `auth_jwt_key_file`, `auth_jwt_key_url`, `auth_jwt_algorithms`, `auth_jwt_issuer`, `auth_jwt_audience`, `auth_jwt_leeway`, `auth_jwt_claim_set`, `auth_jwt_claim_header` | http, server, loc | — | JSON Web Token validation (HS/RS/PS/ES/EdDSA, JWKS with rotation, claims to variables/headers). Module `http.auth.jwt`, since 1.5.0. See [Authentication](auth.md#jwt-module-httpauthjwt). |
 
 ## Real client address
 
@@ -90,7 +94,7 @@ The three directives are read from the server if it has any, otherwise from `htt
 
 | Directive | Context | Default | Description |
 |---|---|---|---|
-| `proxy_pass http[s]://<host or upstream>[:port][/uri];` | loc, if | — | Forward to an upstream. |
+| `proxy_pass http[s]://<host or upstream>[:port][/uri];` / `proxy_pass http://unix:<path>:[/uri];` | loc, if | — | Forward to an upstream; the `unix:` form connects to a unix domain socket (since 1.5.0). |
 | `proxy_set_header <name> <value>;` | http, server, loc, if | `Host $proxy_host`, `Connection close` | Set or replace a request header (empty value = not sent). |
 | `proxy_pass_request_headers on \| off;` | http, server, loc | `on` | Pass the client's headers. |
 | `proxy_hide_header <name>;` | http, server, loc | `Date Server X-Pad X-Accel-*` | Hide an upstream response header. |
@@ -111,6 +115,9 @@ The three directives are read from the server if it has any, otherwise from `htt
 | `proxy_ssl_trusted_certificate <file.pem>;` | http, server, loc | system trust store | CA certificates used for the verification instead of the system store. |
 | `proxy_ssl_name <name>;` | http, server, loc | host of `proxy_pass` | Name sent as SNI and verified. No variables. |
 | `proxy_ssl_trusted_public_key <file.pem>…;` | http, server, loc | — | Accept only these raw public keys (RFC 7250, TLS 1.3) from the upstream; replaces the chain verification. |
+| `proxy_cookie_domain off \| <domain> <replacement>;` | http, server, loc | — | Rewrite the `Domain` attribute of upstream `Set-Cookie` (case-insensitive, leading dot ignored; `~regex` with `$1`…). Since 1.5.0. |
+| `proxy_cookie_path off \| <path> <replacement>;` | http, server, loc | — | Replace a `Path` prefix (`~`/`~*` regex on the whole value). Since 1.5.0. |
+| `proxy_cookie_flags off \| <name \| ~regex \| ~> [secure] [httponly] [samesite=strict\|lax\|none] [nosecure] [nohttponly] [nosamesite];` | http, server, loc | — | Add, change or remove cookie flags; `~` alone matches every cookie. The first matching directive applies; a level without its own lines inherits them. Since 1.5.0. |
 | `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | See [Cache](#cache). |
 
 Other `proxy_ssl_*` directives (`proxy_ssl_certificate`, `proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) are
@@ -121,7 +128,7 @@ accepted, no effect.
 | Directive | Context | Default | Description |
 |---|---|---|---|
 | `upstream <name> { }` | http | — | Group of peers. |
-| `server <addr>[:port] [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` caps active requests (`0` = none); `slow_start` ramps the weight up after the peer comes back; `resolve` (host names only) re-resolves the name every `resolver_interval`, each address becomes a peer. Other parameters are rejected. See [Configuration](configuration.md#upstreams-and-load-balancing). |
+| `server <addr>[:port] \| unix:<path> [weight=N] [max_fails=N] [fail_timeout=T] [max_conns=N] [slow_start=T] [backup] [down] [resolve];` | upstream | `weight=1 max_fails=1 fail_timeout=10s` | Peer. `weight` 1–10000; `max_conns` caps active requests (`0` = none); `slow_start` ramps the weight up after the peer comes back; `resolve` (host names only) re-resolves the name every `resolver_interval`, each address becomes a peer. Other parameters are rejected. `unix:/path` (or `unix:@abstract`) is a unix domain socket peer (since 1.5.0; shown as `unix:/path` in `$upstream_addr`). See [Configuration](configuration.md#upstreams-and-load-balancing). |
 | (no method) | upstream | smooth weighted round-robin | Default method. Only one method per block (`load balancing method redefined`). See [Configuration](configuration.md#load-balancing-methods). |
 | `least_conn;` | upstream | — | Fewest active requests / weight; ties rotate (smooth weighted round-robin). |
 | `ip_hash;` | upstream | — | Client address hash (first three IPv4 octets, whole IPv6 address). |
@@ -162,8 +169,15 @@ accepted, no effect.
 | `charset <name> \| off;` | http, server, loc, if | `off` | Append `; charset=` to `charset_types` responses. |
 | `charset_types <mime>…;` | http, server, loc | `text/html text/xml text/plain text/vnd.wap.wml application/javascript application/rss+xml` | Types that get the charset. |
 | `stub_status;` | loc | — | Plain-text counters (active connections, accepts, requests). |
+| `autoindex on \| off;` | http, server, loc | `off` | Directory listing when no `index` file exists. Since 1.5.0. See [Compression and listings](compression.md#directory-listings-autoindex). |
+| `autoindex_format html \| json;` | http, server, loc | `html` | Listing format. |
+| `autoindex_exact_size on \| off;` | http, server, loc | `on` | Sizes in bytes or rounded (`1.2K`). |
+| `autoindex_localtime on \| off;` | http, server, loc | `off` | Dates in local time instead of UTC. |
+| `precompressed off \| <br \| zstd \| gzip>…;` | http, server, loc | `off` | Serve `<file>.br` / `.zst` / `.gz` when the client accepts the coding. Since 1.5.0. See [Compression](compression.md#precompressed-files). |
+| `gzip_static`, `brotli_static`, `zstd_static on \| off \| always;` | http, server, loc | `off` | Classic forms of `precompressed` for one coding. Since 1.5.0. |
 
-Static responses support `GET`, `HEAD` and `POST`, single-range `Range` requests, `ETag`/`Last-Modified` and 304.
+Static responses support `GET`, `HEAD` and `POST`, single-range `Range` requests, `ETag`/`Last-Modified`, 304,
+`If-Match`/`If-Unmodified-Since` (412) and `If-Range` (since 1.5.0).
 
 ## Response headers and body filters
 
@@ -175,19 +189,19 @@ Static responses support `GET`, `HEAD` and `POST`, single-range `Range` requests
 | `cors <origin>… [credentials] [methods=…] [headers=…] [expose=…] [max_age=…];` | http, server, loc | — | CORS: preflight answered by the edge, `Access-Control-*` for allowed origins. Since 1.5.0. |
 | `security_headers [strict] [hsts=<s>\|off] [hsts_subdomains] [hsts_preload];` | http, server, loc | — | `nosniff`, `Referrer-Policy`, `X-Frame-Options`, HSTS on HTTPS (+ COOP, Permissions-Policy with `strict`). Since 1.5.0. |
 | `alt_svc auto \| off \| "<value>";` | http, server, loc | `off` | `Alt-Svc` header advertising HTTP/3 (`auto`: port of `listen … quic`). Since 1.5.0. |
-| `gzip on \| off;` | http, server, loc, if | `off` | Compress responses (gzip only) with status 200/403/404. |
-| `gzip_types <mime>… \| *;` | http, server, loc | `text/html` | Types to compress (`text/html` is always included). |
-| `gzip_comp_level <1-9>;` | http, server, loc | `1` | Compression level. |
-| `gzip_min_length <bytes>;` | http, server, loc | `20` | Minimum `Content-Length`. |
-| `gzip_proxied off \| any …;` | http, server, loc | `off` | Requests with `Via` are compressed only with `any`. |
-| `gzip_vary on \| off;` | http, server, loc | `off` | Add `Vary: Accept-Encoding`. |
+| `gzip`, `brotli`, `zstd on \| off;` | http, server, loc, if | `off` | Compress responses with status 200/403/404 (brotli and zstd since 1.5.0); the coding is negotiated from `Accept-Encoding`. See [Compression](compression.md). |
+| `gzip_types`, `brotli_types`, `zstd_types <mime>… \| *;` | http, server, loc | `text/html` | Types to compress (`text/html` is always included). |
+| `gzip_comp_level <1-9>;`, `brotli_comp_level <0-11>;`, `zstd_comp_level <1-19>;` | http, server, loc | `1`, `6`, `3` | Compression level. |
+| `gzip_min_length`, `brotli_min_length`, `zstd_min_length <bytes>;` | http, server, loc | `20` | Minimum `Content-Length`. |
+| `gzip_proxied off \| any …;` | http, server, loc | `off` | Requests with `Via` are compressed only with `any` (every coding). |
+| `gzip_vary on \| off;` | http, server, loc | `off` | Add `Vary: Accept-Encoding` (always added when brotli or zstd is enabled). |
 | `sub_filter <string> <replacement>;` | http, server, loc | — | Case-insensitive literal replacement in response bodies (not encoded). |
 | `sub_filter_once on \| off;` | http, server, loc | `on` | Replace only the first occurrence of each string. |
 | `sub_filter_types <mime>…;` | http, server, loc | `text/html` | Types processed by `sub_filter`. |
 | `sub_filter_last_modified on \| off;` | http, server, loc | `off` | Keep `Last-Modified` (otherwise removed and `ETag` made weak). |
 
-Every response carries `Server: hitechcloud-edge` (no version) and `Date`. Gzip-compressed static files are kept in a
-64 MiB in-memory cache (variants up to 2 MiB) so each file is compressed once per modification.
+Every response carries `Server: hitechcloud-edge` (no version) and `Date`. Compressed variants of static files are
+kept in a 64 MiB in-memory cache (variants up to 2 MiB) so each file is compressed once per modification.
 
 ## Cache
 
@@ -243,6 +257,17 @@ See [Logging](logging.md).
 |---|---|---|---|
 | `log_format <name> [escape=default \| json \| none] <string>…;` | http | `combined` predefined | Access log format. |
 | `access_log <path> [<format>] [if=<condition>] \| off;` | http, server, loc, if | `/var/log/hitechcloud-edge/access.log combined` | Access log file (variables allowed in the path); buffered parameters (`buffer=`, `flush=`, `gzip`) are accepted, no effect. |
+
+## OpenTelemetry
+
+| Directive | Context | Default | Description |
+|---|---|---|---|
+| `otel_exporter <url> [protocol=http\|grpc] [interval=…] [batch_size=…] [queue=…] [timeout=…] [header=…] [metrics=on] [metrics_interval=…];` | http | — | OTLP exporter for spans (and metrics). Since 1.5.0. See [OpenTelemetry](opentelemetry.md). |
+| `otel_service_name <name>;` / `otel_resource_attr <key> <value>;` | http | `hitechcloud-edge` | Resource attributes. |
+| `otel_trace on \| off \| <template>;` | http, server, loc | `off` | Trace requests of this scope. |
+| `otel_trace_context ignore \| extract \| inject \| propagate;` | http, server, loc | `ignore` | W3C `traceparent` from the client / to upstreams. |
+| `otel_sample_ratio <0..1>;` | http, server, loc | `1` | Sampling of new traces (continued traces follow the client's flag). |
+| `otel_span_name <template>;` / `otel_span_attr <key> <template>;` | http, server, loc | `<METHOD> <location>` | Span name and extra attributes. |
 
 ## TLS
 

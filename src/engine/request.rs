@@ -118,6 +118,8 @@ pub struct Ctx {
     pub prebody: Option<bytes::Bytes>,
     /// Static file identity (path|mtime|size) for the compressed-variant cache.
     pub static_key: Option<String>,
+    /// OpenTelemetry trace of this request (`otel_trace`).
+    pub otel: Option<Box<crate::otel::Trace>>,
     orig_uri: String,
     orig_args: String,
 }
@@ -161,6 +163,7 @@ impl Ctx {
             waf: None,
             prebody: None,
             static_key: None,
+            otel: None,
             orig_uri: String::new(),
             orig_args: String::new(),
         };
@@ -233,6 +236,8 @@ impl Ctx {
             }
             "uri" | "document_uri" => self.uri.clone(),
             "request_uri" => self.req.request_uri.clone(),
+            "otel_trace_id" | "otel_span_id" | "otel_parent_id" | "otel_parent_sampled" => crate::otel::var(self, name).unwrap_or_default(),
+            "edge_accept_encoding" => crate::compress::best_accepted(self.req.header("accept-encoding")).to_string(),
             "args" | "query_string" => self.args.clone(),
             "is_args" => {
                 if self.args.is_empty() {

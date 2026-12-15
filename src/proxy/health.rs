@@ -98,14 +98,25 @@ impl HealthCheck {
 
     /// One check of `addr`: TCP connect, or an HTTP GET with the expected status (and body text).
     pub async fn probe(&self, addr: SocketAddr) -> bool {
+        #[cfg(unix)]
+        if let Some(path) = super::upstream::unix_path(&addr) {
+            let probe = async {
+                let Ok(s) = tokio::net::UnixStream::connect(&path).await else { return false };
+                self.probe_inner(s, "localhost".into()).await
+            };
+            return tokio::time::timeout(self.timeout, probe).await.unwrap_or(false);
+        }
         let addr = SocketAddr::new(addr.ip(), self.port.unwrap_or(addr.port()));
-        tokio::time::timeout(self.timeout, self.probe_inner(addr)).await.unwrap_or(false)
+        let probe = async {
+            let Ok(s) = tokio::net::TcpStream::connect(addr).await else { return false };
+            self.probe_inner(s, addr.to_string()).await
+        };
+        tokio::time::timeout(self.timeout, probe).await.unwrap_or(false)
     }
 
-    async fn probe_inner(&self, addr: SocketAddr) -> bool {
-        let Ok(mut s) = tokio::net::TcpStream::connect(addr).await else { return false };
+    async fn probe_inner<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(&self, mut s: S, default_host: String) -> bool {
         let Some(uri) = &self.uri else { return true };
-        let host = self.host.clone().unwrap_or_else(|| addr.to_string());
+        let host = self.host.clone().unwrap_or(default_host);
         let req = format!("GET {uri} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: hitechcloud-edge-health-check\r\nAccept: */*\r\nConnection: close\r\n\r\n");
         if s.write_all(req.as_bytes()).await.is_err() {
             return false;
@@ -157,7 +168,7 @@ pub fn record(u: &Upstream, p: &Peer, ok: bool) {
         if !p.healthy.load(Ordering::Relaxed) && n >= h.passes {
             p.healthy.store(true, Ordering::Relaxed);
             p.mark_recovered();
-            log::info!("upstream \"{}\": peer {} is healthy again", u.name, p.addr);
+            log::info!("upstream \"{}\": peer {} is healthy again", u.name, p.label());
         }
     } else {
         p.checks_failed.fetch_add(1, Ordering::Relaxed);
@@ -165,7 +176,7 @@ pub fn record(u: &Upstream, p: &Peer, ok: bool) {
         let n = p.check_fails.fetch_add(1, Ordering::Relaxed) + 1;
         if p.healthy.load(Ordering::Relaxed) && n >= h.fails {
             p.healthy.store(false, Ordering::Relaxed);
-            log::warn!("upstream \"{}\": peer {} failed {n} health checks: marked unhealthy", u.name, p.addr);
+            log::warn!("upstream \"{}\": peer {} failed {n} health checks: marked unhealthy", u.name, p.label());
         }
     }
 }

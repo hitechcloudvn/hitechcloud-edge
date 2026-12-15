@@ -266,6 +266,10 @@ upstream app {
   [resolve]`; mặc định `weight=1`, `max_fails=1`, `fail_timeout=10s`, cổng 80. Tên host được phân giải một lần khi
   nạp cấu hình, trừ khi có tham số `resolve` (xem [Phân giải lại tên host](#phân-giải-lại-tên-host-resolve)). Các
   tham số khác bị từ chối.
+- `server unix:/run/app.sock;` (từ 1.5.0) là peer lắng nghe trên unix domain socket (`unix:@name` cho namespace
+  trừu tượng của Linux); nhận cùng các tham số trừ `resolve`, health check hoạt động với nó, và hiện là
+  `unix:/run/app.sock` trong `$upstream_addr`, log và metrics. Một socket đơn lẻ cũng viết thẳng được:
+  `proxy_pass http://unix:/run/app.sock:/prefix/;` (dấu hai chấm kết thúc đường dẫn).
 
 | Tham số | Ý nghĩa |
 |---|---|

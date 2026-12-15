@@ -106,6 +106,11 @@ pub struct Peer {
 }
 
 impl Peer {
+    /// `ip:port` or `unix:/path`.
+    pub fn label(&self) -> String {
+        label(&self.addr)
+    }
+
     /// Selectable: not `down`, passing health checks, not within a passive fail_timeout, below max_conns.
     pub fn usable(&self) -> bool {
         self.available() && self.has_capacity()
@@ -502,9 +507,48 @@ fn with_port(addr: &str) -> String {
     }
 }
 
-/// "127.0.0.1:8081", "[::1]:3200", "localhost:80" (resolved once at load, like the classic server).
+/// Unix-domain socket peers (`server unix:/path`, `proxy_pass http://unix:/path:`) keep a stand-in IP address so
+/// the selection, retry and metrics code stays address based: an address of the discard-only prefix 100::/64
+/// (RFC 6666) derived from the path. This table maps it back to the path.
+fn unix_table() -> &'static std::sync::RwLock<HashMap<SocketAddr, String>> {
+    static T: std::sync::OnceLock<std::sync::RwLock<HashMap<SocketAddr, String>>> = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+/// Stand-in address of the unix socket `path`.
+pub fn unix_addr(path: &str) -> SocketAddr {
+    let h = fnv64(path.as_bytes());
+    let ip = std::net::Ipv6Addr::new(0x100, 0, 0, 0, (h >> 48) as u16, (h >> 32) as u16, (h >> 16) as u16, h as u16);
+    let a = SocketAddr::new(ip.into(), 0);
+    unix_table().write().unwrap_or_else(|e| e.into_inner()).insert(a, path.to_string());
+    a
+}
+
+/// Socket path of a stand-in address (None for network peers).
+pub fn unix_path(a: &SocketAddr) -> Option<String> {
+    if !matches!(a.ip(), std::net::IpAddr::V6(v) if v.segments()[..4] == [0x100, 0, 0, 0]) {
+        return None;
+    }
+    unix_table().read().unwrap_or_else(|e| e.into_inner()).get(a).cloned()
+}
+
+/// `$upstream_addr` / logs / metrics form of a peer address: `unix:/path` or `ip:port`.
+pub fn label(a: &SocketAddr) -> String {
+    match unix_path(a) {
+        Some(p) => format!("unix:{p}"),
+        None => a.to_string(),
+    }
+}
+
+/// "127.0.0.1:8081", "[::1]:3200", "localhost:80" (resolved once at load, like the classic server), "unix:/path".
 fn resolve(addr: &str) -> Result<Vec<SocketAddr>, String> {
     use std::net::ToSocketAddrs;
+    if let Some(path) = addr.strip_prefix("unix:") {
+        if !path.starts_with('/') && !path.starts_with('@') || path.len() > 107 {
+            return Err(format!("invalid unix socket path \"{path}\""));
+        }
+        return Ok(vec![unix_addr(path)]);
+    }
     with_port(addr).to_socket_addrs().map(|i| i.collect()).map_err(|e| format!("host not found in upstream \"{addr}\": {e}"))
 }
 
@@ -586,6 +630,9 @@ impl Upstream {
                         } else if !p.parse(o, &at)? {
                             return Err(format!("invalid parameter \"{o}\" in {at}"));
                         }
+                    }
+                    if dns && a.starts_with("unix:") {
+                        return Err(format!("\"resolve\" cannot be used with a unix socket in {at}"));
                     }
                     if dns {
                         if a.parse::<SocketAddr>().is_ok() || with_port(a).parse::<SocketAddr>().is_ok() {

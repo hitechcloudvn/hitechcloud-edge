@@ -313,7 +313,14 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
                 return Ok(Outcome::Internal(format!("{uri}{i}")));
             }
         }
-        return Ok(Outcome::Status(if file_kind(&path) == Some(true) { 403 } else { 404 }));
+        let is_dir = file_kind(&path) == Some(true);
+        if is_dir && scope.first(ctx, "autoindex").and_then(|d| d.arg(0)) == Some("on") {
+            if ctx.method == "POST" {
+                return Ok(Outcome::Status(405));
+            }
+            return crate::autoindex::serve(ctx, scope, session, &path).await;
+        }
+        return Ok(Outcome::Status(if is_dir { 403 } else { 404 }));
     }
     let meta = match tokio::fs::metadata(&path).await {
         Ok(m) => m,
@@ -327,20 +334,46 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
     if ctx.method == "POST" {
         return Ok(Outcome::Status(405));
     }
+    // precompressed variants (`precompressed`, `gzip_static`, `brotli_static`, `zstd_static`): a sibling file
+    // `<file>.br` / `.zst` / `.gz` is sent instead when the client accepts its coding (not for range requests).
+    let pre = precompressed_codings(ctx, scope);
+    let (path, meta, encoding) = match pick_precompressed(ctx, &pre, &path).await {
+        Some((p, m, c)) => (p, m, Some(c)),
+        None => (path, meta, None),
+    };
+    let type_path = encoding.map(|_| ctx.request_filename.clone()).unwrap_or_else(|| path.clone());
     let len = meta.len();
     let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let secs = mtime.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let etag = format!("\"{secs:x}-{len:x}\"");
     let lm = httpdate::fmt_http_date(mtime);
-    let not_modified = match (ctx.req.header("if-none-match"), ctx.req.header("if-modified-since")) {
-        (Some(inm), _) => inm.split(',').any(|t| t.trim() == etag || t.trim() == "*"),
-        (None, Some(ims)) => httpdate::parse_http_date(ims)
-            .map(|t| t >= mtime - Duration::from_nanos(mtime.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0)))
-            .unwrap_or(false),
+    let whole_secs = |t: SystemTime| t - Duration::from_nanos(t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0));
+    // RFC 9110 §13.2.2: If-Match, then If-Unmodified-Since (when no If-Match) → 412
+    let failed = match (ctx.req.header("if-match"), ctx.req.header("if-unmodified-since")) {
+        (Some(im), _) => !im.split(',').any(|t| t.trim() == "*" || t.trim() == etag),
+        (None, Some(ius)) => httpdate::parse_http_date(ius).is_ok_and(|t| whole_secs(mtime) > t),
         _ => false,
     };
-    // Single byte range.
-    let range = ctx.req.header("range").and_then(|r| r.strip_prefix("bytes=")).filter(|r| !r.contains(',')).and_then(|r| {
+    if failed {
+        return Ok(Outcome::Status(412));
+    }
+    let not_modified = match (ctx.req.header("if-none-match"), ctx.req.header("if-modified-since")) {
+        (Some(inm), _) => inm.split(',').any(|t| {
+            let t = t.trim();
+            t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag
+        }),
+        (None, Some(ims)) => httpdate::parse_http_date(ims).map(|t| t >= whole_secs(mtime)).unwrap_or(false),
+        _ => false,
+    };
+    // If-Range: the range applies only while the representation is unchanged (strong ETag or exact date).
+    let if_range_ok = match ctx.req.header("if-range").map(str::trim) {
+        None => true,
+        Some(v) if v.starts_with('"') => v == etag,
+        Some(v) if v.starts_with("W/") => false,
+        Some(v) => httpdate::parse_http_date(v).is_ok_and(|t| t == whole_secs(mtime)),
+    };
+    let range_header = ctx.req.header("range").filter(|_| if_range_ok && encoding.is_none());
+    let range = range_header.and_then(|r| r.strip_prefix("bytes=")).filter(|r| !r.contains(',')).and_then(|r| {
         let (a, b) = r.split_once('-')?;
         if a.is_empty() {
             let n: u64 = b.parse().ok()?;
@@ -351,7 +384,7 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
             (a <= b).then_some((a, b))
         }
     });
-    if ctx.req.header("range").is_some() && range.is_none() && len > 0 && ctx.req.header("range").is_some_and(|r| r.starts_with("bytes=") && !r.contains(',')) {
+    if range_header.is_some() && range.is_none() && len > 0 && range_header.is_some_and(|r| r.starts_with("bytes=") && !r.contains(',')) {
         let mut resp = ResponseHeader::build(416, None)?;
         resp.insert_header("Content-Range", format!("bytes */{len}"))?;
         resp.insert_header("Content-Length", "0")?;
@@ -367,10 +400,16 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
         200
     };
     let mut resp = ResponseHeader::build(status, None)?;
-    resp.insert_header("Content-Type", mime(ctx, scope, &path))?;
+    resp.insert_header("Content-Type", mime(ctx, scope, &type_path))?;
     resp.insert_header("Last-Modified", lm)?;
     resp.insert_header("ETag", etag)?;
-    if status != 304 {
+    if let Some(c) = encoding {
+        resp.insert_header("Content-Encoding", c.token())?;
+    }
+    if !pre.is_empty() {
+        resp.append_header("Vary", "Accept-Encoding")?;
+    }
+    if status != 304 && encoding.is_none() {
         resp.insert_header("Accept-Ranges", "bytes")?;
     }
     let (start, count) = match range {
@@ -384,7 +423,7 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
         resp.insert_header("Content-Length", count.to_string())?;
     }
     apply_expires(ctx, scope, &mut resp);
-    ctx.static_key = (status == 200).then(|| format!("{}|{secs}|{len}", path));
+    ctx.static_key = (status == 200 && encoding.is_none()).then(|| format!("{}|{secs}|{len}", path));
     finish_headers(ctx, scope, &mut resp);
     let head = ctx.method == "HEAD" || status == 304;
     session.write_response_header(Box::new(resp), head || count == 0).await?;
@@ -410,7 +449,61 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
     Ok(Outcome::Done)
 }
 
-/// Content phase for scopes without proxy_pass: FastCGI or static.
+/// Codings whose precompressed files may be served here, in preference order, and whether the client's
+/// Accept-Encoding is ignored (`*_static always`).
+fn precompressed_codings(ctx: &mut Ctx, scope: &Scope) -> Vec<(crate::compress::Coding, bool)> {
+    use crate::compress::Coding;
+    let mut v: Vec<(Coding, bool)> = Vec::new();
+    if let Some(d) = scope.first(ctx, "precompressed") {
+        for a in &d.args {
+            if let Some(c) = Coding::ALL.into_iter().find(|c| c.token() == a.as_str() || (a == "zst" && *c == Coding::Zstd)) {
+                v.push((c, false));
+            }
+        }
+    }
+    for (name, c) in [("brotli_static", Coding::Br), ("zstd_static", Coding::Zstd), ("gzip_static", Coding::Gzip)] {
+        match scope.first(ctx, name).and_then(|d| d.arg(0)) {
+            Some("on") if !v.iter().any(|(x, _)| *x == c) => v.push((c, false)),
+            Some("always") => {
+                v.retain(|(x, _)| *x != c);
+                v.push((c, true));
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// The precompressed sibling to send: the existing file of the coding with the highest q-value (ties: list order).
+async fn pick_precompressed(
+    ctx: &Ctx,
+    codings: &[(crate::compress::Coding, bool)],
+    path: &str,
+) -> Option<(String, std::fs::Metadata, crate::compress::Coding)> {
+    if codings.is_empty() || ctx.req.header("range").is_some() {
+        return None;
+    }
+    let list = crate::compress::parse_accept_encoding(ctx.req.header("accept-encoding").unwrap_or(""));
+    let mut best: Option<(f32, String, std::fs::Metadata, crate::compress::Coding)> = None;
+    for (c, always) in codings {
+        let q = if *always { 1.0 } else { crate::compress::quality(&list, c.token()) };
+        if q <= 0.0 || best.as_ref().is_some_and(|(bq, ..)| q <= *bq) {
+            continue;
+        }
+        let ext = match c {
+            crate::compress::Coding::Br => "br",
+            crate::compress::Coding::Zstd => "zst",
+            crate::compress::Coding::Gzip => "gz",
+        };
+        let p = format!("{path}.{ext}");
+        match tokio::fs::metadata(&p).await {
+            Ok(m) if m.is_file() => best = Some((q, p, m, *c)),
+            _ => {}
+        }
+    }
+    best.map(|(_, p, m, c)| (p, m, c))
+}
+
 pub async fn serve(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Result<Outcome> {
     if scope.chain.last().is_some_and(|l| l.directives.iter().any(|d| d.name == "fastcgi_pass"))
         || scope.if_block.as_ref().is_some_and(|i| i.children().iter().any(|d| d.name == "fastcgi_pass"))

@@ -436,6 +436,11 @@ pub trait Exchange: Send {
     fn set_request_header(&mut self, name: &str, value: &str) {
         let _ = (name, value);
     }
+    /// Sets a request variable (name without `$`), visible to the configuration after the hook (`$name` in
+    /// `proxy_set_header`, `add_header`, log formats…). Added in edge-api 0.1.1.
+    fn set_var(&mut self, name: &str, value: &str) {
+        let _ = (name, value);
+    }
 }
 
 /// Header fields of the response being sent.

@@ -85,12 +85,20 @@ regex captures (`$1`…`$9`, named groups) are available as well.
 | `$msec` | Current time, seconds with milliseconds |
 | `$time_local` | `15/Dec/2026:13:05:42 +0700` (host time zone) |
 | `$time_iso8601` | `2026-12-15T13:05:42+07:00` (host time zone) |
-| `$upstream_addr` | Peer address used |
+| `$upstream_addr` | Peer address used (`unix:/path` for unix sockets) |
 | `$upstream_status` | Upstream status (`502`/`504` on failure) |
 | `$upstream_connect_time`, `$upstream_header_time`, `$upstream_response_time` | Seconds |
 | `$upstream_cache_status` | `HIT`, `MISS`, `EXPIRED`, `UPDATING`, `STALE`, `BYPASS` |
 | `$upstream_http_<name>` | Upstream response header |
 | `$sent_http_<name>` | Response header sent to the client |
-| `$proxy_host`, `$proxy_port` | Host and port written in `proxy_pass` |
+| `$proxy_host`, `$proxy_port` | Host and port written in `proxy_pass` (`localhost` and empty for unix sockets) |
+
+## Compression, authentication, tracing (since 1.5.0)
+
+| Variable | Value |
+|---|---|
+| `$edge_accept_encoding` | Best coding the client accepts: `br`, `zstd`, `gzip` or empty (see [Compression](compression.md#micro-cache-and-encodings)) |
+| `$jwt_claim_<name>` | Top-level claim of a validated JWT; `$jwt_header_alg`, `$jwt_header_kid`, `$jwt_header_typ` (see [Authentication](auth.md#jwt-module-httpauthjwt)) |
+| `$otel_trace_id`, `$otel_span_id`, `$otel_parent_id`, `$otel_parent_sampled` | Trace of the request; empty when not traced (see [OpenTelemetry](opentelemetry.md)) |
 
 GeoIP variables have the names you declare in the `geoip2` block (for example `$geoip2_data_country_code`).

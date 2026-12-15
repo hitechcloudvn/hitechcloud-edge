@@ -295,6 +295,18 @@ pub fn validate(directives: &[crate::conf::parse::Directive]) -> Result<(), Stri
             "proxy_header_timeout" => {
                 d.arg(0).and_then(parse_time).ok_or_else(|| format!("invalid proxy_header_timeout in {}", d.at()))?;
             }
+            "proxy_cookie_domain" | "proxy_cookie_path" | "proxy_cookie_flags" => super::cookie::validate(d)?,
+            "autoindex_format" if !matches!(d.arg(0), Some("html" | "json")) || d.args.len() != 1 => {
+                return Err(format!("invalid value in \"autoindex_format\" (html or json) in {}", d.at()));
+            }
+            "gzip_static" | "brotli_static" | "zstd_static" if !matches!(d.arg(0), Some("on" | "off" | "always")) || d.args.len() != 1 => {
+                return Err(format!("invalid value in \"{}\" (on, off or always) in {}", d.name, d.at()));
+            }
+            "precompressed" => {
+                if d.args.is_empty() || d.args.iter().any(|a| !matches!(a.as_str(), "br" | "zstd" | "zst" | "gzip")) {
+                    return Err(format!("invalid value in \"precompressed\" (br, zstd, gzip) in {}", d.at()));
+                }
+            }
             "proxy_ssl_trusted_public_key" => {
                 if d.args.is_empty() {
                     return Err(format!("proxy_ssl_trusted_public_key without file in {}", d.at()));
@@ -349,9 +361,16 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
     } else {
         return Err(format!("invalid URL prefix in proxy_pass \"{url}\""));
     };
-    let (host, uri_part) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
+    // `http://unix:/path/to.sock:/uri`: the socket path ends at the first ':' after "unix:"
+    let (host, uri_part) = match rest.strip_prefix("unix:") {
+        Some(p) => match p.find(':') {
+            Some(i) => (&rest[..5 + i], &p[i + 1..]),
+            None => (rest, ""),
+        },
+        None => match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        },
     };
     let rt = ctx.rt.clone();
     let upstream = rt.upstreams.get(host)?;
@@ -396,8 +415,13 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         ssl_name: scope.first(ctx, "proxy_ssl_name").and_then(|d| d.arg(0)).map(str::to_string),
         next: NextUpstream::of(scope, ctx, read_timeout),
     };
-    let port = host.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| if tls { "443".into() } else { "80".into() });
-    ctx.vars.insert("proxy_host".into(), host.to_string());
+    let port = if host.starts_with("unix:") {
+        String::new()
+    } else {
+        host.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_else(|| if tls { "443".into() } else { "80".into() })
+    };
+    // classic: a unix socket upstream gets "Host: localhost"
+    ctx.vars.insert("proxy_host".into(), if host.starts_with("unix:") { "localhost".into() } else { host.to_string() });
     ctx.vars.insert("proxy_port".into(), port);
     Ok(Some(t))
 }
@@ -487,6 +511,14 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
             req.append_header(n.clone(), v.as_str()).map_err(|e| e.to_string())?;
         }
     }
+    // OpenTelemetry context injection (otel_trace_context inject / propagate): the edge's CLIENT span is the parent
+    if let Some((tp, ts)) = crate::otel::upstream_traceparent(ctx) {
+        req.remove_header("tracestate");
+        req.insert_header("traceparent", tp).map_err(|e| e.to_string())?;
+        if !ts.is_empty() {
+            req.insert_header("tracestate", ts).map_err(|e| e.to_string())?;
+        }
+    }
     if let Some(cl) = client.headers.get("content-length") {
         req.insert_header("Content-Length", cl.clone()).map_err(|e| e.to_string())?;
     } else if client.headers.get("transfer-encoding").is_some() {
@@ -569,6 +601,7 @@ pub fn upstream_response(ctx: &mut Ctx, scope: &Scope, t: &Target, resp: &mut Re
             let _ = resp.insert_header("Location", v);
         }
     }
+    super::cookie::rewrite(ctx, scope, resp);
     finish_headers(ctx, scope, resp);
 }
 
@@ -625,7 +658,7 @@ pub fn finish_headers(ctx: &mut Ctx, scope: &Scope, resp: &mut ResponseHeader) {
     }
     crate::waf_module::mark(ctx, resp);
     crate::subfilter::mark(ctx, scope, resp);
-    crate::gzip::mark(ctx, scope, resp);
+    crate::compress::mark(ctx, scope, resp);
     ctx.resp.status = status;
     ctx.resp.headers = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
 }
