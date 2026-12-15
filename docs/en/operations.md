@@ -175,6 +175,8 @@ Main metrics (prefix `hitechcloud_edge_`):
 | `upstream_peer_health_checks_total` | `upstream`, `peer`, `result` (`ok`, `failed`) | active health checks |
 | `upstream_peer_header_seconds_sum` / `upstream_peer_header_seconds_count` | `upstream`, `peer` | time to the response header |
 | `upstream_peer_header_seconds_avg`, `upstream_peer_response_seconds_avg` | `upstream`, `peer` | moving averages of the time to header / to last byte (used by `least_time`) |
+| `upstream_retries_total` | `upstream`, `reason` | retries (`proxy_next_upstream`) by reason: `error`, `timeout`, `invalid_header`, `status`, `stale_connection` |
+| `upstream_retries_limited_total` | `upstream`, `limit` | retryable failures stopped by `tries`, `timeout` or `peers` |
 | `cache_requests_total` / `cache_stores_total` / `cache_bytes` | `zone`, `result` | cache |
 | `limit_req_total` | `zone`, `result` (`passed`, `delayed`, `rejected`) | request limits |
 | `limit_conn_rejected_total` | `zone` | connection limits |

@@ -174,6 +174,8 @@ Các metric chính (tiền tố `hitechcloud_edge_`):
 | `upstream_peer_health_checks_total` | `upstream`, `peer`, `result` (`ok`, `failed`) | số lần kiểm tra sức khoẻ chủ động |
 | `upstream_peer_header_seconds_sum` / `upstream_peer_header_seconds_count` | `upstream`, `peer` | thời gian tới header response |
 | `upstream_peer_header_seconds_avg`, `upstream_peer_response_seconds_avg` | `upstream`, `peer` | trung bình trượt của thời gian tới header / tới byte cuối (`least_time` dùng) |
+| `upstream_retries_total` | `upstream`, `reason` | số lần thử lại (`proxy_next_upstream`) theo lý do: `error`, `timeout`, `invalid_header`, `status`, `stale_connection` |
+| `upstream_retries_limited_total` | `upstream`, `limit` | lỗi lẽ ra được thử lại nhưng bị chặn bởi `tries`, `timeout` hoặc `peers` |
 | `cache_requests_total` / `cache_stores_total` / `cache_bytes` | `zone`, `result` | cache |
 | `limit_req_total` | `zone`, `result` (`passed`, `delayed`, `rejected`) | giới hạn request |
 | `limit_conn_rejected_total` | `zone` | giới hạn kết nối |

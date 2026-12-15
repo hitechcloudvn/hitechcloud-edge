@@ -37,8 +37,11 @@ CI chạy đúng các bước này cùng một smoke test (xem [CI/CD và phát 
 - Tài liệu: dùng thuật ngữ trong [Bảng thuật ngữ](docs/vi/glossary.md); ví dụ dùng `example.com` và dải địa chỉ dành
   cho tài liệu; không đưa tên máy, địa chỉ thật, đường dẫn nội bộ hay thông tin bí mật.
 - Commit message: một dòng tóm tắt ngắn (`phần: thay đổi gì`), sau đó là chi tiết nếu cần.
-- Khi gửi đóng góp, bạn đồng ý rằng đóng góp có thể được phân phối theo giấy phép của dự án khi giấy phép đó được
-  chọn (xem mục Giấy phép trong [README](README.vi.md#giấy-phép)).
+- Giấy phép (inbound = outbound): đóng góp được nhận theo giấy phép của dự án, [Apache License 2.0](LICENSE) —
+  như điều 5 của giấy phép, mọi thứ bạn gửi để đưa vào dự án được cấp phép theo các điều khoản đó, không kèm điều
+  kiện nào khác. Chỉ gửi mã do bạn viết hoặc bạn có quyền cấp phép như vậy; mã chép từ nơi khác phải có giấy phép
+  tương thích và được ghi vào [NOTICE](NOTICE). Khuyến khích ký xác nhận commit (`git commit -s`,
+  [Developer Certificate of Origin](https://developercertificate.org/)).
 
 ## Phát hành
 

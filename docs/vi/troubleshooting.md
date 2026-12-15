@@ -68,8 +68,10 @@ hành vi như trước) — xem [Cấu hình](configuration.md#xác-minh-tls-ups
 
 **504 Gateway Timeout.** Upstream không trả lời trong `proxy_read_timeout` / `proxy_header_timeout` (mặc định 60 s
 cho việc đọc). Chỉ tăng thời gian chờ cho các endpoint chậm. Từ 1.4.0, quá thời gian chờ được chuyển sang peer kế
-tiếp (mặc định `proxy_next_upstream error timeout`), nên client có thể phải chờ tối đa một lần timeout cho mỗi peer;
-giới hạn bằng `proxy_next_upstream_tries` / `proxy_next_upstream_timeout`, hoặc đặt `proxy_next_upstream error;`.
+tiếp (mặc định `proxy_next_upstream error timeout`). Từ 1.5.0, mặc định giới hạn tối đa 3 peer và không bắt đầu lần
+thử mới sau một lần `proxy_read_timeout`, nên một lần read timeout không bị chờ hai lần; điều chỉnh bằng
+`proxy_next_upstream_tries` / `proxy_next_upstream_timeout`, hoặc đặt `proxy_next_upstream error;`.
+`hitechcloud_edge_upstream_retries_total` cho biết việc này xảy ra thường xuyên đến đâu.
 
 **413 Request Entity Too Large.** `client_max_body_size` (mặc định 1 MiB). Đặt nó trong server hoặc location.
 

@@ -1,5 +1,23 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
+# hitechcloud-edge v1.5.0 (in development)
+
+**Upgrade note:** retries to the next peer are now limited by default — see "Retries".
+
+- **License**: hitechcloud-edge is now licensed under the Apache License 2.0 (`LICENSE`, `NOTICE` with the
+  third-party components). Packages install both files; the rpm metadata says `Apache-2.0` instead of `NOASSERTION`.
+  CI checks the licenses of every dependency (`cargo deny check licenses`, allow-list in `deny.toml`).
+- **Retries** (`proxy_next_upstream`): the default class stays `error timeout` and `POST`/`PATCH`/`LOCK` are still
+  not resent once sent, but retries no longer multiply load and latency without bound:
+  - `proxy_next_upstream_tries` not set = the number of peers, **at most 3** (before: every peer);
+  - `proxy_next_upstream_timeout` not set = the location's **`proxy_read_timeout`** (before: unlimited): no new
+    attempt starts after one read timeout, so a slow group is answered 504 instead of being waited on peer by peer;
+  - `0` keeps its meaning (unlimited); `proxy_next_upstream_tries 0; proxy_next_upstream_timeout 0;` restores the
+    1.4 behaviour;
+  - metrics `hitechcloud_edge_upstream_retries_total{upstream,reason}` (`error`, `timeout`, `invalid_header`,
+    `status`, `stale_connection`) and `hitechcloud_edge_upstream_retries_limited_total{upstream,limit}` (`tries`,
+    `timeout`, `peers`).
+
 # hitechcloud-edge v1.4.1
 
 Release-pipeline fix; the code is the same as v1.4.0. The v1.4.0 release was published by hand after its publish job failed (the image build record artifact could not be extracted), so its packages carry no build provenance attestation. v1.4.1 is the complete release: packages with SHA256SUMS and attestations, the signed and attested container image, and the Helm chart. Use v1.4.1 instead of v1.4.0. The v1.4.0 notes follow.

@@ -99,8 +99,8 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_header_timeout <time>;` | http, server, loc | — | Tổng thời gian nhận header response của upstream sau khi đã gửi request (upstream HTTP/1); → 504. |
 | `proxy_intercept_errors on \| off;` | http, server, loc | `off` | Để `error_page` xử lý lỗi của upstream (đường proxy có đệm). |
 | `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Những lỗi chuyển request sang peer kế tiếp. `POST`/`PATCH`/`LOCK` đã gửi chỉ được thử lại khi có `non_idempotent`; bất kỳ `http_*` nào cũng khiến body request được đệm. Từ 1.4.0 (trước đó: cố định, không thử lại khi quá thời gian chờ). Xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream). |
-| `proxy_next_upstream_tries <n>;` | http, server, loc | `0` | Số lần thử tối đa, tính cả lần đầu (`0` = không giới hạn; không bao giờ quá 16). |
-| `proxy_next_upstream_timeout <time>;` | http, server, loc | `0` | Thời gian tối đa dành cho việc thử lại (`0` = không giới hạn). |
+| `proxy_next_upstream_tries <n>;` | http, server, loc | bằng số peer, tối đa `3` | Số lần thử tối đa, tính cả lần đầu (`0` = mỗi peer một lần; không bao giờ quá 16). Mặc định từ 1.5.0 (trước đó: không giới hạn). |
+| `proxy_next_upstream_timeout <time>;` | http, server, loc | `proxy_read_timeout` | Không bắt đầu lần thử mới sau khoảng thời gian này kể từ lần thử đầu (`0` = không giới hạn). Mặc định từ 1.5.0 (trước đó: không giới hạn). |
 | `proxy_buffering on \| off;` | http, server, loc | `on` | Chấp nhận, chưa có tác dụng (đường proxy có đệm được chọn do WAF, chặn lỗi hoặc cache). |
 | `proxy_ssl_sigalgs <list>;` | http, server, loc | mặc định của backend | Thuật toán chữ ký đề xuất với upstream TLS, ví dụ `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
 | `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Giống `proxy_ssl_sigalgs` (các lệnh khác bị từ chối). |

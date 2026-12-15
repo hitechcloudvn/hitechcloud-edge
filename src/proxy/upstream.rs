@@ -413,6 +413,67 @@ pub struct Upstream {
     pub keepalive_requests: u32,
     pub keepalive_time: Duration,
     conns: Mutex<HashMap<(SocketAddr, SystemTime), ConnUse>>,
+    /// Retries of this group by reason, and retries the limits stopped (metrics).
+    pub retries: RetryStats,
+}
+
+/// Why a request was passed to another attempt (`hitechcloud_edge_upstream_retries_total{reason}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryReason {
+    Error,
+    Timeout,
+    InvalidHeader,
+    /// a status listed in `proxy_next_upstream` (http_502 …)
+    Status,
+    /// a pooled keepalive connection the peer had already closed (same peer, new connection)
+    StaleConnection,
+}
+
+impl RetryReason {
+    pub const ALL: [RetryReason; 5] = [RetryReason::Error, RetryReason::Timeout, RetryReason::InvalidHeader, RetryReason::Status, RetryReason::StaleConnection];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RetryReason::Error => "error",
+            RetryReason::Timeout => "timeout",
+            RetryReason::InvalidHeader => "invalid_header",
+            RetryReason::Status => "status",
+            RetryReason::StaleConnection => "stale_connection",
+        }
+    }
+
+    pub fn of(f: super::pass::Fail) -> RetryReason {
+        match f {
+            super::pass::Fail::Error => RetryReason::Error,
+            super::pass::Fail::Timeout => RetryReason::Timeout,
+            super::pass::Fail::InvalidHeader => RetryReason::InvalidHeader,
+        }
+    }
+}
+
+/// Retry counters of one upstream group.
+#[derive(Debug, Default)]
+pub struct RetryStats {
+    by_reason: [AtomicU64; 5],
+    limited: [AtomicU64; 3],
+}
+
+impl RetryStats {
+    pub fn retried(&self, r: RetryReason) {
+        self.by_reason[r as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn limited(&self, l: super::pass::Limit) {
+        self.limited[l as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn retries(&self, r: RetryReason) -> u64 {
+        self.by_reason[r as usize].load(Ordering::Relaxed)
+    }
+
+    pub fn limited_count(&self, l: super::pass::Limit) -> u64 {
+        self.limited[l as usize].load(Ordering::Relaxed)
+    }
 }
 
 fn parse_duration(s: &str) -> Option<Duration> {
@@ -611,6 +672,7 @@ impl Upstream {
             keepalive_requests,
             keepalive_time,
             conns: Default::default(),
+            retries: Default::default(),
         };
         u.rebuild(&[]);
         Ok(u)
@@ -707,6 +769,7 @@ impl Upstream {
             keepalive_requests: 1000,
             keepalive_time: Duration::from_secs(3600),
             conns: Default::default(),
+            retries: Default::default(),
         };
         u.rebuild(&[]);
         u

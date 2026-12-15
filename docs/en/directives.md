@@ -99,8 +99,8 @@ The three directives are read from the server if it has any, otherwise from `htt
 | `proxy_header_timeout <time>;` | http, server, loc | — | Total time to receive the upstream response header after the request was sent (HTTP/1 upstreams); → 504. |
 | `proxy_intercept_errors on \| off;` | http, server, loc | `off` | Let `error_page` handle upstream errors (buffered path). |
 | `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Failures that pass the request to the next peer. `POST`/`PATCH`/`LOCK` already sent are retried only with `non_idempotent`; any `http_*` buffers the request body. Since 1.4.0 (before: fixed, timeouts not retried). See [Configuration](configuration.md#retries-proxy_next_upstream). |
-| `proxy_next_upstream_tries <n>;` | http, server, loc | `0` | Maximum attempts, the first one included (`0` = unlimited; never more than 16). |
-| `proxy_next_upstream_timeout <time>;` | http, server, loc | `0` | Maximum time spent on retries (`0` = unlimited). |
+| `proxy_next_upstream_tries <n>;` | http, server, loc | number of peers, at most `3` | Maximum attempts, the first one included (`0` = every peer once; never more than 16). Default since 1.5.0 (before: unlimited). |
+| `proxy_next_upstream_timeout <time>;` | http, server, loc | `proxy_read_timeout` | No new attempt after this time since the first one (`0` = unlimited). Default since 1.5.0 (before: unlimited). |
 | `proxy_buffering on \| off;` | http, server, loc | `on` | Accepted, no effect yet (the buffered path is chosen by WAF, error interception or cache). |
 | `proxy_ssl_sigalgs <list>;` | http, server, loc | backend default | Signature algorithms offered to TLS upstreams, e.g. `ed25519:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:mldsa65`. |
 | `proxy_ssl_conf_command SignatureAlgorithms <list>;` | http, server, loc | — | Same as `proxy_ssl_sigalgs` (other commands are rejected). |

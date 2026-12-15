@@ -1,5 +1,24 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
+# hitechcloud-edge v1.5.0 (đang phát triển)
+
+**Lưu ý nâng cấp:** việc thử lại sang peer kế tiếp nay có giới hạn mặc định — xem "Thử lại".
+
+- **Giấy phép**: hitechcloud-edge nay phát hành theo Apache License 2.0 (`LICENSE`, `NOTICE` liệt kê thành phần bên
+  thứ ba). Các gói cài cả hai file; metadata rpm ghi `Apache-2.0` thay cho `NOASSERTION`. CI kiểm giấy phép của mọi
+  dependency (`cargo deny check licenses`, danh sách cho phép trong `deny.toml`).
+- **Thử lại** (`proxy_next_upstream`): lớp mặc định vẫn là `error timeout` và `POST`/`PATCH`/`LOCK` vẫn không gửi lại
+  sau khi đã gửi, nhưng việc thử lại không còn nhân tải và độ trễ không giới hạn:
+  - không đặt `proxy_next_upstream_tries` = bằng số peer, **tối đa 3** (trước đây: mọi peer);
+  - không đặt `proxy_next_upstream_timeout` = **`proxy_read_timeout`** của location (trước đây: không giới hạn):
+    không bắt đầu lần thử mới sau một lần read timeout, nên nhóm upstream chậm nhận 504 thay vì bị chờ lần lượt từng
+    peer;
+  - `0` giữ nguyên nghĩa (không giới hạn); `proxy_next_upstream_tries 0; proxy_next_upstream_timeout 0;` khôi phục
+    hành vi 1.4;
+  - metrics `hitechcloud_edge_upstream_retries_total{upstream,reason}` (`error`, `timeout`, `invalid_header`,
+    `status`, `stale_connection`) và `hitechcloud_edge_upstream_retries_limited_total{upstream,limit}` (`tries`,
+    `timeout`, `peers`).
+
 # hitechcloud-edge v1.4.1
 
 Sửa quy trình phát hành; mã nguồn giống hệt v1.4.0. Release v1.4.0 được đăng thủ công sau khi job publish lỗi (không giải nén được artifact bản ghi build image), nên các gói của v1.4.0 không có attestation nguồn gốc build. v1.4.1 là bản phát hành đầy đủ: gói kèm SHA256SUMS và attestation, image container có ký và attestation, Helm chart. Hãy dùng v1.4.1 thay cho v1.4.0. Ghi chú của v1.4.0 ở bên dưới.

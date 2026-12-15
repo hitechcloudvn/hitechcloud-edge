@@ -358,9 +358,14 @@ location / {
 - `proxy_next_upstream error | timeout | invalid_header | http_500 | http_502 | http_503 | http_504 | http_403 |
   http_404 | http_429 | non_idempotent | off …;` (http, server, location; default `error timeout`) chooses which
   failures pass the request to the next peer.
-- `proxy_next_upstream_tries N` limits the attempts, the first one included (`0` = unlimited);
-  `proxy_next_upstream_timeout T` limits the time spent on retries (`0` = unlimited). In any case at most 16 attempts
-  are made per request.
+- `proxy_next_upstream_tries N` limits the attempts, the first one included; `0` = every peer once. **Default
+  (since 1.5.0): the number of peers, at most 3** — a request is never sent to more than three peers unless the
+  limit is raised, so a failing group does not multiply the load.
+- `proxy_next_upstream_timeout T` limits the time spent on retries: no new attempt starts once `T` has passed since
+  the first one; `0` = unlimited. **Default (since 1.5.0): the `proxy_read_timeout` of the location** (60 s unless
+  set). Fast failures (connection refused or reset, connect timeout, a listed status) are still retried, but a
+  request that already waited a whole read timeout is answered 504 instead of waiting another one on the next peer.
+- A request is never sent twice to the same peer, and at most 16 attempts are made in any case.
 - Connection failures are always retried (the request has not been sent yet). After the request was sent, `POST`,
   `PATCH` and `LOCK` are retried only with `non_idempotent`.
 - `http_500`, `http_502`, `http_503`, `http_504` and `http_429` also count as a passive failure of the peer
@@ -368,7 +373,17 @@ location / {
 - Listing any `http_*` makes the location buffer the request body, because the status must be seen before answering
   (upgrade/websocket requests excepted). In streaming mode an error after the response has started is never retried;
   request bodies over 64 KiB are not replayed.
-- A reused keepalive connection that the peer had already closed is retried transparently for idempotent methods.
+- A reused keepalive connection that the peer had already closed is retried transparently for idempotent methods
+  (on the same peer, not counted as an attempt).
+- Metrics: `hitechcloud_edge_upstream_retries_total{upstream,reason}` counts retries by reason (`error`, `timeout`,
+  `invalid_header`, `status`, `stale_connection`); `hitechcloud_edge_upstream_retries_limited_total{upstream,limit}`
+  counts the failures that could have been retried but were stopped by `tries`, `timeout` or `peers` (every peer
+  tried). A rising `limited{limit="tries"}` with healthy peers usually means a slow or failing group, not a reason
+  to raise the limit.
+
+> **Note — upgrading from 1.4.x.** Before 1.5.0 `proxy_next_upstream_tries` and `proxy_next_upstream_timeout` had
+> no default limit: a request could be tried on every peer, waiting one full timeout on each. Set
+> `proxy_next_upstream_tries 0; proxy_next_upstream_timeout 0;` to restore that behaviour.
 
 > **Note — upgrading from 1.3.x.** Before 1.4.0 a timeout was not retried (504 at once) and `proxy_next_upstream*`
 > had no effect. The default `timeout` class now passes timeouts to the next peer, like the classic server; set

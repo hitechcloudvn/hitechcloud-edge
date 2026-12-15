@@ -89,7 +89,7 @@ wait "$PID" || true
 
 NAME="hitechcloud-edge-$VERSION-$ARCH-linux-$LIBC"
 mkdir -p "dist/$NAME"
-cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md "dist/$NAME/"
+cp "$BIN" README.md README.vi.md RELEASE_NOTES.md RELEASE_NOTES.vi.md LICENSE NOTICE "dist/$NAME/"
 [ -z "$ING" ] || cp "$ING" "dist/$NAME/"
 cp packaging/hitechcloud-edge.service packaging/hitechcloud-edge-reload packaging/hitechcloud-edge.conf \
   packaging/hitechcloud-edge.env "dist/$NAME/"
