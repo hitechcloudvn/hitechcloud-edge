@@ -21,7 +21,7 @@ directive của những module đã biên dịch vào.
 | Phát hiện | Hành vi ở 1.5 |
 |---|---|
 | tên không biết | cảnh báo `unknown directive "proxy_read_timout" in edge.conf:12 (did you mean "proxy_read_timeout"?); ignored` |
-| directive cổ điển có thay đổi hành vi nhưng chưa được triển khai (`proxy_set_body`, `secure_link`, `ssi`…) | cảnh báo `directive "…" is not implemented in …; ignored` |
+| directive cổ điển có thay đổi hành vi nhưng chưa được triển khai (`proxy_store`, `secure_link`, `ssi`…) | cảnh báo `directive "…" is not implemented in …; ignored` |
 | directive tinh chỉnh cổ điển không có tác dụng ở đây (`sendfile`, `proxy_buffers`, `worker_connections`, `ssl_session_cache`…) | chấp nhận im lặng; `-t --stats` liệt kê là `accepted without effect` |
 | directive của lõi đặt ở cấp không được phép (`listen` trong `location`) | cảnh báo |
 | directive của module đặt sai cấp hoặc sai số tham số | **lỗi** (cấu hình bị từ chối) |

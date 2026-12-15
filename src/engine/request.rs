@@ -122,6 +122,10 @@ pub struct Ctx {
     pub otel: Option<Box<crate::otel::Trace>>,
     /// Per-request storage of modules (edge-api `Exchange::slot`), keyed by module id.
     pub module_slots: Vec<(&'static str, Option<Box<dyn std::any::Any + Send + Sync>>)>,
+    /// `limit_rate` / `proxy_limit_rate` pacing of the response body (set up with the first chunk).
+    pub pacing: Option<crate::limit::Pacing>,
+    /// `X-Accel-Limit-Rate` of the upstream response (when not ignored).
+    pub upstream_limit_rate: Option<u64>,
     orig_uri: String,
     orig_args: String,
 }
@@ -164,6 +168,8 @@ impl Ctx {
             req_edits: Vec::new(),
             waf: None,
             prebody: None,
+            pacing: None,
+            upstream_limit_rate: None,
             static_key: None,
             otel: None,
             module_slots: Vec::new(),

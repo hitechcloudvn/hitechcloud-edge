@@ -29,7 +29,8 @@ tương thích (`-t --stats` liệt kê). Directive của các module đã biên
 | `server { }` | http | — | Server (máy chủ ảo). |
 | `listen <addr>[:port] [ssl] [http2] [quic] [default_server] [proxy_protocol];` | server | `*:80` | Socket lắng nghe. `proxy_protocol`: kết nối phải bắt đầu bằng header PROXY protocol v1/v2 (chỉ TCP). Các tham số khác được chấp nhận, không có tác dụng. Xem [Cấu hình](configuration.md#listen). |
 | `server_name <name>…;` | server | `""` | Tên chính xác, `*.wildcard`, `.domain`, `prefix.*`, `~regex`. Tên đầu tiên là `$server_name`. |
-| `http2 on \| off;` | http, server | `off` | Cung cấp HTTP/2 qua ALPN trên socket TLS. |
+| `http2 on \| off;` | http, server | `off` | Cung cấp HTTP/2 qua ALPN trên socket TLS; trên socket không mã hoá (hoặc `listen … http2`), nhận HTTP/2 prior knowledge (h2c) bên cạnh HTTP/1.1 (từ 1.6.1). |
+| `h2c_upgrade on \| off;` | http, server | `off` | Nhận thêm bắt tay HTTP/1.1 `Upgrade: h2c` trên socket không mã hoá có HTTP/2 (request đầu của kết nối, không có body). Từ 1.6.1. Xem [Cấu hình](configuration.md). |
 | `underscores_in_headers on \| off;` | http, server | `off` | Giữ các header của request có tên chứa `_`. |
 | `ignore_invalid_headers on \| off;` | http, server | `on` | Với `off`, header chứa `_` cũng được giữ. |
 | `client_max_body_size <size>;` | http, server, loc | `1m` | Kích thước body request tối đa (`0` = không giới hạn); lớn hơn → 413. |
@@ -106,6 +107,11 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_send_timeout <time>;` | http, server, loc | `60s` | Thời gian giữa hai lần ghi tới upstream. |
 | `proxy_header_timeout <time>;` | http, server, loc | — | Tổng thời gian nhận header response của upstream sau khi đã gửi request (upstream HTTP/1); → 504. |
 | `proxy_intercept_errors on \| off;` | http, server, loc | `off` | Để `error_page` xử lý lỗi của upstream (đường proxy có đệm). |
+| `proxy_method <method>;` | http, server, loc | method của client | Method của request tới upstream (cho phép biến; rỗng = của client). Từ 1.6.1. |
+| `proxy_set_body <value>;` | http, server, loc | — | Body gửi upstream thay cho body của client (cho phép biến; request đi đường có đệm). Từ 1.6.1. |
+| `proxy_bind <address>[:port] [transparent] \| off;` | http, server, loc | — | Địa chỉ nguồn của kết nối tới upstream (cho phép biến; giá trị rỗng = không bind; `transparent` bind địa chỉ không thuộc máy, cần `CAP_NET_ADMIN`). Từ 1.6.1. |
+| `proxy_ssl_certificate <file>;`, `proxy_ssl_certificate_key <file>;` | http, server, loc | — | Chứng chỉ client trình cho upstream HTTPS (chuỗi PEM và khoá, kiểm khớp khi nạp; cho phép biến). Từ 1.6.1. |
+| `proxy_limit_rate <rate>;` | http, server, loc | `0` | Số byte/giây đọc từ upstream cho một response (`0` = không giới hạn). Từ 1.6.1. |
 | `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Những lỗi chuyển request sang peer kế tiếp. `POST`/`PATCH`/`LOCK` đã gửi chỉ được thử lại khi có `non_idempotent`; bất kỳ `http_*` nào cũng khiến body request được đệm. Từ 1.4.0 (trước đó: cố định, không thử lại khi quá thời gian chờ). Xem [Cấu hình](configuration.md#thử-lại-proxy_next_upstream). |
 | `proxy_next_upstream_tries <n>;` | http, server, loc | bằng số peer, tối đa `3` | Số lần thử tối đa, tính cả lần đầu (`0` = mỗi peer một lần; không bao giờ quá 16). Mặc định từ 1.5.0 (trước đó: không giới hạn). |
 | `proxy_next_upstream_timeout <time>;` | http, server, loc | `proxy_read_timeout` | Không bắt đầu lần thử mới sau khoảng thời gian này kể từ lần thử đầu (`0` = không giới hạn). Mặc định từ 1.5.0 (trước đó: không giới hạn). |
@@ -125,8 +131,8 @@ Ba directive này được đọc từ server nếu server có đặt, nếu kh�
 | `proxy_cookie_flags off \| <name \| ~regex \| ~> [secure] [httponly] [samesite=strict\|lax\|none] [nosecure] [nohttponly] [nosamesite];` | http, server, loc | — | Thêm, đổi hoặc bỏ cờ cookie; `~` đứng một mình khớp mọi cookie. Directive khớp đầu tiên được áp dụng; cấp không có dòng riêng thì thừa kế. Từ 1.5.0. |
 | `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | Xem [Cache](#cache). |
 
-Các directive `proxy_ssl_*` khác (`proxy_ssl_certificate`, `proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) được
-chấp nhận, không có tác dụng.
+Các directive `proxy_ssl_*` khác (`proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) được chấp nhận, không có tác
+dụng. Vẫn chưa hiện thực (cảnh báo khi nạp): `proxy_store`.
 
 ## Khối upstream
 
@@ -151,7 +157,7 @@ chấp nhận, không có tác dụng.
 | `keepalive_requests <n>;` | upstream | `1000` | Số request trên một kết nối upstream; request cuối được gửi kèm `Connection: close` (`0` = không giới hạn). |
 | `keepalive_time <time>;` | upstream | `1h` | Thời gian sống tối đa của một kết nối upstream. |
 | `outlier_detection [consecutive_errors=5] [consecutive_gateway_errors=N] [error_rate=P%] [latency=T] [min_requests=20] [window=10s] [base_ejection=30s] [max_ejection=300s] [max_ejected=50%];` | upstream, s-upstream | tắt | Loại tạm peer lỗi, trả 5xx hoặc chậm; không bao giờ loại cả nhóm. Từ 1.6.0. Xem [Cấu hình](configuration.md). |
-| `circuit_breaker max_requests=N;` | upstream, s-upstream | tắt | Từ chối request mới bằng 503 (stream: đóng phiên) khi nhóm đang có N request. Từ 1.6.0. Xem [Cấu hình](configuration.md). |
+| `circuit_breaker [max_requests=N] [max_pending=N] [max_retries=N];` | upstream, s-upstream | tắt | `max_requests`: từ chối request mới bằng 503 (stream: đóng phiên) khi nhóm đang có N request (1.6.0); `max_pending`: tối đa N request chờ trong `queue` của nhóm, thêm nữa nhận 503; `max_retries`: tối đa N request của nhóm cùng lúc thử lại sang peer khác (1.6.1). Xem [Cấu hình](configuration.md). |
 | `service=<name>` (tham số của `server … resolve`) | upstream | — | Khám phá peer từ bản ghi DNS SRV. Từ 1.6.0. |
 | `zone` | upstream | — | Chấp nhận, không có tác dụng (trạng thái nằm trong từng tiến trình). Mọi directive khác trong `upstream` đều bị từ chối. |
 
@@ -181,8 +187,13 @@ Từ 1.6.0. Xem [gRPC](grpc.md).
 | `grpc_ssl_verify`, `grpc_ssl_trusted_certificate`, `grpc_ssl_name` | http, server, loc | verify `on` | Xác minh upstream `grpcs://`. |
 
 `grpc_buffer_size`, `grpc_socket_keepalive`, `grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`,
-`grpc_ssl_ciphers` được chấp nhận, không tác dụng; `grpc_intercept_errors`, `grpc_bind`, `grpc_ssl_certificate`(`_key`) cảnh
-báo "not implemented".
+`grpc_ssl_ciphers` được chấp nhận, không tác dụng.
+
+| Directive | Ngữ cảnh | Mặc định | Mô tả |
+|---|---|---|---|
+| `grpc_ssl_certificate <file>;`, `grpc_ssl_certificate_key <file>;` | http, server, loc | — | Chứng chỉ client trình cho upstream `grpcs://`. Từ 1.6.1. |
+| `grpc_bind <address>[:port] [transparent] \| off;` | http, server, loc | — | Địa chỉ nguồn của kết nối tới upstream, như `proxy_bind`. Từ 1.6.1. |
+| `grpc_intercept_errors on \| off;` | http, server, loc | `off` | Response upstream có mã HTTP từ 300 trở lên đi qua `error_page`; body request được đọc trước khi gọi (không dùng cho stream hai chiều tương tác). Từ 1.6.1. |
 
 ## File tĩnh
 
@@ -266,6 +277,8 @@ Xem [Giới hạn tốc độ](rate-limiting.md).
 | `limit_conn <zone> <n>;` | http, server, loc, if | — | Áp dụng giới hạn đồng thời. |
 | `limit_conn_status <code>;` | http, server, loc | `503` | Mã trạng thái cho request bị từ chối. |
 | `limit_conn_dry_run on \| off;` | http, server, loc | `off` | Chỉ đếm và ghi log. |
+| `limit_rate <rate>;` | http, server, loc, if | `0` | Số byte/giây gửi cho client của một response (cho phép biến; `set $limit_rate …` và `X-Accel-Limit-Rate` của upstream được ưu tiên). Từ 1.6.1. Xem [Giới hạn tốc độ](rate-limiting.md). |
+| `limit_rate_after <size>;` | http, server, loc, if | `0` | Số byte gửi tốc độ tối đa trước khi `limit_rate` áp dụng. Từ 1.6.1. |
 
 ## WAF
 
@@ -307,6 +320,7 @@ Xem [Log](logging.md).
 | `ssl_protocols <TLSv1.2 \| TLSv1.3>…;` | http, server | `TLSv1.2 TLSv1.3` | Các phiên bản được phép. |
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Kiểm tra chứng chỉ client (mọi giá trị khác `off` và `on` đều hoạt động như `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | Chứng chỉ CA để kiểm tra client (bắt buộc khi dùng `ssl_verify_client`). |
+| `ssl_reject_handshake on \| off;` | http, server | `off` | Từ chối bắt tay TLS cho server này (theo tên, hoặc là server mặc định cho tên lạ); server như vậy không cần chứng chỉ. Từ 1.6.1. |
 | `ssl_session_tickets on \| off;` | http, server | `off` | Session ticket không trạng thái (khoá dùng chung giữa các tiến trình trên máy, xoay mỗi 12 giờ). Từ 1.6.0 (trước: chấp nhận, không tác dụng). Xem [Cấu hình](configuration.md). |
 | `ssl_session_ticket_key <file>;` | http, server | khoá tự động | File khoá 48 hoặc 80 byte; file đầu mã hoá, mọi file đều giải mã. Từ 1.6.0. |
 | `ssl_session_timeout <time>;` | http, server | `5m` | Thời hạn gợi ý của ticket. Từ 1.6.0. |
@@ -365,4 +379,4 @@ Ngữ cảnh `stream` = khối `stream`, `s-server` = server trong đó, `s-upst
 | `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | stream, s-server | — | Kết thúc TLS cho `listen … ssl`. |
 | `server <địa chỉ> [tham số]`, `hash <khoá> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval`, `queue` | s-upstream | — | Như upstream HTTP (`queue`: chỉ TCP). |
 | `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`, `proxy_ssl_verify_depth`, `zone` | stream, s-server, s-upstream | — | Chấp nhận, không tác dụng. |
-| `proxy_bind` | stream, s-server | — | Chưa hỗ trợ (cảnh báo). |
+| `proxy_bind <address>[:port] [transparent] \| off;` | stream, s-server | — | Địa chỉ nguồn của kết nối tới upstream (TCP và UDP; cho phép biến). Từ 1.6.1. |

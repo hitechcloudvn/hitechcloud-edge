@@ -15,6 +15,7 @@
 //! The abstraction and implementation interface for service application logic
 
 pub mod http_app;
+mod h2c;
 
 use crate::server::ShutdownWatch;
 use async_trait::async_trait;
@@ -67,6 +68,9 @@ pub trait ServerApp {
 pub struct HttpServerOptions {
     /// Allow HTTP/2 for plaintext.
     pub h2c: bool,
+
+    /// hitechcloud-edge: also accept the HTTP/1.1 `Upgrade: h2c` handshake on plaintext connections (with `h2c`).
+    pub h2c_upgrade: bool,
 
     /// Allow proxying CONNECT requests when handling HTTP traffic.
     ///
@@ -301,27 +305,119 @@ where
         }
         // try to read h2 preface
         else if h2c && !custom {
-            let mut buf = [0u8; H2_PREFACE.len()];
-            // a client may send fewer bytes than the preface and then wait, bound the peek
-            let peeked = timeout(H2_SETUP_TIMEOUT, stream.try_peek(&mut buf))
+            // hitechcloud-edge: read only until the first byte that differs from the preface, so an HTTP/1
+            // request is recognised at once
+            let prefix = timeout(H2_SETUP_TIMEOUT, stream.try_peek_prefix(H2_PREFACE))
                 .await
                 .map_err(|_| {
                     debug!("Timed out while peeking h2c preface");
                 })
                 .ok()?
                 .map_err(|e| {
-                    // this error is normal when h1 reuse and close the connection
                     debug!("Read error while peeking h2c preface {e}");
                     e
                 })
                 .ok()?;
-            // not all streams support peeking
-            if peeked {
-                // turn off h2c (use h1) if h2 preface doesn't exist
-                h2c = buf == H2_PREFACE;
+            match prefix {
+                Some(m) => h2c = m,
+                None => {
+                    let mut buf = [0u8; H2_PREFACE.len()];
+                    // a client may send fewer bytes than the preface and then wait, bound the peek
+                    let peeked = timeout(H2_SETUP_TIMEOUT, stream.try_peek(&mut buf))
+                        .await
+                        .map_err(|_| {
+                            debug!("Timed out while peeking h2c preface");
+                        })
+                        .ok()?
+                        .map_err(|e| {
+                            // this error is normal when h1 reuse and close the connection
+                            debug!("Read error while peeking h2c preface {e}");
+                            e
+                        })
+                        .ok()?;
+                    // not all streams support peeking
+                    if peeked {
+                        // turn off h2c (use h1) if h2 preface doesn't exist
+                        h2c = buf == H2_PREFACE;
+                    }
+                }
             }
         }
+        let upgrade_h2c = !h2c
+            && stream.get_ssl_digest().is_none()
+            && self
+                .server_options()
+                .as_ref()
+                .is_some_and(|o| o.h2c && o.h2c_upgrade);
         if h2c || matches!(stream.selected_alpn_proto(), Some(ALPN::H2)) {
+            self.serve_h2(stream, shutdown).await;
+        } else if custom || matches!(stream.selected_alpn_proto(), Some(ALPN::Custom(_))) {
+            return self.clone().process_custom_session(stream, shutdown).await;
+        } else {
+            // No ALPN or ALPN::H1 and h2c was not configured, fallback to HTTP/1.1
+            let mut session = ServerSession::new_http1(stream);
+            if *shutdown.borrow() {
+                // stop downstream from reusing if this service is shutting down soon
+                session.set_keepalive(None);
+            } else {
+                // default 60s
+                session.set_keepalive(Some(60));
+            }
+            session.set_keepalive_reuses_remaining(
+                self.server_options()
+                    .and_then(|opts| opts.keepalive_request_limit),
+            );
+            // hitechcloud-edge: `Upgrade: h2c` on the first request of a plaintext connection
+            if upgrade_h2c {
+                if let ServerSession::H1(h1) = &mut session {
+                    let mut shut = shutdown.clone();
+                    let got = tokio::select! {
+                        biased;
+                        got = h1.preread_request() => got,
+                        _ = shut.wait_for(|s| *s) => return None,
+                    };
+                    if let Some(block) = got.then(|| h2c::upgrade_block(h1)).flatten() {
+                        h1.take_preread_result();
+                        let ServerSession::H1(h1) = session else { unreachable!() };
+                        let stream = h1.into_inner();
+                        let stream = h2c::switch(stream, block, H2_SETUP_TIMEOUT).await?;
+                        self.serve_h2(stream, shutdown).await;
+                        return None;
+                    }
+                }
+            }
+
+            let mut result = self.process_new_http(session, shutdown).await;
+            while let Some((stream, persistent_settings)) = result.map(|r| r.consume()) {
+                let mut session = ServerSession::new_http1(stream);
+                if let Some(persistent_settings) = persistent_settings {
+                    persistent_settings.apply_to_session(&mut session);
+                }
+
+                result = self.process_new_http(session, shutdown).await;
+            }
+        }
+        None
+    }
+
+    async fn cleanup(&self) {
+        self.http_cleanup().await;
+    }
+}
+
+/// hitechcloud-edge: the HTTP/2 connection loop, shared by ALPN h2, h2c prior knowledge and `Upgrade: h2c`.
+#[async_trait]
+trait ServeH2 {
+    async fn serve_h2(self: &Arc<Self>, stream: Stream, shutdown: &ShutdownWatch);
+}
+
+#[async_trait]
+impl<T> ServeH2 for T
+where
+    T: HttpServerApp + Send + Sync + 'static,
+{
+    async fn serve_h2(self: &Arc<Self>, stream: Stream, shutdown: &ShutdownWatch) {
+        {
             // create a shared connection digest
             let digest = Arc::new(Digest {
                 ssl_digest: stream.get_ssl_digest(),
@@ -351,11 +447,11 @@ where
                 match timeout(H2_SETUP_TIMEOUT, server::handshake(stream, h2_options)).await {
                     Err(_) => {
                         debug!("H2 handshake timed out");
-                        return None;
+                        return;
                     }
                     Ok(Err(e)) => {
                         error!("H2 handshake error {e}");
-                        return None;
+                        return;
                     }
                     Ok(Ok(c)) => c,
                 };
@@ -386,38 +482,7 @@ where
                 },
             )
             .await;
-        } else if custom || matches!(stream.selected_alpn_proto(), Some(ALPN::Custom(_))) {
-            return self.clone().process_custom_session(stream, shutdown).await;
-        } else {
-            // No ALPN or ALPN::H1 and h2c was not configured, fallback to HTTP/1.1
-            let mut session = ServerSession::new_http1(stream);
-            if *shutdown.borrow() {
-                // stop downstream from reusing if this service is shutting down soon
-                session.set_keepalive(None);
-            } else {
-                // default 60s
-                session.set_keepalive(Some(60));
-            }
-            session.set_keepalive_reuses_remaining(
-                self.server_options()
-                    .and_then(|opts| opts.keepalive_request_limit),
-            );
-
-            let mut result = self.process_new_http(session, shutdown).await;
-            while let Some((stream, persistent_settings)) = result.map(|r| r.consume()) {
-                let mut session = ServerSession::new_http1(stream);
-                if let Some(persistent_settings) = persistent_settings {
-                    persistent_settings.apply_to_session(&mut session);
-                }
-
-                result = self.process_new_http(session, shutdown).await;
-            }
         }
-        None
-    }
-
-    async fn cleanup(&self) {
-        self.http_cleanup().await;
     }
 }
 

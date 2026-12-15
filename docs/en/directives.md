@@ -29,7 +29,8 @@ compatibility only (listed by `-t --stats`). Directives of compiled-in modules a
 | `server { }` | http | — | Virtual host. |
 | `listen <addr>[:port] [ssl] [http2] [quic] [default_server] [proxy_protocol];` | server | `*:80` | Listening socket. `proxy_protocol`: connections must start with a PROXY protocol v1/v2 header (TCP only). Other parameters are accepted, no effect. See [Configuration](configuration.md#listen). |
 | `server_name <name>…;` | server | `""` | Exact, `*.wildcard`, `.domain`, `prefix.*`, `~regex`. The first name is `$server_name`. |
-| `http2 on \| off;` | http, server | `off` | Offer HTTP/2 through ALPN on TLS sockets. |
+| `http2 on \| off;` | http, server | `off` | Offer HTTP/2 through ALPN on TLS sockets; on a cleartext socket (or `listen … http2`), accept HTTP/2 with prior knowledge (h2c) next to HTTP/1.1 (since 1.6.1). |
+| `h2c_upgrade on \| off;` | http, server | `off` | Also accept the HTTP/1.1 `Upgrade: h2c` handshake on cleartext sockets with HTTP/2 (first request of a connection, without a body). Since 1.6.1. See [Configuration](configuration.md#cleartext-http2-h2c). |
 | `underscores_in_headers on \| off;` | http, server | `off` | Keep request headers whose name contains `_`. |
 | `ignore_invalid_headers on \| off;` | http, server | `on` | With `off`, headers with `_` are kept too. |
 | `client_max_body_size <size>;` | http, server, loc | `1m` | Maximum request body (`0` = unlimited); larger → 413. |
@@ -106,6 +107,11 @@ The three directives are read from the server if it has any, otherwise from `htt
 | `proxy_send_timeout <time>;` | http, server, loc | `60s` | Time between two writes to the upstream. |
 | `proxy_header_timeout <time>;` | http, server, loc | — | Total time to receive the upstream response header after the request was sent (HTTP/1 upstreams); → 504. |
 | `proxy_intercept_errors on \| off;` | http, server, loc | `off` | Let `error_page` handle upstream errors (buffered path). |
+| `proxy_method <method>;` | http, server, loc | client's method | Method of the upstream request (variables allowed; empty = the client's). Since 1.6.1. |
+| `proxy_set_body <value>;` | http, server, loc | — | Body of the upstream request instead of the client's (variables allowed; the request takes the buffered path). Since 1.6.1. |
+| `proxy_bind <address>[:port] [transparent] \| off;` | http, server, loc | — | Source address of upstream connections (variables allowed; an empty value = no bind; `transparent` binds a non-local address, needs `CAP_NET_ADMIN`). Since 1.6.1. |
+| `proxy_ssl_certificate <file>;`, `proxy_ssl_certificate_key <file>;` | http, server, loc | — | Client certificate presented to HTTPS upstreams (PEM chain and key, checked to match at load; variables allowed). Since 1.6.1. |
+| `proxy_limit_rate <rate>;` | http, server, loc | `0` | Bytes per second read from the upstream for one response (`0` = no limit). Since 1.6.1. |
 | `proxy_next_upstream error \| timeout \| invalid_header \| http_500 \| http_502 \| http_503 \| http_504 \| http_403 \| http_404 \| http_429 \| non_idempotent \| off …;` | http, server, loc | `error timeout` | Failures that pass the request to the next peer. `POST`/`PATCH`/`LOCK` already sent are retried only with `non_idempotent`; any `http_*` buffers the request body. Since 1.4.0 (before: fixed, timeouts not retried). See [Configuration](configuration.md#retries-proxy_next_upstream). |
 | `proxy_next_upstream_tries <n>;` | http, server, loc | number of peers, at most `3` | Maximum attempts, the first one included (`0` = every peer once; never more than 16). Default since 1.5.0 (before: unlimited). |
 | `proxy_next_upstream_timeout <time>;` | http, server, loc | `proxy_read_timeout` | No new attempt after this time since the first one (`0` = unlimited). Default since 1.5.0 (before: unlimited). |
@@ -125,8 +131,8 @@ The three directives are read from the server if it has any, otherwise from `htt
 | `proxy_cookie_flags off \| <name \| ~regex \| ~> [secure] [httponly] [samesite=strict\|lax\|none] [nosecure] [nohttponly] [nosamesite];` | http, server, loc | — | Add, change or remove cookie flags; `~` alone matches every cookie. The first matching directive applies; a level without its own lines inherits them. Since 1.5.0. |
 | `proxy_cache`, `proxy_cache_*`, `proxy_no_cache`, `proxy_ignore_headers` | | | See [Cache](#cache). |
 
-Other `proxy_ssl_*` directives (`proxy_ssl_certificate`, `proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) are
-accepted, no effect.
+Other `proxy_ssl_*` directives (`proxy_ssl_protocols`, `proxy_ssl_session_reuse`…) are accepted, no effect. Still
+not implemented (warning at load time): `proxy_store`.
 
 ## Upstream block
 
@@ -151,7 +157,7 @@ accepted, no effect.
 | `keepalive_requests <n>;` | upstream | `1000` | Requests per upstream connection; the last one is sent with `Connection: close` (`0` = unlimited). |
 | `keepalive_time <time>;` | upstream | `1h` | Maximum lifetime of an upstream connection. |
 | `outlier_detection [consecutive_errors=5] [consecutive_gateway_errors=N] [error_rate=P%] [latency=T] [min_requests=20] [window=10s] [base_ejection=30s] [max_ejection=300s] [max_ejected=50%];` | upstream, s-upstream | off | Ejects peers that fail, answer 5xx or are slow; never the whole group. Since 1.6.0. See [Configuration](configuration.md#outlier-detection-outlier_detection). |
-| `circuit_breaker max_requests=N;` | upstream, s-upstream | off | Refuses new requests with 503 (stream: closes the session) while the group has N in progress. Since 1.6.0. See [Configuration](configuration.md#circuit-breaker-circuit_breaker). |
+| `circuit_breaker [max_requests=N] [max_pending=N] [max_retries=N];` | upstream, s-upstream | off | `max_requests`: refuses new requests with 503 (stream: closes the session) while the group has N in progress (1.6.0); `max_pending`: at most N requests wait in the group's `queue`, more get 503; `max_retries`: at most N requests of the group retry on another peer at once (1.6.1). See [Configuration](configuration.md#circuit-breaker-circuit_breaker). |
 | `zone` | upstream | — | Accepted, no effect (state is per process). Any other directive in `upstream` is rejected. |
 
 ## FastCGI
@@ -178,10 +184,12 @@ Since 1.6.0. See [gRPC](grpc.md).
 | `grpc_connect_timeout`, `grpc_read_timeout`, `grpc_send_timeout <time>;` | http, server, loc | `60s` | Timeouts. |
 | `grpc_next_upstream`, `grpc_next_upstream_tries`, `grpc_next_upstream_timeout` | http, server, loc | as `proxy_*` | Retries (in practice connection failures only). |
 | `grpc_ssl_verify`, `grpc_ssl_trusted_certificate`, `grpc_ssl_name` | http, server, loc | verify `on` | Verification of `grpcs://` upstreams. |
+| `grpc_ssl_certificate <file>;`, `grpc_ssl_certificate_key <file>;` | http, server, loc | — | Client certificate presented to `grpcs://` upstreams. Since 1.6.1. |
+| `grpc_bind <address>[:port] [transparent] \| off;` | http, server, loc | — | Source address of upstream connections, as `proxy_bind`. Since 1.6.1. |
+| `grpc_intercept_errors on \| off;` | http, server, loc | `off` | Upstream responses with an HTTP status of 300 or more go to `error_page`; the request body is read before the call (not for interactive bidirectional streams). Since 1.6.1. |
 
 `grpc_buffer_size`, `grpc_socket_keepalive`, `grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`,
-`grpc_ssl_ciphers` are accepted, no effect; `grpc_intercept_errors`, `grpc_bind`, `grpc_ssl_certificate`(`_key`) warn
-"not implemented".
+`grpc_ssl_ciphers` are accepted, no effect.
 
 ## Static files
 
@@ -265,6 +273,8 @@ See [Rate limiting](rate-limiting.md).
 | `limit_conn <zone> <n>;` | http, server, loc, if | — | Apply a concurrency limit. |
 | `limit_conn_status <code>;` | http, server, loc | `503` | Status for rejected requests. |
 | `limit_conn_dry_run on \| off;` | http, server, loc | `off` | Count and log only. |
+| `limit_rate <rate>;` | http, server, loc, if | `0` | Bytes per second sent to the client for one response (variables allowed; `set $limit_rate …` and the upstream's `X-Accel-Limit-Rate` win). Since 1.6.1. See [Rate limiting](rate-limiting.md#response-bandwidth-limit_rate). |
+| `limit_rate_after <size>;` | http, server, loc, if | `0` | Bytes sent at full speed before `limit_rate` applies. Since 1.6.1. |
 
 ## WAF
 
@@ -306,6 +316,7 @@ See [Logging](logging.md).
 | `ssl_protocols <TLSv1.2 \| TLSv1.3>…;` | http, server | `TLSv1.2 TLSv1.3` | Allowed versions. |
 | `ssl_verify_client off \| on \| optional;` | http, server | `off` | Client certificate verification (any value other than `off` and `on` behaves like `optional`). |
 | `ssl_client_certificate <file>;` | http, server | — | CA certificates for client verification (required with `ssl_verify_client`). |
+| `ssl_reject_handshake on \| off;` | http, server | `off` | Refuses TLS handshakes for this server (by name, or as the default server for unknown names); such a server needs no certificate. Since 1.6.1. |
 | `ssl_session_tickets on \| off;` | http, server | `off` | Stateless session tickets (keys shared by the processes of the host, rotated every 12 h). Since 1.6.0 (before: accepted, no effect). See [Configuration](configuration.md#session-tickets). |
 | `ssl_session_ticket_key <file>;` | http, server | automatic keys | 48- or 80-byte key file; the first encrypts, every file decrypts. Since 1.6.0. |
 | `ssl_session_timeout <time>;` | http, server | `5m` | Lifetime hint of a ticket. Since 1.6.0. |
@@ -365,4 +376,4 @@ Since 1.5.0.
 | `ssl_certificate`, `ssl_certificate_key`, `ssl_protocols` | stream, s-server | — | TLS termination for `listen … ssl`. |
 | `server <addr> [params]`, `hash <key> [consistent]`, `least_conn`, `random [two [least_conn]]`, `health_check`, `resolver_interval`, `queue` | s-upstream | — | As in HTTP upstreams (`queue`: TCP only). |
 | `tcp_nodelay`, `proxy_buffer_size`, `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`, `proxy_ssl_verify_depth`, `zone` | stream, s-server, s-upstream | — | Accepted, no effect. |
-| `proxy_bind` | stream, s-server | — | Not implemented (warning). |
+| `proxy_bind <address>[:port] [transparent] \| off;` | stream, s-server | — | Source address of upstream connections (TCP and UDP; variables allowed). Since 1.6.1. |

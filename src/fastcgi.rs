@@ -216,6 +216,7 @@ async fn serve_stream(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Re
                 if header_done {
                     ctx.resp.body_bytes_sent += content.len() as u64;
                     if !is_head {
+                        crate::limit::pace(ctx, scope, content.len(), false).await;
                         session.write_response_body(Some(Bytes::from(content)), false).await?;
                     }
                     continue;
@@ -266,6 +267,7 @@ async fn serve_stream(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -> Re
                 if !rest.is_empty() {
                     ctx.resp.body_bytes_sent += rest.len() as u64;
                     if !is_head {
+                        crate::limit::pace(ctx, scope, rest.len(), false).await;
                         session.write_response_body(Some(rest), false).await?;
                     }
                 }

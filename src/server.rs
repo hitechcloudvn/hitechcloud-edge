@@ -44,6 +44,8 @@ pub struct State {
     pub scope: Scope,
     pub target: Option<Target>,
     pub tried: Vec<SocketAddr>,
+    /// `circuit_breaker max_retries`: the retry slot this request holds (released when the request ends).
+    pub retry_slot: Option<crate::proxy::outlier::RetrySlot>,
     /// start of the first upstream attempt (proxy_next_upstream_timeout)
     pub first_try: Option<Instant>,
     /// the upstream connection reached keepalive_requests / keepalive_time: send `Connection: close`
@@ -344,10 +346,17 @@ impl Edge {
                             // proxy_next_upstream http_*: the status is seen before anything is sent to the client
                             let next_status = !t.next.statuses.is_empty() && session.req_header().headers.get("upgrade").is_none();
                             let buffered = if t.grpc {
-                                // gRPC streams both ways with trailers: only a body already read (WAF) is buffered
-                                ctx.prebody.is_some()
+                                // gRPC streams both ways with trailers: only a body already read (WAF) is buffered,
+                                // or with grpc_intercept_errors (the status is seen before anything is sent)
+                                ctx.prebody.is_some() || t.intercept_errors
                             } else {
-                                t.intercept_errors || status_override.is_some() || ctx.internal || ctx.prebody.is_some() || cached || next_status
+                                t.intercept_errors
+                                    || status_override.is_some()
+                                    || ctx.internal
+                                    || ctx.prebody.is_some()
+                                    || cached
+                                    || next_status
+                                    || st.scope.first(ctx, "proxy_set_body").is_some()
                             };
                             st.target = Some(t);
                             if !buffered {
@@ -407,7 +416,6 @@ impl Edge {
     /// `grpc-status` 14 (UNAVAILABLE) or 4 (DEADLINE_EXCEEDED) in the trailers (gRPC-Web: in the trailer frame).
     /// None = not applicable (the response already started, or not a gRPC request).
     async fn grpc_fail(&self, session: &mut Session, e: &Error, st: &mut State) -> Option<FailToProxy> {
-        use crate::proxy::grpc;
         if session.response_written().is_some() || !st.target.as_ref().is_some_and(|t| t.grpc) {
             return None;
         }
@@ -418,6 +426,14 @@ impl Edge {
         if let Some(p) = &st.peer {
             p.report_failure();
         }
+        self.grpc_answer(session, http, st).await;
+        Some(FailToProxy { error_code: 200, can_reuse_downstream: false })
+    }
+
+    /// Writes the gRPC error answer for an upstream failure the edge would have answered with HTTP `http`
+    /// (502, 503, 504): HTTP 200, `grpc-status` in the trailers (gRPC-Web: in the trailer frame).
+    async fn grpc_answer(&self, session: &mut Session, http: u16, st: &mut State) {
+        use crate::proxy::grpc;
         let (code, msg) = grpc::status_for(http);
         let call = st.grpc.get_or_insert_with(|| {
             // the upstream request was never built: detect gRPC-Web from the client request
@@ -427,7 +443,7 @@ impl Edge {
         });
         call.status = Some(code);
         let trailers = grpc::error_trailers(code, msg);
-        let mut resp = ResponseHeader::build(200, None).ok()?;
+        let Ok(mut resp) = ResponseHeader::build(200, None) else { return };
         let tasks = match &call.web {
             Some(w) => {
                 let frame = w.trailer_frame(&trailers);
@@ -446,7 +462,6 @@ impl Edge {
         if let Err(e2) = session.write_response_tasks(tasks).await {
             log::error!("gRPC error answer failed: {e2}");
         }
-        Some(FailToProxy { error_code: 200, can_reuse_downstream: false })
     }
 
     fn make_peer(t: &Target, p: &Peer) -> HttpPeer {
@@ -471,13 +486,28 @@ impl Edge {
         let verify = t.tls && t.ssl_verify && t.raw_public_keys.is_none();
         peer.options.verify_cert = verify;
         peer.options.verify_hostname = verify;
+        // the CA and the bind address are not part of Pingora's pool key (upstream issue #1056): keep pools
+        // apart per CA file and per source address
+        let mut group = None;
         if let Some((path, ca)) = &t.ssl_ca {
             peer.options.ca = Some(ca.clone());
-            // the CA is not part of Pingora's pool key (upstream issue #1056): keep pools apart per CA file
+            group = Some(path.clone());
+        }
+        if let Some((addr, transparent)) = t.bind.filter(|_| crate::proxy::upstream::unix_path(&p.addr).is_none()) {
+            let mut b = pingora::connectors::l4::BindTo::default();
+            b.addr = Some(addr);
+            b.transparent = transparent;
+            peer.options.bind_to = Some(b);
+            group = Some(format!("{}\0{addr}\0{transparent}", group.unwrap_or_default()));
+        }
+        if let Some(g) = group {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            path.hash(&mut h);
+            g.hash(&mut h);
             peer.group_key = h.finish();
+        }
+        if t.tls {
+            peer.client_cert_key = t.client_cert.clone();
         }
         peer.options.response_header_timeout = t.header_timeout;
         peer.options.sigalgs = t.sigalgs.clone().map(Into::into);
@@ -772,11 +802,33 @@ impl Edge {
             ctx.vars.insert("\0body".into(), String::new());
             st.body_buf = Some(Bytes::from(buf));
         }
-        let body = st.body_buf.clone().unwrap_or_default();
+        let mut body = st.body_buf.clone().unwrap_or_default();
         let t = st.target.clone().expect("target");
         let client = session.req_header().clone();
         let mut req = pass::upstream_request(ctx, &st.scope, &t, &client).map_err(|e| err(500, e))?;
-        if ctx.method == "GET" || ctx.method == "HEAD" {
+        if t.grpc {
+            // gRPC with the request body already read (WAF, grpc_intercept_errors): HTTP/2 to the upstream, the
+            // gRPC-Web bridge on the whole body, trailers passed on at the end
+            use crate::proxy::grpc;
+            req.set_version(http::Version::HTTP_2);
+            let mut call = grpc::Call::default();
+            let ct = req.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            if let Some(text) = grpc::web_kind(&ct).filter(|_| st.scope.first(ctx, "grpc_web").and_then(|d| d.arg(0)) == Some("on")) {
+                req.insert_header("Content-Type", grpc::to_grpc_type(&ct))?;
+                let mut w = grpc::Web::new(text);
+                if text {
+                    body = w.request_chunk(&body, true).map_err(|e| err(400, e))?;
+                }
+                call.web = Some(w);
+            }
+            st.grpc = Some(call);
+        }
+        // proxy_set_body: the upstream gets this body instead of the client's (variables allowed)
+        if let Some(v) = st.scope.first(ctx, "proxy_set_body").and_then(|d| d.arg(0)).filter(|_| !t.grpc).map(str::to_string) {
+            body = Bytes::from(crate::engine::vars::Template::new(&v).eval(ctx));
+            req.remove_header("Transfer-Encoding");
+            req.insert_header("Content-Length", body.len().to_string())?;
+        } else if ctx.method == "GET" || ctx.method == "HEAD" {
             if body.is_empty() {
                 req.remove_header("Content-Length");
                 req.remove_header("Transfer-Encoding");
@@ -868,6 +920,10 @@ impl Edge {
                     let status = why.status();
                     return Ok(Some(match phase::error_page(ctx, &scope, status) {
                         Some(x) => x,
+                        None if t.grpc => {
+                            self.grpc_answer(session, status, st).await;
+                            return Ok(None);
+                        }
                         None => (None, Decision::Respond { status, body: None, location: None }),
                     }));
                 }
@@ -908,7 +964,7 @@ impl Edge {
                 Ok(mut s) => {
                     let status = s.response_header().map(|h| h.status.as_u16()).unwrap_or(0);
                     p.outcome(crate::proxy::outlier::Outcome::Status(status));
-                    if t.next.retry_status(status, &ctx.method) && next_attempt(&t, tried.len(), since, RetryReason::Status) {
+                    if t.next.retry_status(status, &ctx.method) && next_attempt(&t, tried.len(), since, RetryReason::Status, &mut st.retry_slot) {
                         // proxy_next_upstream http_*: 500/502/503/504/429 also count as a peer failure
                         if matches!(status, 500 | 502 | 503 | 504 | 429) {
                             p.report_failure();
@@ -952,7 +1008,8 @@ impl Edge {
                         Some(prev) => format!("{prev}, {}", p.label()),
                         None => p.label(),
                     });
-                    let more = t.next.retry_error(fail_kind(&e), sent, &ctx.method) && next_attempt(&t, tried.len(), since, RetryReason::of(fail_kind(&e)));
+                    let more = t.next.retry_error(fail_kind(&e), sent, &ctx.method)
+                        && next_attempt(&t, tried.len(), since, RetryReason::of(fail_kind(&e)), &mut st.retry_slot);
                     if !more {
                         let code = if timeout { 504 } else { 502 };
                         ctx.resp.upstream_status = Some(code.to_string());
@@ -964,6 +1021,10 @@ impl Edge {
                         let scope = st.scope.clone();
                         return Ok(Some(match phase::error_page(ctx, &scope, code) {
                             Some(x) => x,
+                            None if t.grpc => {
+                                self.grpc_answer(session, code, st).await;
+                                return Ok(None);
+                            }
                             None => (None, Decision::Respond { status: code, body: None, location: None }),
                         }));
                     }
@@ -1056,6 +1117,7 @@ impl Edge {
             while !complete {
                 match up.read_response_body().await? {
                     Some(b) => {
+                        crate::limit::pace(ctx, &st.scope, b.len(), true).await;
                         sent += b.len() as u64;
                         session.write_response_body(Some(b), false).await?;
                     }
@@ -1073,17 +1135,50 @@ impl Edge {
         }
         drop(_fill.take());
         pass::upstream_response(ctx, &st.scope, &t, &mut resp);
+        if let Some(call) = st.grpc.as_mut() {
+            call.response_header(&mut resp);
+        }
         let mut done = up.response_done() || head;
         session.write_response_header(Box::new(resp), done).await?;
         let mut sent = 0u64;
         while !done {
             match up.read_response_body().await? {
                 Some(b) => {
+                    let b = match st.grpc.as_ref().and_then(|c| c.web.as_ref()) {
+                        Some(w) => w.response_chunk(&b),
+                        None => b,
+                    };
+                    crate::limit::pace(ctx, &st.scope, b.len(), true).await;
                     sent += b.len() as u64;
                     session.write_response_body(Some(b), false).await?;
                 }
                 None => {
-                    session.write_response_body(None, true).await?;
+                    // HTTP/2 upstream (gRPC): the trailers end the response
+                    let trailers = match &mut up {
+                        ClientSession::H2(h2) => h2.read_trailers().await?,
+                        _ => None,
+                    };
+                    match (trailers, st.grpc.as_mut()) {
+                        (Some(tr), Some(call)) => {
+                            if let Some(s) = crate::proxy::grpc::status_of(&tr) {
+                                call.status = Some(s);
+                            }
+                            match &call.web {
+                                Some(w) => {
+                                    let f = w.trailer_frame(&tr);
+                                    sent += f.len() as u64;
+                                    session.write_response_body(Some(f), true).await?;
+                                }
+                                None => {
+                                    session.write_response_tasks(vec![HttpTask::Trailer(Some(Box::new(tr)))]).await?;
+                                }
+                            }
+                        }
+                        (Some(tr), None) => {
+                            session.write_response_tasks(vec![HttpTask::Trailer(Some(Box::new(tr)))]).await?;
+                        }
+                        (None, _) => session.write_response_body(None, true).await?,
+                    }
                     done = true;
                 }
             }
@@ -1351,7 +1446,11 @@ impl ProxyHttp for Edge {
         if let (Some(w), Some(b)) = (st.grpc.as_ref().and_then(|c| c.web.as_ref()).filter(|w| w.text), body.as_mut()) {
             *b = w.response_chunk(b);
         }
-        Ok(None)
+        // limit_rate / proxy_limit_rate: Pingora waits this long before the next chunk
+        match (st.ctx.as_mut(), body.as_ref()) {
+            (Some(ctx), Some(b)) if !b.is_empty() => Ok(crate::limit::body_delay(ctx, &st.scope, b.len(), true)),
+            _ => Ok(None),
+        }
     }
 
     async fn response_trailer_filter(&self, _session: &mut Session, trailers: &mut http::HeaderMap, st: &mut State) -> Result<Option<Bytes>> {
@@ -1397,21 +1496,7 @@ impl ProxyHttp for Edge {
         let t = st.target.clone().expect("target");
         pass::upstream_response(ctx, &st.scope, &t, resp);
         if let Some(call) = st.grpc.as_mut() {
-            // Trailers-Only responses carry the status in the header
-            if let Some(s) = crate::proxy::grpc::status_of(&resp.headers) {
-                call.status = Some(s);
-            }
-            let ct = resp.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-            if let Some(w) = call.web.as_mut() {
-                if ct.starts_with("application/grpc") {
-                    w.client_type = crate::proxy::grpc::to_web_type(&ct, w.text);
-                    let _ = resp.insert_header("Content-Type", w.client_type.clone());
-                    resp.remove_header("content-length");
-                } else {
-                    // not a gRPC answer: passed as is
-                    call.web = None;
-                }
-            }
+            call.response_header(resp);
         }
         Ok(())
     }
@@ -1425,7 +1510,8 @@ impl ProxyHttp for Edge {
         if let Some(t) = &st.target {
             let method = st.ctx.as_ref().map(|c| c.method.clone()).unwrap_or_default();
             let since = st.first_try.unwrap_or_else(Instant::now);
-            let more = t.next.retry_error(fail_kind(&e), false, &method) && next_attempt(t, st.tried.len(), since, RetryReason::of(fail_kind(&e)));
+            let more =
+                t.next.retry_error(fail_kind(&e), false, &method) && next_attempt(t, st.tried.len(), since, RetryReason::of(fail_kind(&e)), &mut st.retry_slot);
             e.set_retry(more);
         }
         e
@@ -1445,7 +1531,8 @@ impl ProxyHttp for Edge {
             if let (Some(t), Some(p)) = (&st.target, &st.peer) {
                 let method = session.req_header().method.as_str();
                 let since = st.first_try.unwrap_or_else(Instant::now);
-                if t.next.retry_error(fail_kind(&e), true, method) && next_attempt(t, st.tried.len(), since, RetryReason::of(fail_kind(&e))) {
+                if t.next.retry_error(fail_kind(&e), true, method) && next_attempt(t, st.tried.len(), since, RetryReason::of(fail_kind(&e)), &mut st.retry_slot)
+                {
                     p.report_failure();
                     p.outcome(crate::proxy::outlier::Outcome::Failure);
                     e.set_retry(true);
@@ -1646,8 +1733,18 @@ fn close_upstream(req: &mut RequestHeader) {
 
 /// Whether another attempt may start (`proxy_next_upstream_tries` / `_timeout` / peers left); counts the retry
 /// by `reason`, or the limit that stopped it.
-fn next_attempt(t: &crate::proxy::pass::Target, tried: usize, since: Instant, reason: RetryReason) -> bool {
+fn next_attempt(
+    t: &crate::proxy::pass::Target,
+    tried: usize,
+    since: Instant,
+    reason: RetryReason,
+    slot: &mut Option<crate::proxy::outlier::RetrySlot>,
+) -> bool {
     match t.next.allow(tried, t.upstream.peers().len(), since) {
+        Ok(()) if !crate::proxy::outlier::RetrySlot::take(&t.upstream, slot) => {
+            t.upstream.retries.limited(crate::proxy::pass::Limit::CircuitBreaker);
+            false
+        }
         Ok(()) => {
             t.upstream.retries.retried(reason);
             true

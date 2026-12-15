@@ -158,8 +158,12 @@ impl Service {
             finish(&mut s, 502);
             return None;
         };
-        let local: SocketAddr = if peer.addr.is_ipv6() { "[::]:0".parse().expect("addr") } else { "0.0.0.0:0".parse().expect("addr") };
-        let upstream = match UdpSocket::bind(local).await {
+        let any: SocketAddr = if peer.addr.is_ipv6() { "[::]:0".parse().expect("addr") } else { "0.0.0.0:0".parse().expect("addr") };
+        let bind = srv.bind.as_ref().and_then(|b| {
+            let v = if b.addr.contains('$') { render(&b.addr, &mut |n| var(st, &s, n, 0)) } else { b.addr.clone() };
+            crate::proxy::bind::address(&v).map(|a| (a, b.transparent))
+        });
+        let upstream = match upstream_socket(bind.map(|b| b.0).unwrap_or(any), bind.is_some_and(|b| b.1)).await {
             Ok(u) => u,
             Err(e) => {
                 log::error!("stream {}: udp socket: {e}", srv.name);
@@ -240,4 +244,21 @@ async fn replies(sess: &Sess, sock: &UdpSocket, client: SocketAddr, srv: &Server
             Err(_) => {}
         }
     }
+}
+
+/// UDP socket of a client session towards the upstream, bound to `local` (`proxy_bind`, port 0 = any).
+async fn upstream_socket(local: SocketAddr, transparent: bool) -> std::io::Result<UdpSocket> {
+    if !transparent {
+        return UdpSocket::bind(local).await;
+    }
+    let s = socket2::Socket::new(socket2::Domain::for_address(local), socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    #[cfg(target_os = "linux")]
+    if local.is_ipv6() {
+        s.set_ip_transparent_v6(true)?;
+    } else {
+        s.set_ip_transparent_v4(true)?;
+    }
+    s.set_nonblocking(true)?;
+    s.bind(&local.into())?;
+    UdpSocket::from_std(s.into())
 }

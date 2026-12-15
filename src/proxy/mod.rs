@@ -1,3 +1,4 @@
+pub mod bind;
 pub mod cookie;
 pub mod grpc;
 pub mod health;

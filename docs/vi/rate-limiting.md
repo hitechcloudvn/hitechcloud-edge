@@ -116,6 +116,24 @@ location @rate_limited {
 }
 ```
 
+## Băng thông response (limit_rate)
+
+Từ 1.6.1. `limit_rate` giới hạn tốc độ gửi một response cho client, `limit_rate_after` cho các byte đầu đi tốc độ
+tối đa:
+
+```
+location /downloads/ {
+    limit_rate_after 1m;
+    limit_rate 512k;          # byte mỗi giây, cho mỗi response
+}
+```
+
+Tốc độ lấy theo thứ tự: `set $limit_rate …` trong request, header `X-Accel-Limit-Rate` của upstream (trừ khi
+`proxy_ignore_headers X-Accel-Limit-Rate`; `off` = không giới hạn) và directive `limit_rate` (cho phép biến). `0` là
+không giới hạn. Áp dụng cho response proxy, file tĩnh và FastCGI; response phục vụ nguyên từ micro-cache được gửi
+một lần. `proxy_limit_rate <rate>` giới hạn tốc độ đọc một response từ upstream (giới hạn chậm hơn thắng). Giới hạn
+tính theo từng response: client mở nhiều kết nối được tốc độ đó trên mỗi kết nối — kết hợp với `limit_conn`.
+
 ## Log và metrics
 
 Các lần từ chối được ghi vào log daemon / log lỗi ở mức `warn`:

@@ -633,6 +633,7 @@ pub(crate) async fn connect_with_attempt<F: FnOnce(&TcpSocket) -> Result<()> + C
             if matches!(e.etype(), BindError) {
                 let mut new_bind_to = BindTo::default();
                 new_bind_to.addr = bind_to.as_ref().and_then(|b| b.addr);
+                new_bind_to.transparent = bind_to.as_ref().is_some_and(|b| b.transparent);
                 // reset the port range
                 new_bind_to.set_port_range(None).unwrap();
                 return inner_connect_with(addr, Some(&new_bind_to), set_socket, attempt).await;
@@ -673,6 +674,11 @@ async fn inner_connect_with<F: FnOnce(&TcpSocket) -> Result<()>>(
             }
 
             if let Some(baddr) = bind_to.addr {
+                #[cfg(target_os = "linux")]
+                if bind_to.transparent {
+                    set_ip_transparent(socket.as_raw_fd(), baddr.is_ipv6(), true)
+                        .or_err(SocketError, "failed to set socket opts IP_TRANSPARENT")?;
+                }
                 socket
                     .bind(baddr)
                     .or_err_with(BindError, || format!("failed to bind to socket {}", baddr))?;

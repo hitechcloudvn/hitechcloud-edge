@@ -36,6 +36,26 @@ pub struct Call {
     pub status: Option<u8>,
 }
 
+impl Call {
+    /// Upstream response header of the call: the status of a Trailers-Only response, and the gRPC-Web content type
+    /// (a response that is not gRPC is passed on as it is).
+    pub fn response_header(&mut self, resp: &mut pingora::http::ResponseHeader) {
+        if let Some(s) = status_of(&resp.headers) {
+            self.status = Some(s);
+        }
+        let ct = resp.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        if let Some(w) = self.web.as_mut() {
+            if ct.starts_with("application/grpc") {
+                w.client_type = to_web_type(&ct, w.text);
+                let _ = resp.insert_header("Content-Type", w.client_type.clone());
+                resp.remove_header("content-length");
+            } else {
+                self.web = None;
+            }
+        }
+    }
+}
+
 /// `Content-Type` of a gRPC-Web request: Some(text mode), None = not gRPC-Web.
 pub fn web_kind(content_type: &str) -> Option<bool> {
     let ct = content_type.trim().to_ascii_lowercase();

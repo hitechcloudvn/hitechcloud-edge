@@ -227,8 +227,14 @@ pub fn server_config(
     Ok(Some(Arc::new(cfg)))
 }
 
-fn http2_on(server: &Server, http: &[Directive], listen_h2: bool) -> bool {
+pub fn http2_on(server: &Server, http: &[Directive], listen_h2: bool) -> bool {
     listen_h2 || dirs(server, http, "http2").first().and_then(|d| d.arg(0)) == Some("on")
+}
+
+/// `h2c_upgrade on` (http, server; default off): plaintext connections also accept the HTTP/1.1
+/// `Upgrade: h2c` handshake (with HTTP/2 enabled).
+pub fn h2c_upgrade_on(server: &Server, http: &[Directive]) -> bool {
+    dirs(server, http, "h2c_upgrade").first().and_then(|d| d.arg(0)) == Some("on")
 }
 
 /// Per-SNI selector for one listening socket.
@@ -243,6 +249,10 @@ pub fn acceptor(
     let mut on_demand = HashMap::new();
     let mut first = None;
     for s in &vh.servers {
+        // ssl_reject_handshake on: handshakes for this server (by name, or as the default server) are refused
+        if dirs(s, http, "ssl_reject_handshake").first().and_then(|d| d.arg(0)) == Some("on") {
+            continue;
+        }
         if let Some(c) = server_config(s, http, &provider, http2_on(s, http, listen_h2), acme.as_deref())? {
             first.get_or_insert_with(|| c.clone());
             configs.insert(Arc::as_ptr(s) as usize, c);
@@ -347,6 +357,9 @@ impl QuicTls {
             // are not offered over QUIC (the handshake fails and clients stay on TCP).
             if dirs(s, http, "ssl_verify_client").first().and_then(|d| d.arg(0)).unwrap_or("off") != "off" {
                 skipped.push(s.primary_name.clone());
+                continue;
+            }
+            if dirs(s, http, "ssl_reject_handshake").first().and_then(|d| d.arg(0)) == Some("on") {
                 continue;
             }
             if let Some(c) = server_certs(s, http, &provider, acme)? {

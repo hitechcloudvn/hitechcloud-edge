@@ -821,6 +821,30 @@ impl Peek for Stream {
         self.rewind(buf);
         Ok(true)
     }
+
+    async fn try_peek_prefix(&mut self, prefix: &[u8]) -> std::io::Result<Option<bool>> {
+        use tokio::io::AsyncReadExt;
+        let mut got = Vec::with_capacity(prefix.len());
+        let mut buf = [0u8; 64];
+        let r = loop {
+            let want = (prefix.len() - got.len()).min(buf.len());
+            match self.read(&mut buf[..want]).await {
+                Ok(0) => break Ok(false),
+                Ok(n) => {
+                    got.extend_from_slice(&buf[..n]);
+                    if got[..] != prefix[..got.len()] {
+                        break Ok(false);
+                    }
+                    if got.len() == prefix.len() {
+                        break Ok(true);
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        self.rewind(&got);
+        r.map(Some)
+    }
 }
 
 #[async_trait]

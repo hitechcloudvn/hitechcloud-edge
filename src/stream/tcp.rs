@@ -140,8 +140,14 @@ impl App {
         let deadline = (!srv.next_timeout.is_zero()).then(|| Instant::now() + srv.next_timeout);
         let mut tried: Vec<SocketAddr> = Vec::new();
         let mut conn: Option<(Box<dyn Io>, Arc<crate::proxy::upstream::Peer>)> = None;
+        // circuit_breaker max_retries: a session holds one retry slot of the group from its first retry on
+        let mut retry_slot = None;
         for attempt in 0..tries {
             if attempt > 0 && deadline.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
+            if attempt > 0 && !crate::proxy::outlier::RetrySlot::take(&up, &mut retry_slot) {
+                up.retries.limited(crate::proxy::pass::Limit::CircuitBreaker);
                 break;
             }
             let pick = Pick { client: s.client.ip(), key: key.as_deref(), route: None };
@@ -151,8 +157,16 @@ impl App {
             peer.requests.fetch_add(1, Ordering::Relaxed);
             let t0 = Instant::now();
             s.upstream_addr.push(peer.label());
+            let bind = srv.bind.as_ref().and_then(|b| {
+                let v = if b.addr.contains('$') { render(&b.addr, &mut |n| var(st, s, n, 0)) } else { b.addr.clone() };
+                let a = crate::proxy::bind::address(&v);
+                if a.is_none() && !v.is_empty() {
+                    log::warn!("stream {}: proxy_bind \"{v}\" is not an address; connecting without bind", srv.name);
+                }
+                a.map(|a| (a, b.transparent))
+            });
             let setup = async {
-                let mut c = connect(peer.addr).await?;
+                let mut c = connect(peer.addr, bind).await?;
                 // the PROXY protocol header goes first, in clear, before a TLS handshake
                 let mut sent = 0;
                 if let Some(v) = srv.send_proxy_protocol {
@@ -248,11 +262,18 @@ fn default_tls_name(target: &str) -> String {
     }
 }
 
-async fn connect(addr: SocketAddr) -> std::io::Result<Box<dyn Io>> {
+async fn connect(addr: SocketAddr, bind: Option<(SocketAddr, bool)>) -> std::io::Result<Box<dyn Io>> {
     if let Some(path) = crate::proxy::upstream::unix_path(&addr) {
         return Ok(Box::new(tokio::net::UnixStream::connect(path).await?));
     }
-    let c = tokio::net::TcpStream::connect(addr).await?;
+    let c = match bind {
+        None => tokio::net::TcpStream::connect(addr).await?,
+        Some((local, transparent)) => {
+            let sock = if addr.is_ipv6() { tokio::net::TcpSocket::new_v6()? } else { tokio::net::TcpSocket::new_v4()? };
+            crate::proxy::bind::bind_socket(&sock, local, transparent)?;
+            sock.connect(addr).await?
+        }
+    };
     let _ = c.set_nodelay(true);
     Ok(Box::new(c))
 }

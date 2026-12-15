@@ -460,6 +460,27 @@ peers), new requests are refused at once with **503** instead of piling more loa
 `queue`, nothing waits. For stream groups the limit counts TCP sessions (refused sessions are closed). Refusals are
 counted in `hitechcloud_edge_upstream_circuit_breaker_rejected_total{upstream}`. Use `max_conns` for a per-peer limit.
 
+Since 1.6.1 two more limits can be set (each one alone, or together):
+
+```
+upstream app {
+    server 192.0.2.10:8080 max_conns=200;
+    server 192.0.2.11:8080 max_conns=200;
+    queue 500 timeout=10s;
+    circuit_breaker max_requests=2000 max_pending=100 max_retries=20;
+}
+```
+
+- `max_pending=N`: at most N requests wait in the group's `queue` at once; more are refused with **503** at once
+  (a full `queue` itself answers 502). Needs a `queue` in the group. Counted in
+  `hitechcloud_edge_upstream_circuit_breaker_pending_rejected_total{upstream}`.
+- `max_retries=N`: at most N requests of the group are retrying on another peer at the same time (a request takes a
+  slot at its first retry and keeps it until it ends). When they are all taken, a failure is answered instead of
+  retried — a failing group does not multiply its load with retries. Counted in
+  `hitechcloud_edge_upstream_circuit_breaker_retries_rejected_total{upstream}` and
+  `hitechcloud_edge_upstream_retries_limited_total{upstream,limit="circuit_breaker"}`; slots in use:
+  `hitechcloud_edge_upstream_circuit_breaker_retries_active{upstream}`. Stream groups apply it to connection retries.
+
 ### Retries (`proxy_next_upstream`)
 
 ```
@@ -668,6 +689,16 @@ location / {
 > (or a pinned key), or turn verification off. `proxy_ssl_verify off;` at http level restores the previous
 > behaviour for the whole configuration.
 
+**Client certificates and source address** (since 1.6.1): `proxy_ssl_certificate` + `proxy_ssl_certificate_key`
+present a client certificate to HTTPS upstreams that require one (mutual TLS); the key is checked against the
+certificate when the configuration is loaded. `proxy_bind <address>[:port] [transparent]` sets the source address
+of upstream connections (`proxy_bind $remote_addr transparent;` keeps the client's address, with `CAP_NET_ADMIN` and
+matching routing); `proxy_bind off;` cancels an inherited one. Connections with different client certificates or
+source addresses are never shared in the connection pool. The `grpc_` forms work the same for `grpc_pass`.
+
+**Method and body** (since 1.6.1): `proxy_method POST;` changes the upstream method, `proxy_set_body "…";` replaces
+the request body (both allow variables).
+
 FastCGI (`fastcgi_pass`, `fastcgi_param`, `fastcgi_split_path_info`, `fastcgi_index`, `fastcgi_cache`) and static
 files (`root`, `alias`, `index`, `try_files`, `expires`, single `Range` requests, `ETag`/`Last-Modified`/304) follow
 the same model; see the [Directive reference](directives.md).
@@ -778,6 +809,27 @@ the window grows with the measured bandwidth × round-trip time, which makes lar
 An HTTP/2 connection without open streams is closed after `keepalive_timeout` (http level, default 75 s; before
 1.4.0 it stayed open until the client closed it). `keepalive_requests <n>` at http level limits the number of
 requests served on one client connection (no limit by default).
+
+### Cleartext HTTP/2 (h2c)
+
+Since 1.6.1, a cleartext socket whose servers have `http2 on` (or `listen … http2`) also accepts HTTP/2 with prior
+knowledge: a connection that starts with the HTTP/2 preface is served as HTTP/2, any other as HTTP/1.1 (told apart
+on the first byte, so HTTP/1.1 clients are not delayed). `$http2` is `h2c` for such requests.
+
+`h2c_upgrade on` (http or server level) additionally accepts the HTTP/1.1 upgrade handshake (`Connection: Upgrade,
+HTTP2-Settings`, `Upgrade: h2c`, one `HTTP2-Settings` field): the first request of a connection, if it has no body,
+is answered `101 Switching Protocols` and its response comes back as HTTP/2 stream 1; later requests use HTTP/2.
+Requests with a body and later requests on an HTTP/1.1 connection are served over HTTP/1.1, as the protocol allows.
+RFC 9113 deprecates this handshake, so it is off by default. `Upgrade: h2c` and `HTTP2-Settings` are never passed to
+upstreams.
+
+```
+server {
+    listen 8080;
+    http2 on;           # prior knowledge, e.g. gRPC clients without TLS
+    h2c_upgrade on;     # also `curl --http2 http://…`
+}
+```
 
 ## HTTP/3
 
