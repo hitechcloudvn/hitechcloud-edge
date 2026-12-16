@@ -104,6 +104,7 @@ quyết định. Id của một luật là `<file>:<line>`; luật khớp có s�
 | `ssl` | bool | request TLS |
 | `tls.version` | string | `TLSv1.2`, `TLSv1.3` |
 | `tls.post_quantum` | bool | đã thống nhất trao đổi khoá hậu lượng tử (ML-KEM) |
+| `tls.ja4` | bytes | dấu vân tay JA4 của ClientHello (rỗng trừ khi dùng `$ja4` hoặc `ja4 on;`; từ 1.7.0) |
 | `edge.server_port` | int | cổng cục bộ |
 
 Toán tử: `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `contains`, `matches` (biểu thức chính quy), `in { … }` (tập địa chỉ,

@@ -16,6 +16,7 @@ used in examples. It describes version **1.6.1**.
 | look up a variable (`$host`, `$upstream_cache_status`, `$edge_cdn`…) | [Variables](variables.md) |
 | cache responses (micro-cache), understand `X-Cache` | [Caching](caching.md) |
 | limit requests or connections per client | [Rate limiting](rate-limiting.md) |
+| recognise clients by their TLS fingerprint (JA4, `$ja4`) | [Client fingerprints (JA4)](fingerprints.md) |
 | enable ModSecurity or write custom firewall rules | [WAF and firewall rules](waf.md) |
 | configure access logs, the daemon log, the log time zone | [Logging](logging.md) |
 | check, reload, upgrade or roll back; read metrics and health endpoints | [Operations](operations.md) |
@@ -24,7 +25,9 @@ used in examples. It describes version **1.6.1**.
 | get and renew certificates automatically (Let's Encrypt, wildcard through DNS) | [Automatic certificates (ACME)](acme.md) |
 | set or remove response/request headers, CORS, security headers, `Alt-Svc` | [Headers, CORS and security headers](headers.md) |
 | compress responses (gzip, brotli, zstd), serve precompressed files, list directories | [Compression and directory listings](compression.md) |
-| protect locations with a sub-request, an external auth service or JWT | [Authentication](auth.md) |
+| protect locations with a sub-request, an external auth service, JWT or an OpenID Connect login | [Authentication](auth.md) |
+| block clients banned by CrowdSec, challenge bots (JavaScript / proof of work) | [Bot protection](bot-protection.md) |
+| call Envoy-compatible external services (ext_authz over gRPC or HTTP, ext_proc over gRPC) | [External services](external-services.md) |
 | trace requests with OpenTelemetry (W3C Trace Context, OTLP export) | [OpenTelemetry](opentelemetry.md) |
 | proxy TCP/UDP services (databases, DNS, TLS passthrough by server name, PROXY protocol) | [TCP and UDP proxy](stream.md) |
 | split traffic by percentage, run canary releases, mirror requests to a shadow service | [Traffic splitting and mirroring](traffic.md) |

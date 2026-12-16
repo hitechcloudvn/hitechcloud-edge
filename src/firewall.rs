@@ -75,6 +75,7 @@ const FIELDS: &[(&str, Type)] = &[
     ("ssl", Type::Bool),
     ("tls.version", Type::Bytes),
     ("tls.post_quantum", Type::Bool),
+    ("tls.ja4", Type::Bytes),
     ("edge.server_port", Type::Int),
 ];
 
@@ -263,6 +264,8 @@ pub fn check(ctx: &mut Ctx) -> Verdict {
         let _ = ex.set_field_value("ssl", tls.is_some());
         set!(ex, "tls.version", tls.map(|t| t.protocol.as_str()).unwrap_or(""));
         let _ = ex.set_field_value("tls.post_quantum", pq);
+        let ja4 = ctx.req.ja4.as_ref().map(|f| f.ja4.as_str()).unwrap_or("");
+        set!(ex, "tls.ja4", ja4);
         let _ = ex.set_field_value("edge.server_port", ctx.req.local.port() as i32);
         let mut verdict = Verdict::Pass;
         let mut matched: Option<String> = None;

@@ -105,6 +105,7 @@ matches decides. The id of a rule is `<file>:<line>`; the matching rule is avail
 | `ssl` | bool | TLS request |
 | `tls.version` | string | `TLSv1.2`, `TLSv1.3` |
 | `tls.post_quantum` | bool | a post-quantum key exchange (ML-KEM) was negotiated |
+| `tls.ja4` | bytes | JA4 fingerprint of the ClientHello (empty unless `$ja4` is used or `ja4 on;`; since 1.7.0) |
 | `edge.server_port` | int | local port |
 
 Operators: `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `contains`, `matches` (regular expression), `in { … }` (sets of

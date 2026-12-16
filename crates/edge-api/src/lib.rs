@@ -590,6 +590,24 @@ pub trait Hooks: Send + Sync + 'static {
         let _ = (x, has_body);
         None
     }
+
+    /// Whether [`Hooks::on_upstream_response`] must run in this scope. When a hook of the scope returns true, the
+    /// edge proxies through its buffered path there (the request body is read before the upstream is contacted,
+    /// as with `proxy_intercept_errors`). Added in edge-api 0.1.4.
+    fn upstream_response_hook(&self) -> bool {
+        false
+    }
+
+    /// The response header of the upstream of a proxied request (`proxy_pass`, `grpc_pass`), before the edge's own
+    /// header processing (`proxy_hide_header`, `add_header`, [`Hooks::on_response_headers`]); only called when
+    /// [`Hooks::upstream_response_hook`] is true. Unlike [`Hooks::on_response_headers`] it may wait (an external
+    /// call). It may change the header fields, or answer instead: [`Flow::Respond`] discards the upstream response.
+    /// Not called for responses served from `proxy_cache` or produced by the edge (static files, `return`, error
+    /// pages). Added in edge-api 0.1.4.
+    async fn on_upstream_response(&self, x: &mut dyn Exchange, resp: &mut (dyn ResponseHeaders + Send)) -> Flow {
+        let _ = (x, resp);
+        Flow::Continue
+    }
 }
 
 /// A filter over one complete response body (see [`Hooks::response_body`]).

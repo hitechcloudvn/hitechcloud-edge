@@ -1,5 +1,53 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
+# hitechcloud-edge v1.7.0
+
+Security and identity. Every new feature is **off by default**: an existing configuration keeps its behaviour.
+
+- **CrowdSec bouncer** (module `http.security.crowdsec`): `crowdsec_lapi <url> api_key_file=…` pulls the decisions
+  stream of a CrowdSec Local API (full set at start, then changes every `interval`), `crowdsec on` checks the client
+  address after the real IP rules — so it works behind a CDN or WAF, unlike a firewall bouncer — against `Ip` and
+  `Range` decisions (IPv4/IPv6, at most 1,000,000), `crowdsec_status` (default 403). `captcha` decisions go to the bot
+  challenge when it is enabled. `failure_mode=open` (default) keeps the last decisions while the LAPI is unreachable;
+  `failure_mode=closed` answers 503 once they are older than `max_stale`. `$crowdsec_decision`, metrics
+  `hitechcloud_edge_crowdsec_*`.
+- **Bot challenge** (module `http.security.challenge`): `bot_challenge js | pow [difficulty=N]` serves a small page
+  that proves JavaScript runs (or solves a SHA-256 proof of work), then sets an HMAC-signed clearance cookie bound to
+  the client network, User-Agent and host (`bot_challenge_secret_file`, `bot_challenge_ttl`); exemptions
+  (`bot_challenge_exempt`) and verified crawler ranges (`bot_challenge_verified_ranges`, the JSON published by search
+  engines or CIDR lists). `$bot_challenge`, `$bot_verified`, `hitechcloud_edge_bot_challenge_total{result}`.
+- **Distributed rate limiting**: `limit_req_zone … backend=redis://[user@]host[:port][/db]` (with
+  `backend_password_file`, `backend_timeout` default 50 ms, `backend_prefix`) keeps the zone in Valkey/Redis, shared
+  by every process and machine using it: the same leaky bucket as local zones, run by one Lua script per request and
+  backend with the server's clock. When the backend does not answer in time the zone's local state decides (the
+  request is still limited). Metrics `hitechcloud_edge_limit_req_backend_*`.
+- **JA4 TLS fingerprints**: `$ja4` and `$ja4_r` (raw), computed from the ClientHello of TCP TLS listeners (also
+  after the PROXY protocol), only when the configuration references them or with `ja4 on;`; usable in `log_format`,
+  `map`, `if`, limit keys, headers, and as the firewall field `tls.ja4`. JA4H and the other JA4+ methods are under a
+  non-open-source licence and are not provided (`$ja4h` warns at load time).
+- **OpenID Connect** (module `http.auth.oidc`): `oidc_provider` (discovery, `client_secret_basic|post`) and
+  `auth_oidc <provider>`: authorization code flow with PKCE, `state` and `nonce`, ID token validation (JWKS with key
+  rotation, or the client secret for HS*), an encrypted session cookie (JWE `dir`/`A256GCM`,
+  `oidc_cookie_key_file`), `auth_oidc_claim_header`, `auth_oidc_require` (403), `$oidc_claim_*`, logout through the
+  provider's `end_session_endpoint`. Non-browser requests get 401. Metrics `hitechcloud_edge_oidc_*`. JWE
+  decryption (`dir`, `A128KW`/`A256KW`, `RSA-OAEP(-256)`, `ECDH-ES(+A*KW)` with GCM and CBC-HMAC) is also used by the
+  JWT module for encrypted tokens.
+- **Envoy-compatible external services**: `ext_authz grpc://… | grpcs://…` (`envoy.service.auth.v3` Check:
+  header mutations, denied responses, `with_request_body`, `ext_authz_context`, `failure_mode_allow`) and the HTTP
+  variant `ext_authz http[s]://host[/prefix]` (the request replayed to the service; 200 allows,
+  `allowed_upstream_headers`; any other answer goes to the client); `ext_proc grpc://…`
+  (`envoy.service.ext_proc.v3` streaming: request headers, buffered request body, upstream response headers,
+  immediate responses). Metrics `hitechcloud_edge_ext_authz_*`, `hitechcloud_edge_ext_proc_*`.
+- **Module API**: `edge-api` 0.1.4 adds `Hooks::upstream_response_hook` / `on_upstream_response` (asynchronous hook on
+  the upstream response header).
+
+Behaviour changes: none for existing configurations. `limit_req_zone … sync` still has no effect but now logs a
+warning that points to `backend=`.
+
+Limits: TLS (`rediss://`) Valkey backends are not supported (use a local endpoint or a TLS tunnel); OIDC sessions are
+not refreshed (a new login after `session_ttl`) and cannot be revoked server-side before it; `ext_proc` does not
+stream bodies nor process response bodies; no CAPTCHA images (the challenge stops scripts, not headless browsers).
+
 # hitechcloud-edge v1.6.1
 
 Closes the gaps left open in 1.5.x–1.6.0: directives that used to warn "not implemented" now work. Nothing changes for

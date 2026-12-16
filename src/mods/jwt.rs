@@ -15,6 +15,11 @@
 //!   variable; arrays become comma-separated, objects JSON.
 //! - `auth_jwt_claim_header <Header> <claim> [<nested>…];` — a claim into a request header sent to the upstream
 //!   (removed when the claim is missing, so a client cannot forge it).
+//! - `auth_jwt_decrypt_key_file <file>;` — decryption keys (JWKS / JWK with private or `oct` keys, PEM private
+//!   keys): a token of five segments is an encrypted JWT (JWE, see [`super::jwe`]), decrypted first, then the
+//!   nested signed JWT inside is verified as usual. Without this directive encrypted tokens are refused as before.
+//! - `auth_jwt_allow_unsigned_jwe on|off;` — accept a JWE whose plaintext is the claims set itself, without a
+//!   nested signature (default off: anyone holding the public encryption key could mint such a token).
 //!
 //! Every top-level claim with a scalar value is also available as `$jwt_claim_<name>`, and the JOSE header as
 //! `$jwt_header_alg` / `$jwt_header_kid`. A missing or invalid token is answered with 401 and
@@ -47,6 +52,8 @@ const DIRECTIVES: &[DirectiveSpec] = &[
     DirectiveSpec::new("auth_jwt_leeway", HSL, Arity::Exact(1)),
     DirectiveSpec::new("auth_jwt_claim_set", HSL, Arity::AtLeast(2)),
     DirectiveSpec::new("auth_jwt_claim_header", HSL, Arity::AtLeast(2)),
+    DirectiveSpec::new("auth_jwt_decrypt_key_file", HSL, Arity::Exact(1)),
+    DirectiveSpec::new("auth_jwt_allow_unsigned_jwe", HSL, Arity::Exact(1)),
 ];
 
 impl Module for Jwt {
@@ -83,7 +90,7 @@ pub enum Alg {
 }
 
 impl Alg {
-    const ALL: [Alg; 13] = [
+    pub const ALL: [Alg; 13] = [
         Alg::Hs256,
         Alg::Hs384,
         Alg::Hs512,
@@ -202,7 +209,8 @@ fn unsigned(b: &[u8]) -> &[u8] {
     &b[i..]
 }
 
-fn b64(s: &str) -> Result<Vec<u8>, String> {
+/// Decodes base64url, with or without padding.
+pub(crate) fn b64(s: &str) -> Result<Vec<u8>, String> {
     let e = base64::engine::GeneralPurpose::new(
         &base64::alphabet::URL_SAFE,
         base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
@@ -303,8 +311,8 @@ fn load_key_file(path: &str) -> Result<Vec<Key>, String> {
 
 // --- JWKS endpoints ---------------------------------------------------------------------------------------------
 
-/// Key set of one JWKS URL, shared by every location that names it.
-struct Remote {
+/// Key set of one JWKS URL, shared by every location (and OpenID provider) that names it.
+pub(crate) struct Remote {
     url: String,
     refresh: Duration,
     keys: RwLock<Arc<Vec<Key>>>,
@@ -315,7 +323,7 @@ struct Remote {
 
 const MIN_REFETCH: Duration = Duration::from_secs(30);
 
-fn remote(url: &str, refresh: Duration) -> Arc<Remote> {
+pub(crate) fn remote(url: &str, refresh: Duration) -> Arc<Remote> {
     static ALL: OnceLock<Mutex<HashMap<String, Arc<Remote>>>> = OnceLock::new();
     let mut m = ALL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     m.entry(url.to_string())
@@ -341,6 +349,11 @@ impl Remote {
     /// Fetches when never fetched, older than `refresh`, or (`want_kid`) a kid is unknown and the last fetch is
     /// older than [`MIN_REFETCH`].
     async fn keys(&self, want_kid: Option<&str>) -> Arc<Vec<Key>> {
+        self.keys_checked(want_kid).await.0
+    }
+
+    /// [`Remote::keys`], and whether a fetch made for this call failed (the previous keys are returned then).
+    pub(crate) async fn keys_checked(&self, want_kid: Option<&str>) -> (Arc<Vec<Key>>, bool) {
         let current = self.keys.read().unwrap_or_else(|e| e.into_inner()).clone();
         let unknown = want_kid.is_some_and(|k| !current.iter().any(|x| x.kid.as_deref() == Some(k)));
         let due = match self.age() {
@@ -348,12 +361,12 @@ impl Remote {
             Some(a) => a >= self.refresh || (unknown && a >= MIN_REFETCH.min(self.refresh)),
         };
         if !due {
-            return current;
+            return (current, false);
         }
         let _g = self.gate.lock().await;
         // another request may have refreshed meanwhile
         if self.age().is_some_and(|a| a < MIN_REFETCH.min(self.refresh)) {
-            return self.keys.read().unwrap_or_else(|e| e.into_inner()).clone();
+            return (self.keys.read().unwrap_or_else(|e| e.into_inner()).clone(), false);
         }
         *self.fetched.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         match self.fetch().await {
@@ -361,12 +374,12 @@ impl Remote {
                 JWKS_FETCHES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let k = Arc::new(k);
                 *self.keys.write().unwrap_or_else(|e| e.into_inner()) = k.clone();
-                k
+                (k, false)
             }
             Err(e) => {
                 JWKS_FETCHES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                log::error!("auth_jwt_key_url {}: {e} (keeping {} previous keys)", crate::httpc::redact(&self.url), current.len());
-                current
+                log::error!("JWKS {}: {e} (keeping {} previous keys)", crate::httpc::redact(&self.url), current.len());
+                (current, true)
             }
         }
     }
@@ -405,6 +418,9 @@ struct Policy {
     leeway: u64,
     claim_vars: Vec<(String, Vec<String>)>,
     claim_headers: Vec<(String, Vec<String>)>,
+    /// `auth_jwt_decrypt_key_file`: empty = encrypted tokens are refused
+    decrypt_keys: Vec<super::jwe::DecryptKey>,
+    allow_unsigned_jwe: bool,
 }
 
 impl Instance for JwtInstance {
@@ -442,7 +458,27 @@ impl Instance for JwtInstance {
                 remotes.push(remote(url, refresh));
             }
         }
-        if keys.is_empty() && scope.all("auth_jwt_key_url").is_empty() {
+        let mut decrypt_keys = Vec::new();
+        for f in scope.all("auth_jwt_decrypt_key_file") {
+            let p = f.arg(0).unwrap_or("");
+            let full = if p.starts_with('/') { p.to_string() } else { format!("{}/{p}", self.conf_dir) };
+            decrypt_keys.extend(super::jwe::load_decrypt_key_file(&full).map_err(|e| f.error(e))?);
+        }
+        let allow_unsigned_jwe = match scope.get("auth_jwt_allow_unsigned_jwe") {
+            None => false,
+            Some(a) => match a.arg(0) {
+                Some("on") => {
+                    if decrypt_keys.is_empty() {
+                        log::warn!("\"auth_jwt_allow_unsigned_jwe\" has no effect without \"auth_jwt_decrypt_key_file\" in {}:{}", a.file, a.line);
+                    }
+                    true
+                }
+                Some("off") => false,
+                _ => return Err(a.error("invalid value in \"auth_jwt_allow_unsigned_jwe\" (on or off)")),
+            },
+        };
+        let unsigned_only = allow_unsigned_jwe && !decrypt_keys.is_empty();
+        if keys.is_empty() && scope.all("auth_jwt_key_url").is_empty() && !unsigned_only {
             return Err(d.error("\"auth_jwt\" needs \"auth_jwt_key_file\" or \"auth_jwt_key_url\""));
         }
         let algs = match scope.get("auth_jwt_algorithms") {
@@ -483,6 +519,8 @@ impl Instance for JwtInstance {
             leeway,
             claim_vars,
             claim_headers,
+            decrypt_keys,
+            allow_unsigned_jwe,
         };
         Ok(Some(Arc::new(JwtHooks(p))))
     }
@@ -520,6 +558,12 @@ pub fn verify(token: &str, keys: &[Key], algs: &[Alg], now: u64, leeway: u64, is
         return Err("signature verification failed".into());
     }
     let claims: Value = serde_json::from_slice(&b64(c)?).map_err(|e| format!("claims: {e}"))?;
+    check_claims(&claims, now, leeway, issuers, audiences)?;
+    Ok(Verified { header, claims })
+}
+
+/// Checks of the claims set: an object, `exp` / `nbf` with the leeway, issuer and audience.
+pub fn check_claims(claims: &Value, now: u64, leeway: u64, issuers: &[String], audiences: &[String]) -> Result<(), String> {
     if !claims.is_object() {
         return Err("claims are not an object".into());
     }
@@ -547,7 +591,7 @@ pub fn verify(token: &str, keys: &[Key], algs: &[Alg], now: u64, leeway: u64, is
             return Err("audience not accepted".into());
         }
     }
-    Ok(Verified { header, claims })
+    Ok(())
 }
 
 /// A claim by its path, as a string (arrays comma-separated, objects as JSON).
@@ -562,6 +606,32 @@ pub fn claim(claims: &Value, path: &[String]) -> Option<String> {
         Value::Array(a) => a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect::<Vec<_>>().join(","),
         other => other.to_string(),
     })
+}
+
+/// An `auth_jwt` token once its encryption layer, if any, is removed.
+enum Inner {
+    /// A compact JWS, to verify.
+    Jws(String),
+    /// The claims of a JWE without nested signature (`auth_jwt_allow_unsigned_jwe on`), with the JWE header.
+    Unsigned(Verified),
+}
+
+/// Decrypts a JWE token when decryption keys are configured; any other token is passed on unchanged (refused later
+/// by [`verify`] when it is not a JWS, as without decryption keys).
+fn unwrap_jwe(p: &Policy, token: String) -> Result<Inner, String> {
+    if p.decrypt_keys.is_empty() || !super::jwe::is_compact_jwe(&token) {
+        return Ok(Inner::Jws(token));
+    }
+    let d = super::jwe::decrypt(&token, &p.decrypt_keys)?;
+    let text = std::str::from_utf8(&d.plaintext).map_err(|_| "JWE plaintext is not UTF-8")?.trim();
+    if text.starts_with('{') {
+        if !p.allow_unsigned_jwe {
+            return Err("JWE without a nested signed JWT (auth_jwt_allow_unsigned_jwe is off)".into());
+        }
+        let claims: Value = serde_json::from_str(text).map_err(|e| format!("claims: {e}"))?;
+        return Ok(Inner::Unsigned(Verified { header: d.header, claims }));
+    }
+    Ok(Inner::Jws(text.to_string()))
 }
 
 pub static RESULTS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
@@ -594,18 +664,25 @@ impl Hooks for JwtHooks {
             RESULTS[1].fetch_add(1, Relaxed);
             return deny(false);
         };
-        let kid = token
-            .split('.')
-            .next()
-            .and_then(|h| b64(h).ok())
-            .and_then(|h| serde_json::from_slice::<Value>(&h).ok())
-            .and_then(|h| h.get("kid").and_then(Value::as_str).map(str::to_string));
-        let mut keys = p.keys.clone();
-        for r in &p.remotes {
-            keys.extend(r.keys(kid.as_deref()).await.iter().cloned());
-        }
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let v = match verify(&token, &keys, &p.algs, now, p.leeway, &p.issuers, &p.audiences) {
+        let result = match unwrap_jwe(p, token) {
+            Err(e) => Err(e),
+            Ok(Inner::Unsigned(v)) => check_claims(&v.claims, now, p.leeway, &p.issuers, &p.audiences).map(|_| v),
+            Ok(Inner::Jws(token)) => {
+                let kid = token
+                    .split('.')
+                    .next()
+                    .and_then(|h| b64(h).ok())
+                    .and_then(|h| serde_json::from_slice::<Value>(&h).ok())
+                    .and_then(|h| h.get("kid").and_then(Value::as_str).map(str::to_string));
+                let mut keys = p.keys.clone();
+                for r in &p.remotes {
+                    keys.extend(r.keys(kid.as_deref()).await.iter().cloned());
+                }
+                verify(&token, &keys, &p.algs, now, p.leeway, &p.issuers, &p.audiences)
+            }
+        };
+        let v = match result {
             Ok(v) => v,
             Err(e) => {
                 RESULTS[2].fetch_add(1, Relaxed);
@@ -651,6 +728,53 @@ mod tests {
         let m = format!("{}.{}", enc(header.as_bytes()), enc(claims.as_bytes()));
         let s = sign(m.as_bytes());
         format!("{m}.{}", enc(&s))
+    }
+
+    #[test]
+    fn encrypted_tokens() {
+        let cek = [7u8; 32];
+        let policy = |allow_unsigned: bool, keys: Vec<super::super::jwe::DecryptKey>| Policy {
+            realm: "r".into(),
+            token: None,
+            keys: Vec::new(),
+            remotes: Vec::new(),
+            algs: Alg::ALL.to_vec(),
+            issuers: Vec::new(),
+            audiences: Vec::new(),
+            leeway: 0,
+            claim_vars: Vec::new(),
+            claim_headers: Vec::new(),
+            decrypt_keys: keys,
+            allow_unsigned_jwe: allow_unsigned,
+        };
+        let key = || {
+            let jwk = format!(r#"{{"kty":"oct","k":"{}"}}"#, enc(&cek));
+            super::super::jwe::parse_decrypt_keys(jwk.as_bytes()).unwrap()
+        };
+        let seal = |plain: &[u8]| {
+            use super::super::jwe::{encrypt, Enc, KeyAlg, Recipient};
+            encrypt(KeyAlg::Dir, Enc::A256Gcm, &Recipient::Oct(&cek), &serde_json::Map::new(), plain).unwrap()
+        };
+        let jws = token(r#"{"alg":"HS256"}"#, r#"{"sub":"a"}"#, |m| {
+            aws_lc_rs::hmac::sign(&aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, b"k"), m).as_ref().to_vec()
+        });
+        // a nested JWS comes out for the usual verification
+        match unwrap_jwe(&policy(false, key()), seal(jws.as_bytes())) {
+            Ok(Inner::Jws(t)) => assert_eq!(t, jws),
+            _ => panic!("nested JWS expected"),
+        }
+        // claims without a signature only with auth_jwt_allow_unsigned_jwe
+        assert!(unwrap_jwe(&policy(false, key()), seal(br#"{"sub":"a"}"#)).is_err());
+        match unwrap_jwe(&policy(true, key()), seal(br#"{"sub":"a"}"#)) {
+            Ok(Inner::Unsigned(v)) => assert_eq!(v.claims["sub"], "a"),
+            _ => panic!("unsigned claims expected"),
+        }
+        // without decryption keys a JWE is left as it is (and refused by `verify`); a wrong key fails
+        assert!(
+            matches!(unwrap_jwe(&policy(false, Vec::new()), seal(jws.as_bytes())), Ok(Inner::Jws(t)) if verify(&t, &[], &Alg::ALL, 0, 0, &[], &[]).is_err())
+        );
+        let other = super::super::jwe::parse_decrypt_keys(format!(r#"{{"kty":"oct","k":"{}"}}"#, enc(&[9u8; 32])).as_bytes()).unwrap();
+        assert!(unwrap_jwe(&policy(false, other), seal(jws.as_bytes())).is_err());
     }
 
     #[test]

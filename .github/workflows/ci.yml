@@ -57,11 +57,14 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v5
-      - name: System dependencies (libmodsecurity, clang/libbpf for the XDP program)
+      - name: System dependencies (libmodsecurity, clang/libbpf for the XDP program, redis-server for shared limits)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev pkg-config cmake \
-            git autoconf automake libtool g++ libpcre2-dev libxml2-dev libyajl-dev libcurl4-openssl-dev liblmdb-dev libmaxminddb-dev libfuzzy-dev zlib1g-dev
+            git autoconf automake libtool g++ libpcre2-dev libxml2-dev libyajl-dev libcurl4-openssl-dev liblmdb-dev libmaxminddb-dev libfuzzy-dev zlib1g-dev \
+            redis-server
+          # the tests start their own server on a free port
+          sudo systemctl disable --now redis-server || true
       - name: Cache libmodsecurity
         id: modsec
         uses: actions/cache@v4

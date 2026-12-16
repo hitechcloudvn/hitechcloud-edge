@@ -65,6 +65,7 @@ và các nhóm bắt của regex (`$1`…`$9`, nhóm có tên) cũng dùng đư�
 | `$ssl_early_data` | `1` khi request đến dưới dạng TLS early data, nếu không thì rỗng |
 | `$ssl_client_verify` | `SUCCESS`, `FAILED:…` hoặc `NONE` |
 | `$ssl_client_s_dn` | Subject DN của chứng chỉ client |
+| `$ja4`, `$ja4_r` | Dấu vân tay JA4 của ClientHello TLS (đã băm / dạng thô); rỗng trên kết nối không mã hoá và HTTP/3. Chỉ đọc khi được tham chiếu. Từ 1.7.0. Xem [Dấu vân tay client](fingerprints.md) |
 
 ## File và FastCGI
 
@@ -99,6 +100,9 @@ và các nhóm bắt của regex (`$1`…`$9`, nhóm có tên) cũng dùng đư�
 |---|---|
 | `$edge_accept_encoding` | Kiểu nén tốt nhất client chấp nhận: `br`, `zstd`, `gzip` hoặc rỗng (xem [Nén](compression.md#micro-cache-và-kiểu-nén)) |
 | `$jwt_claim_<name>` | Claim cấp ngoài cùng của JWT đã xác minh; `$jwt_header_alg`, `$jwt_header_kid`, `$jwt_header_typ` (xem [Xác thực](auth.md#jwt-module-httpauthjwt)) |
+| `$oidc_claim_<name>` | Claim của phiên OpenID Connect (`auth_oidc`; mảng nối bằng dấu phẩy). Từ 1.7.0. Xem [Xác thực](auth.md#openid-connect-module-httpauthoidc) |
+| `$crowdsec_decision` | `ban` / `captcha` với client có quyết định CrowdSec, `unavailable` khi bị `failure_mode=closed` từ chối, ngược lại rỗng. Từ 1.7.0. Xem [Chống bot](bot-protection.md) |
+| `$bot_challenge`, `$bot_verified` | Kết quả `bot_challenge` (`passed`, `challenged`, `exempt` hoặc rỗng); `1` với client trong `bot_challenge_verified_ranges`. Từ 1.7.0 |
 | `$otel_trace_id`, `$otel_span_id`, `$otel_parent_id`, `$otel_parent_sampled` | Trace của request; rỗng khi không truy vết (xem [OpenTelemetry](opentelemetry.md)) |
 
 Biến GeoIP có tên do bạn khai báo trong khối `geoip2` (ví dụ `$geoip2_data_country_code`).

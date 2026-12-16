@@ -1,6 +1,6 @@
 [package]
 name = "edge-api"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 rust-version = "1.85"
 description = "Module API of hitechcloud-edge: module identity, directive registry, typed configuration and request hooks"

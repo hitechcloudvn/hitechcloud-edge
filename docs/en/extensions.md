@@ -118,6 +118,13 @@ The example module shows both (`hello_stream_set`, `hello_stream_reject`).
 `edge-api` 0.1.3 (1.5.1) adds the body hooks, all with default implementations: `Hooks::request_body_limit`,
 `Hooks::on_request_body`, `Hooks::response_body` and the trait `BodyFilter` (`limit`, `on_body`, `on_overflow`).
 
+`edge-api` 0.1.4 (1.7.0) adds an asynchronous hook on the upstream response, with default implementations:
+`Hooks::upstream_response_hook` (true = run it in this scope; the location then proxies through the buffered path)
+and `Hooks::on_upstream_response(x, resp)`, called with the upstream's response header of `proxy_pass` /
+`grpc_pass` before the edge's own header processing. It may wait (an external call), change the header fields, or
+answer instead (`Flow::Respond` discards the upstream response). The `ext_proc` module
+([External services](external-services.md)) is built on it.
+
 **Failures are contained.** A panic in a hook is caught: the request gets 500 (`on_access`) or keeps the headers
 set so far (`on_response_headers`), the error log names the module, and `hitechcloud_edge_module_panics_total`
 counts it. The process and the other requests are not affected. Hooks must not block; blocking work belongs in

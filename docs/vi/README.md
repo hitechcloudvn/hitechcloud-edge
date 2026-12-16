@@ -16,6 +16,7 @@ mô tả phiên bản **1.6.1**.
 | tra một biến (`$host`, `$upstream_cache_status`, `$edge_cdn`…) | [Biến](variables.md) |
 | cache response (micro-cache), hiểu `X-Cache` | [Cache](caching.md) |
 | giới hạn request hoặc kết nối theo từng client | [Giới hạn tốc độ](rate-limiting.md) |
+| nhận diện client theo dấu vân tay TLS (JA4, `$ja4`) | [Dấu vân tay client (JA4)](fingerprints.md) |
 | bật ModSecurity hoặc viết luật tường lửa tuỳ biến | [WAF và luật tường lửa](waf.md) |
 | cấu hình access log, log daemon, múi giờ của log | [Log](logging.md) |
 | kiểm tra, nạp lại, nâng cấp hoặc quay lui; đọc metrics và endpoint health | [Vận hành](operations.md) |
@@ -24,7 +25,9 @@ mô tả phiên bản **1.6.1**.
 | tự lấy và gia hạn chứng chỉ (Let's Encrypt, wildcard qua DNS) | [Chứng chỉ tự động (ACME)](acme.md) |
 | đặt hoặc xoá header response/request, CORS, header bảo mật, `Alt-Svc` | [Header, CORS và header bảo mật](headers.md) |
 | nén response (gzip, brotli, zstd), phục vụ file nén sẵn, liệt kê thư mục | [Nén và liệt kê thư mục](compression.md) |
-| bảo vệ location bằng sub-request, dịch vụ xác thực ngoài hoặc JWT | [Xác thực](auth.md) |
+| bảo vệ location bằng sub-request, dịch vụ xác thực ngoài, JWT hoặc đăng nhập OpenID Connect | [Xác thực](auth.md) |
+| chặn client bị CrowdSec cấm, thử thách bot (JavaScript / proof of work) | [Chống bot](bot-protection.md) |
+| gọi dịch vụ ngoài tương thích Envoy (ext_authz qua gRPC hoặc HTTP, ext_proc qua gRPC) | [Dịch vụ ngoài](external-services.md) |
 | truy vết request bằng OpenTelemetry (W3C Trace Context, xuất OTLP) | [OpenTelemetry](opentelemetry.md) |
 | proxy dịch vụ TCP/UDP (cơ sở dữ liệu, DNS, TLS passthrough theo tên máy chủ, PROXY protocol) | [Proxy TCP và UDP](stream.md) |
 | chia lưu lượng theo phần trăm, phát hành canary, nhân bản request sang dịch vụ bóng | [Chia lưu lượng và nhân bản](traffic.md) |

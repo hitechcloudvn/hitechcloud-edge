@@ -429,6 +429,7 @@ mod tests {
             connection: 1,
             connection_requests: 1,
             proxy_protocol: None,
+            ja4: None,
         };
         let remote = req.peer;
         Ctx::new(rt.clone(), req, server, remote)

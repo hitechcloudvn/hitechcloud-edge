@@ -497,6 +497,7 @@ const CORE: &[DirectiveSpec] = &[
     // lifetime hint of session tickets (the in-memory session cache has no timeout)
     d("ssl_session_timeout", HS),
     d("ssl_session_tickets", HS),
+    DirectiveSpec::new("ja4", H, Arity::Exact(1)),
     d("ssl_session_ticket_key", HS),
     noop("ssl_dhparam", HS),
     d("ssl_stapling", HS),
