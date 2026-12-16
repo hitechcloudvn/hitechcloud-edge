@@ -1,6 +1,6 @@
 [package]
 name = "hitechcloud-edge"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2021"
 description = "HiTechCloud edge web server on Pingora"
 license = "Apache-2.0"
