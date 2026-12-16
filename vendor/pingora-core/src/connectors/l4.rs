@@ -62,6 +62,9 @@ pub struct BindTo {
     port_range: Option<(u16, u16)>,
     // whether we fallback and try again on bind errors when a port range is set
     fallback: bool,
+    /// hitechcloud-edge: bind to a non-local address (IP_TRANSPARENT / IPV6_TRANSPARENT, Linux; needs
+    /// CAP_NET_ADMIN), as `proxy_bind … transparent`.
+    pub transparent: bool,
 }
 
 impl BindTo {

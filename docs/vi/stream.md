@@ -120,7 +120,11 @@ Directive đặt ở khối `stream` (mặc định cho mọi server) hoặc tro
 
 Chấp nhận nhưng không có tác dụng (edge làm cách khác): `tcp_nodelay` (luôn bật), `proxy_buffer_size`,
 `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`,
-`proxy_ssl_verify_depth`, các cỡ bảng băm. Chưa hỗ trợ (cảnh báo khi nạp): `proxy_bind`.
+`proxy_ssl_verify_depth`, các cỡ bảng băm.
+
+`proxy_bind <address>[:port] [transparent] | off` (từ 1.6.1, stream và stream server): địa chỉ nguồn của kết nối (TCP)
+và datagram (UDP) tới upstream; cho phép biến (`proxy_bind $remote_addr transparent;` giữ địa chỉ client, cần
+`CAP_NET_ADMIN` và định tuyến phù hợp); giá trị rỗng = không bind.
 
 ### TLS tới upstream (`proxy_ssl`)
 
@@ -200,6 +204,6 @@ gói mới cho cả hai tới khi tiến trình cũ thoát, tiến trình cũ v�
 
 ## Giới hạn của phiên bản này
 
-- Chưa có `proxy_bind`; không có DTLS (`proxy_ssl` chỉ cho TCP).
+- Không có DTLS (`proxy_ssl` chỉ cho TCP).
 - PROXY protocol chỉ gửi cho TCP.
 - Mỗi socket một server; một cổng không dùng chung được giữa server stream và server HTTP.

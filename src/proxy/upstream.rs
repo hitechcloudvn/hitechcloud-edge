@@ -825,7 +825,7 @@ impl RetryReason {
 #[derive(Debug, Default)]
 pub struct RetryStats {
     by_reason: [AtomicU64; 5],
-    limited: [AtomicU64; 3],
+    limited: [AtomicU64; 4],
 }
 
 impl RetryStats {
@@ -1133,6 +1133,9 @@ impl Upstream {
         if fixed.is_empty() && dynamic.is_empty() {
             return Err(format!("no servers are inside upstream in {}", d.at()));
         }
+        if breaker.as_ref().is_some_and(|b| b.max_pending > 0) && queue.is_none() {
+            return Err(format!("\"circuit_breaker max_pending=\" needs a \"queue\" in upstream \"{name}\""));
+        }
         let u = Upstream {
             name,
             method: method.unwrap_or(Method::RoundRobin),
@@ -1375,14 +1378,15 @@ impl Upstream {
         self.sticky.is_some() || !self.sticky_route.is_empty() || self.learn.is_some()
     }
 
-    /// Some peer could serve once it is below `max_conns`.
+    /// Some peer could serve once it is below `max_conns` (a peer that is down, draining, failed, unhealthy or
+    /// ejected is not worth waiting for: the request is answered at once instead of waiting out the queue).
     fn capacity_bound(&self, exclude: &[SocketAddr]) -> bool {
-        self.peers().iter().any(|p| !p.is_down() && !p.draining() && !exclude.contains(&p.addr) && !p.has_capacity())
+        self.peers().iter().any(|p| !p.draining() && !exclude.contains(&p.addr) && !p.has_capacity() && p.available())
     }
 
     /// `circuit_breaker`: the group already carries `max_requests` (counted as refused).
     pub fn circuit_open(&self) -> bool {
-        let Some(b) = &self.breaker else { return false };
+        let Some(b) = self.breaker.as_ref().filter(|b| b.max_requests > 0) else { return false };
         let active: u64 = self.peers().iter().map(|p| p.active.load(Ordering::Relaxed)).sum();
         if active < b.max_requests {
             return false;
@@ -1412,7 +1416,13 @@ impl Upstream {
             return Ok(p);
         }
         let Some(q) = self.queue.as_ref().filter(|_| self.capacity_bound(exclude)) else { return Err(NoPeer::Unavailable) };
-        if q.waiting.fetch_add(1, Ordering::Relaxed) >= q.max {
+        let waiting = q.waiting.fetch_add(1, Ordering::Relaxed);
+        if let Some(b) = self.breaker.as_ref().filter(|b| b.max_pending > 0 && waiting >= b.max_pending && waiting < q.max) {
+            q.waiting.fetch_sub(1, Ordering::Relaxed);
+            b.pending_rejected.fetch_add(1, Ordering::Relaxed);
+            return Err(NoPeer::CircuitOpen);
+        }
+        if waiting >= q.max {
             q.waiting.fetch_sub(1, Ordering::Relaxed);
             q.overflows.fetch_add(1, Ordering::Relaxed);
             return Err(NoPeer::QueueFull);

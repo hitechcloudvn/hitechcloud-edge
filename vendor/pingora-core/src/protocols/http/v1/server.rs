@@ -147,6 +147,9 @@ pub struct HttpSession {
     /// call to [`Self::read_request`]. Set via [`Self::set_pipelined_prefix`] after
     /// the previous session's [`BodyReader::take_body_overread`] yielded bytes.
     pipelined_prefix: Option<BytesMut>,
+    /// hitechcloud-edge: result of a request header read before the session was handed to the proxy (h2c upgrade
+    /// detection); returned by the next [`Self::read_request`].
+    preread_result: Option<Result<Option<usize>>>,
     /// Set once the idle-branch of [`Self::read_body_or_idle`] has read the
     /// first bytes of a pipelined next request and pushed them onto the body
     /// reader's overread surface. Further idle polls on the same request
@@ -202,6 +205,7 @@ impl HttpSession {
             proxy_tasks_enabled: false,
             pipelining_enabled: false,
             pipelined_prefix: None,
+            preread_result: None,
             pipelined_idle_bytes_stashed: false,
         }
     }
@@ -274,6 +278,9 @@ impl HttpSession {
     /// is common on a reused connection.
     pub async fn read_request(&mut self) -> Result<Option<usize>> {
         const MAX_ERR_BUF_LEN: usize = 2048;
+        if let Some(r) = self.preread_result.take() {
+            return r;
+        }
 
         self.buf.clear();
         // Account parsing a fully buffered request against Tokio's cooperative task budget. Do
@@ -1019,6 +1026,25 @@ impl HttpSession {
     /// previous session yielded overread bytes. The prefix is consumed on the
     /// first [`Self::read_request`] call; the parser treats the prefix + any
     /// further stream reads as the next request's header + body bytes.
+    /// hitechcloud-edge: reads the request header now and keeps the result for the next [`Self::read_request`]
+    /// (the proxy reads it again as usual). Ok(true) = a request header is available.
+    pub async fn preread_request(&mut self) -> bool {
+        let r = self.read_request().await;
+        let ok = matches!(r, Ok(Some(_)));
+        self.preread_result = Some(r);
+        ok
+    }
+
+    /// hitechcloud-edge: undoes [`Self::preread_request`] (the header was consumed here).
+    pub fn take_preread_result(&mut self) {
+        self.preread_result = None;
+    }
+
+    /// hitechcloud-edge: bytes read past the request header and not consumed yet.
+    pub fn preread_len(&self) -> usize {
+        self.preread_body.as_ref().map_or(0, |b| b.len())
+    }
+
     pub fn set_pipelined_prefix(&mut self, prefix: BytesMut) {
         debug_assert!(
             self.pipelined_prefix.is_none(),

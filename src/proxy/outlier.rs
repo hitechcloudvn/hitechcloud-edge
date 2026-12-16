@@ -25,7 +25,10 @@
 //! Events `upstream.peer_down` / `upstream.peer_up` carry `reason: "outlier"`.
 //!
 //! `circuit_breaker max_requests=N`: when the group already has N requests (or stream sessions) in progress, new
-//! ones are refused at once with 503 instead of adding load.
+//! ones are refused at once with 503 instead of adding load. `max_pending=N`: at most N requests wait in the group's
+//! `queue` (more are refused with 503). `max_retries=N`: at most N requests of the group retry on another peer at
+//! the same time (a request holds its retry slot until it ends); beyond that the failure is answered instead of
+//! retried.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -266,29 +269,95 @@ impl PeerOutlier {
     }
 }
 
-/// `circuit_breaker max_requests=N`.
+/// `circuit_breaker [max_requests=N] [max_pending=N] [max_retries=N]` (at least one).
 #[derive(Debug)]
 pub struct Breaker {
+    /// Requests (stream sessions) in progress in the group; 0 = no limit.
     pub max_requests: u64,
-    /// Requests refused while open (metrics).
+    /// Requests waiting in the group's `queue`; 0 = no limit (the `queue` size alone).
+    pub max_pending: u64,
+    /// Requests of the group retrying on another peer at the same time; 0 = no limit.
+    pub max_retries: u64,
+    /// Requests holding a retry slot now.
+    pub retries_active: AtomicU64,
+    /// Requests refused while `max_requests` was reached (metrics).
     pub rejected: AtomicU64,
+    /// Requests refused because `max_pending` were already waiting.
+    pub pending_rejected: AtomicU64,
+    /// Retries not started because `max_retries` were in progress.
+    pub retries_rejected: AtomicU64,
 }
 
 impl Breaker {
     pub fn parse(d: &Directive) -> Result<Breaker, String> {
-        let mut max_requests = 0;
+        let (mut max_requests, mut max_pending, mut max_retries) = (0, 0, 0);
         for a in &d.args {
-            match a.split_once('=') {
-                Some(("max_requests", v)) => {
-                    max_requests = v.parse().ok().filter(|n| *n > 0).ok_or_else(|| format!("invalid max_requests in \"circuit_breaker\" in {}", d.at()))?
-                }
+            let (k, v) = a.split_once('=').ok_or_else(|| format!("invalid parameter \"{a}\" in \"circuit_breaker\" in {}", d.at()))?;
+            let n: u64 = v.parse().ok().filter(|n| *n > 0).ok_or_else(|| format!("invalid {k} in \"circuit_breaker\" in {}", d.at()))?;
+            match k {
+                "max_requests" => max_requests = n,
+                "max_pending" => max_pending = n,
+                "max_retries" => max_retries = n,
                 _ => return Err(format!("invalid parameter \"{a}\" in \"circuit_breaker\" in {}", d.at())),
             }
         }
-        if max_requests == 0 {
-            return Err(format!("\"circuit_breaker\" needs max_requests= in {}", d.at()));
+        if max_requests == 0 && max_pending == 0 && max_retries == 0 {
+            return Err(format!("\"circuit_breaker\" needs max_requests=, max_pending= or max_retries= in {}", d.at()));
         }
-        Ok(Breaker { max_requests, rejected: AtomicU64::new(0) })
+        Ok(Breaker {
+            max_requests,
+            max_pending,
+            max_retries,
+            retries_active: AtomicU64::new(0),
+            rejected: AtomicU64::new(0),
+            pending_rejected: AtomicU64::new(0),
+            retries_rejected: AtomicU64::new(0),
+        })
+    }
+
+    /// Takes a retry slot (`max_retries`); false = the limit is reached (counted).
+    pub fn try_retry(&self) -> bool {
+        if self.max_retries == 0 {
+            self.retries_active.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        let ok = self.retries_active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < self.max_retries).then_some(n + 1)).is_ok();
+        if !ok {
+            self.retries_rejected.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    pub fn end_retry(&self) {
+        let _ = self.retries_active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+    }
+}
+
+/// A retry slot of a group's `circuit_breaker`, held by a request from its first retry to its end.
+#[derive(Debug)]
+pub struct RetrySlot(std::sync::Arc<super::upstream::Upstream>);
+
+impl RetrySlot {
+    /// Takes a slot of `up` unless `held` already has one (a request holds at most one). False = `max_retries`
+    /// reached: do not retry.
+    pub fn take(up: &std::sync::Arc<super::upstream::Upstream>, held: &mut Option<RetrySlot>) -> bool {
+        let Some(b) = &up.breaker else { return true };
+        if held.as_ref().is_some_and(|h| std::sync::Arc::ptr_eq(&h.0, up)) {
+            return true;
+        }
+        if !b.try_retry() {
+            return false;
+        }
+        *held = Some(RetrySlot(up.clone()));
+        true
+    }
+}
+
+impl Drop for RetrySlot {
+    fn drop(&mut self) {
+        if let Some(b) = &self.0.breaker {
+            b.end_retry();
+        }
     }
 }
 
@@ -367,6 +436,14 @@ mod tests {
         let b = |s: &str| Breaker::parse(&parse_text(s, "t", std::path::Path::new("/tmp")).unwrap()[0]);
         assert_eq!(b("circuit_breaker max_requests=10;").unwrap().max_requests, 10);
         assert!(b("circuit_breaker;").is_err());
-        assert!(b("circuit_breaker max_pending=3;").is_err());
+        let x = b("circuit_breaker max_pending=3 max_retries=2;").unwrap();
+        assert_eq!((x.max_requests, x.max_pending, x.max_retries), (0, 3, 2));
+        assert!(b("circuit_breaker max_pending=0;").is_err());
+        assert!(b("circuit_breaker max_conns=3;").is_err());
+        assert!(b("circuit_breaker 3;").is_err());
+        assert!(x.try_retry() && x.try_retry() && !x.try_retry());
+        assert_eq!(x.retries_rejected.load(Ordering::Relaxed), 1);
+        x.end_retry();
+        assert!(x.try_retry());
     }
 }

@@ -63,9 +63,15 @@ server {
 | `grpc_ssl_name <name>` | http, server, location | host của `grpc_pass` | Tên gửi làm SNI và được kiểm tra. |
 
 Chấp nhận nhưng không có tác dụng (liệt kê bởi `hitechcloud-edge -t --stats`): `grpc_buffer_size`, `grpc_socket_keepalive`,
-`grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`, `grpc_ssl_ciphers`. Chưa cài đặt (cảnh báo
-khi khởi động, directive không làm gì): `grpc_intercept_errors`, `grpc_bind`, `grpc_ssl_certificate`,
-`grpc_ssl_certificate_key`.
+`grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`, `grpc_ssl_ciphers`.
+
+Từ 1.6.1:
+
+| Directive | Ngữ cảnh | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `grpc_ssl_certificate <file>`, `grpc_ssl_certificate_key <file>` | http, server, location | — | Chứng chỉ client trình cho upstream `grpcs://` (mutual TLS); khoá được kiểm khớp với chứng chỉ khi nạp. |
+| `grpc_bind <address>[:port] [transparent] \| off` | http, server, location | — | Địa chỉ nguồn của kết nối tới upstream (cho phép biến), như `proxy_bind`. |
+| `grpc_intercept_errors on\|off` | http, server, location | `off` | Response của upstream có mã HTTP từ 300 trở lên (proxy hay bộ cân tải trước server gRPC trả 503, server không phải gRPC trả 404…) đi qua `error_page` của mã đó. Body request được đọc trước khi gọi, nên dùng cho lời gọi unary, server-streaming, client-streaming, không dùng cho stream hai chiều tương tác. Response mã 200 giữ nguyên message và trailers. |
 
 Các directive `proxy_` không áp dụng cho location `grpc_pass` (trừ `proxy_ssl_sigalgs`,
 `proxy_ssl_trusted_public_key` và `proxy_header_timeout`, dùng chung cho cả hai).
@@ -107,9 +113,11 @@ stream bị reset). Mỗi mã chỉ xuất hiện sau khi đã xảy ra.
 
 ## Giới hạn
 
-- Client tới edge bằng HTTP/2 qua TLS (ALPN `h2`); HTTP/2 không mã hoá (h2c) tới edge chưa được nhận. gRPC-Web chạy
-  được cả qua HTTP/1.1.
-- Kiểm tra body request của ModSecurity đọc hết body trước khi gửi upstream: lời gọi gRPC khi đó đi đường có đệm,
-  đường này không chuyển trailers. Hãy tắt kiểm tra body request cho location gRPC.
-- `proxy_cache`, `error_page` / `grpc_intercept_errors` và `sub_filter` không áp dụng cho gRPC.
+- Client tới edge bằng HTTP/2 qua TLS (ALPN `h2`) hoặc, từ 1.6.1, HTTP/2 không mã hoá (h2c, prior knowledge) trên
+  socket có `http2 on`. gRPC-Web chạy được cả qua HTTP/1.1.
+- Kiểm tra body request của ModSecurity đọc hết body trước khi gửi upstream: lời gọi khi đó đi đường có đệm (từ
+  1.6.1 đường này chuyển trailers và cầu nối gRPC-Web), hợp với lời gọi unary và streaming nhưng không hợp stream hai
+  chiều tương tác.
+- `proxy_cache` và `sub_filter` không áp dụng cho gRPC; `error_page` chỉ áp dụng cho lỗi HTTP của upstream khi bật
+  `grpc_intercept_errors on`.
 - Không tạo trailers gRPC-Web nén (cờ `0x81`); message nén của upstream được chuyển nguyên.

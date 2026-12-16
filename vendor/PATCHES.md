@@ -46,3 +46,14 @@ OpenSSL/BoringSSL-only: #1118 #1027.
 - pingora-core (listeners/tls/rustls, protocols/tls/rustls/stream.rs): `ConfigSelector` returns a `Selection` —
   a configuration now (`Ready`) or a future to wait for (`Wait`), so the TLS handshake of a name without a
   certificate can wait for an on-demand ACME order.
+
+## v1.6.1
+- pingora-core (apps/mod.rs, apps/h2c.rs): cleartext HTTP/2 — the prior-knowledge sniff compares the preface byte by
+  byte (`Peek::try_peek_prefix`, so an HTTP/1.1 client is told apart on its first byte instead of waiting for 24
+  bytes), and `HttpServerOptions::h2c_upgrade` accepts the HTTP/1.1 `Upgrade: h2c` handshake: the first request is
+  read ahead (`HttpSession::preread_request`), answered `101`, and replayed to the HTTP/2 server as stream 1
+  (HPACK literals) after the client's preface and SETTINGS.
+- pingora-core (v1/server.rs): `preread_request` / `take_preread_result` / `preread_len` — read the request head
+  before deciding the protocol, without reading it twice.
+- pingora-core (connectors/l4.rs, protocols/l4/ext.rs): `BindTo::transparent` sets `IP_TRANSPARENT` /
+  `IPV6_TRANSPARENT` before binding (`proxy_bind … transparent`).

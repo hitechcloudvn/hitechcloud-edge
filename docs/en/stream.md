@@ -120,7 +120,11 @@ Directives may be written in the `stream` block (default for all its servers) or
 
 Accepted without effect (the edge does it another way): `tcp_nodelay` (always on), `proxy_buffer_size`,
 `preread_buffer_size`, `resolver`, `ssl_ciphers`, `ssl_session_*`, `proxy_ssl_ciphers`, `proxy_ssl_session_reuse`,
-`proxy_ssl_verify_depth`, hash sizes. Not implemented yet (a warning at load time): `proxy_bind`.
+`proxy_ssl_verify_depth`, hash sizes.
+
+`proxy_bind <address>[:port] [transparent] | off` (since 1.6.1, stream and stream server): source address of the
+connections (TCP) and datagrams (UDP) to the upstream; variables allowed (`proxy_bind $remote_addr transparent;`
+keeps the client's address, with `CAP_NET_ADMIN` and matching routing); an empty value means no bind.
 
 ### TLS to the upstream (`proxy_ssl`)
 
@@ -203,6 +207,6 @@ old one keeps answering the sessions it holds.
 
 ## Limits of this version
 
-- No `proxy_bind`; no DTLS (`proxy_ssl` is TCP only).
+- No DTLS (`proxy_ssl` is TCP only).
 - PROXY protocol is sent for TCP only.
 - One server per socket; a port cannot be shared between a stream server and an HTTP server.

@@ -1,5 +1,45 @@
 > **English** | [Tiếng Việt](RELEASE_NOTES.vi.md)
 
+# hitechcloud-edge v1.6.1
+
+Closes the gaps left open in 1.5.x–1.6.0: directives that used to warn "not implemented" now work. Nothing changes for
+an existing configuration, except the first point under **Behaviour changes**.
+
+- **Cleartext HTTP/2 from clients (h2c)**: a cleartext socket with `http2 on` (or `listen … http2`) accepts HTTP/2
+  with prior knowledge next to HTTP/1.1 (the preface is recognised on the first byte that differs, so HTTP/1.1
+  clients are not delayed); `h2c_upgrade on` (default off) also accepts the HTTP/1.1 `Upgrade: h2c` handshake (first
+  request of a connection, without a body; its response comes back on HTTP/2 stream 1). `Upgrade: h2c` and
+  `HTTP2-Settings` are never passed to upstreams.
+- **gRPC**: `grpc_intercept_errors` (upstream HTTP errors go to `error_page`; the request body is read first),
+  `grpc_bind`, `grpc_ssl_certificate` / `grpc_ssl_certificate_key`. The buffered gRPC path (also used when the WAF reads
+  the request body) now passes trailers, bridges gRPC-Web and answers upstream failures as gRPC statuses — before,
+  such calls lost their `grpc-status`.
+- **Upstream connections**: `proxy_ssl_certificate` / `proxy_ssl_certificate_key` (client certificate for HTTPS
+  upstreams, checked against its key at load time), `proxy_bind <address>[:port] [transparent] | off` for HTTP and
+  stream (TCP and UDP) upstreams. Connections with different client certificates or source addresses are never
+  shared in the pool.
+- **Request rewriting**: `proxy_method`, `proxy_set_body` (variables allowed).
+- **Bandwidth**: `limit_rate`, `limit_rate_after`, `$limit_rate` (`set`), the upstream's `X-Accel-Limit-Rate`, and
+  `proxy_limit_rate` — for proxied responses, static files and FastCGI.
+- **Circuit breaker**: `circuit_breaker max_pending=N` (requests waiting in the group's `queue`; more get 503) and
+  `max_retries=N` (requests of the group retrying at the same time; beyond that the failure is answered), for HTTP and
+  stream groups. Metrics `hitechcloud_edge_upstream_circuit_breaker_pending_rejected_total`,
+  `_retries_rejected_total`, `_retries_active`; `hitechcloud_edge_upstream_retries_limited_total{limit="circuit_breaker"}`.
+- **TLS**: `ssl_reject_handshake on` refuses handshakes for a server (typically the default server, for unknown
+  names); such a server needs no certificate.
+- **HTTP/3**: a GET (or HEAD, OPTIONS, DELETE, TRACE) without `Content-Length` whose end of stream arrives in a
+  later packet than its headers is no longer forwarded with an empty chunked body (the edge waits up to 200 ms for
+  the end of such requests).
+- **Queue**: a request no longer waits out the queue timeout for a peer that is at `max_conns` but failed,
+  unhealthy or ejected; it is answered at once.
+
+Behaviour changes:
+
+- A cleartext socket whose servers have `http2 on` now also accepts HTTP/2 with prior knowledge (as the classic
+  server does). HTTP/1.1 requests are not affected.
+
+Still not implemented (warning at load time): `ssi`, `add_trailer`, `proxy_store`, `secure_link`.
+
 # hitechcloud-edge v1.6.0
 
 Load balancing, gRPC, caching and TLS. An existing configuration keeps its behaviour, except for the three points listed

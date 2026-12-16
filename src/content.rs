@@ -444,6 +444,7 @@ pub async fn serve_static(ctx: &mut Ctx, scope: &Scope, session: &mut Session) -
         }
         left -= n as u64;
         ctx.resp.body_bytes_sent += n as u64;
+        crate::limit::pace(ctx, scope, n, false).await;
         session.write_response_body(Some(Bytes::copy_from_slice(&buf[..n])), left == 0).await?;
     }
     Ok(Outcome::Done)

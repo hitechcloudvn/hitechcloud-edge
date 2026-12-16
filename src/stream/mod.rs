@@ -280,6 +280,8 @@ pub struct Server {
     pub tls: Option<Arc<rustls::ServerConfig>>,
     /// TLS to the upstream (`proxy_ssl on`).
     pub upstream_tls: Option<UpstreamTls>,
+    /// `proxy_bind` (address template, `transparent`).
+    pub bind: Option<crate::proxy::bind::Bind>,
     /// `proxy_upload_rate` / `proxy_download_rate` (size templates, evaluated per session).
     pub upload_rate: Option<String>,
     pub download_rate: Option<String>,
@@ -542,6 +544,10 @@ impl Stream {
             logs,
             tls,
             upstream_tls,
+            bind: match pick(ds, stream, "proxy_bind").last() {
+                Some(d) => crate::proxy::bind::parse(d)?,
+                None => None,
+            },
             upload_rate: rate(&pick(ds, stream, "proxy_upload_rate"))?,
             download_rate: rate(&pick(ds, stream, "proxy_download_rate"))?,
             hooks: None,

@@ -115,6 +115,25 @@ location @rate_limited {
 }
 ```
 
+## Response bandwidth (limit_rate)
+
+Since 1.6.1. `limit_rate` caps the speed at which one response is sent to the client, `limit_rate_after` lets the
+first bytes go at full speed:
+
+```
+location /downloads/ {
+    limit_rate_after 1m;
+    limit_rate 512k;          # bytes per second, per response
+}
+```
+
+The rate is taken, in this order, from `set $limit_rate …` in the request, the upstream's `X-Accel-Limit-Rate`
+response header (unless `proxy_ignore_headers X-Accel-Limit-Rate`; `off` = no limit) and the `limit_rate`
+directive (variables allowed). `0` means no limit. The limit applies to proxied responses, static files and FastCGI;
+responses served whole from the micro-cache are sent at once. `proxy_limit_rate <rate>` limits how fast one response
+is read from the upstream (the slower of the two limits wins). The limit is per response: a client opening several
+connections gets the rate on each of them — combine with `limit_conn`.
+
 ## Logging and metrics
 
 Rejections are written to the daemon/error log at `warn` level:

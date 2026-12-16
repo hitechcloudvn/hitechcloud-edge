@@ -80,6 +80,13 @@ pub trait Peek {
     async fn try_peek(&mut self, _buf: &mut [u8]) -> std::io::Result<bool> {
         Ok(false)
     }
+
+    /// hitechcloud-edge: whether the stream starts with `prefix`, reading only until the first byte that differs
+    /// (an HTTP/1 request is told apart from the HTTP/2 preface at once). The bytes stay unread.
+    /// `None` = not supported (use [`Peek::try_peek`]).
+    async fn try_peek_prefix(&mut self, _prefix: &[u8]) -> std::io::Result<Option<bool>> {
+        Ok(None)
+    }
 }
 
 use std::any::Any;

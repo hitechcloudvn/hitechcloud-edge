@@ -462,6 +462,26 @@ từ chối ngay với **503** thay vì dồn thêm tải lên backend đang qu�
 stream, giới hạn tính theo phiên TCP (phiên bị từ chối bị đóng). Số lần từ chối ở
 `hitechcloud_edge_upstream_circuit_breaker_rejected_total{upstream}`. Giới hạn theo từng peer dùng `max_conns`.
 
+Từ 1.6.1 có thêm hai giới hạn (dùng riêng hoặc cùng nhau):
+
+```
+upstream app {
+    server 192.0.2.10:8080 max_conns=200;
+    server 192.0.2.11:8080 max_conns=200;
+    queue 500 timeout=10s;
+    circuit_breaker max_requests=2000 max_pending=100 max_retries=20;
+}
+```
+
+- `max_pending=N`: tối đa N request cùng chờ trong `queue` của nhóm; request thêm bị từ chối ngay với **503** (bản
+  thân `queue` đầy trả 502). Cần có `queue` trong nhóm. Đếm ở
+  `hitechcloud_edge_upstream_circuit_breaker_pending_rejected_total{upstream}`.
+- `max_retries=N`: tối đa N request của nhóm cùng lúc đang thử lại sang peer khác (request giữ một suất từ lần thử
+  lại đầu tới khi kết thúc). Khi hết suất, lỗi được trả về thay vì thử lại — nhóm đang lỗi không bị nhân tải vì thử
+  lại. Đếm ở `hitechcloud_edge_upstream_circuit_breaker_retries_rejected_total{upstream}` và
+  `hitechcloud_edge_upstream_retries_limited_total{upstream,limit="circuit_breaker"}`; suất đang dùng:
+  `hitechcloud_edge_upstream_circuit_breaker_retries_active{upstream}`. Nhóm stream áp dụng cho việc thử kết nối lại.
+
 ### Thử lại (`proxy_next_upstream`)
 
 ```
@@ -671,6 +691,17 @@ FastCGI (`fastcgi_pass`, `fastcgi_param`, `fastcgi_split_path_info`, `fastcgi_in
 tĩnh (`root`, `alias`, `index`, `try_files`, `expires`, request `Range` đơn, `ETag`/`Last-Modified`/304) theo cùng
 mô hình; xem [Tra cứu directive](directives.md).
 
+
+**Chứng chỉ client và địa chỉ nguồn** (từ 1.6.1): `proxy_ssl_certificate` + `proxy_ssl_certificate_key` trình chứng
+chỉ client cho upstream HTTPS yêu cầu (mutual TLS); khoá được kiểm khớp với chứng chỉ khi nạp cấu hình.
+`proxy_bind <address>[:port] [transparent]` đặt địa chỉ nguồn của kết nối tới upstream (`proxy_bind $remote_addr
+transparent;` giữ địa chỉ của client, cần `CAP_NET_ADMIN` và định tuyến phù hợp); `proxy_bind off;` huỷ giá trị thừa
+kế. Kết nối khác chứng chỉ client hay khác địa chỉ nguồn không bao giờ dùng chung trong pool. Dạng `grpc_` hoạt động y
+hệt cho `grpc_pass`.
+
+**Method và body** (từ 1.6.1): `proxy_method POST;` đổi method gửi upstream, `proxy_set_body "…";` thay body của
+request (cả hai cho phép biến).
+
 ## TLS
 
 ```
@@ -775,6 +806,26 @@ tiếp 103 Early Hints và các response 1xx khác từ upstream hay không.
 Kết nối HTTP/2 không còn stream nào mở sẽ bị đóng sau `keepalive_timeout` (cấp http, mặc định 75 s; trước 1.4.0 nó
 mở mãi tới khi client đóng). `keepalive_requests <n>` ở cấp http giới hạn số request phục vụ trên một kết nối của
 client (mặc định không giới hạn).
+
+### HTTP/2 không mã hoá (h2c)
+
+Từ 1.6.1, socket không mã hoá có server bật `http2 on` (hoặc `listen … http2`) nhận thêm HTTP/2 prior knowledge: kết
+nối mở đầu bằng preface HTTP/2 được phục vụ bằng HTTP/2, còn lại là HTTP/1.1 (phân biệt ngay từ byte đầu nên client
+HTTP/1.1 không bị trễ). `$http2` là `h2c` với các request này.
+
+`h2c_upgrade on` (cấp http hoặc server) nhận thêm bắt tay nâng cấp của HTTP/1.1 (`Connection: Upgrade,
+HTTP2-Settings`, `Upgrade: h2c`, một trường `HTTP2-Settings`): request đầu của kết nối, nếu không có body, được trả
+`101 Switching Protocols` và response quay về dưới dạng stream 1 của HTTP/2; các request sau dùng HTTP/2. Request có
+body và request sau trên kết nối HTTP/1.1 vẫn phục vụ bằng HTTP/1.1, như giao thức cho phép. RFC 9113 đã coi bắt tay
+này là lỗi thời nên mặc định tắt. `Upgrade: h2c` và `HTTP2-Settings` không bao giờ được gửi tới upstream.
+
+```
+server {
+    listen 8080;
+    http2 on;           # prior knowledge, ví dụ client gRPC không TLS
+    h2c_upgrade on;     # thêm `curl --http2 http://…`
+}
+```
 
 ## HTTP/3
 

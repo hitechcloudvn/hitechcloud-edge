@@ -54,6 +54,11 @@ pub struct Target {
     pub ssl_ca: Option<(String, Arc<pingora::protocols::tls::CaType>)>,
     /// `proxy_ssl_name <name>`: name sent as SNI and verified (default: the host of proxy_pass).
     pub ssl_name: Option<String>,
+    /// `proxy_ssl_certificate` + `proxy_ssl_certificate_key` (`grpc_ssl_…`): client certificate presented to TLS
+    /// upstreams.
+    pub client_cert: Option<Arc<pingora::utils::tls::CertKey>>,
+    /// `proxy_bind` / `grpc_bind`: local address of upstream connections (evaluated) and `transparent`.
+    pub bind: Option<(std::net::SocketAddr, bool)>,
     /// `proxy_next_upstream` / `_tries` / `_timeout`.
     pub next: NextUpstream,
     /// `grpc_pass`: HTTP/2 to the upstream (prior knowledge for `grpc://`, ALPN h2 for `grpcs://`), the
@@ -99,16 +104,19 @@ pub enum Limit {
     Timeout,
     /// every peer of the group was tried.
     Peers,
+    /// `circuit_breaker max_retries` of the group reached.
+    CircuitBreaker,
 }
 
 impl Limit {
-    pub const ALL: [Limit; 3] = [Limit::Tries, Limit::Timeout, Limit::Peers];
+    pub const ALL: [Limit; 4] = [Limit::Tries, Limit::Timeout, Limit::Peers, Limit::CircuitBreaker];
 
     pub fn name(self) -> &'static str {
         match self {
             Limit::Tries => "tries",
             Limit::Timeout => "timeout",
             Limit::Peers => "peers",
+            Limit::CircuitBreaker => "circuit_breaker",
         }
     }
 }
@@ -223,6 +231,97 @@ fn load_ca(path: &str) -> Result<Arc<pingora::protocols::tls::CaType>, String> {
     Ok(ca)
 }
 
+/// DER certificates of a chain, cached per path.
+type ChainCache = std::sync::Mutex<std::collections::HashMap<String, Arc<Vec<Vec<u8>>>>>;
+
+/// PEM certificate chain → DER certificates (cached per path).
+fn load_chain(path: &str) -> Result<Arc<Vec<Vec<u8>>>, String> {
+    use rustls_pki_types::pem::PemObject;
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<ChainCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(c) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        return Ok(c.clone());
+    }
+    let full = crate::util::conf_path(path);
+    let mut list = Vec::new();
+    for c in rustls_pki_types::CertificateDer::pem_file_iter(&full).map_err(|e| format!("cannot load certificate \"{path}\": {e}"))? {
+        let c = c.map_err(|e| format!("cannot load certificate \"{path}\": {e}"))?;
+        pingora::utils::tls::WrappedX509::parse(c.as_ref().to_vec()).map_err(|e| format!("cannot load certificate \"{path}\": {e}"))?;
+        list.push(c.as_ref().to_vec());
+    }
+    if list.is_empty() {
+        return Err(format!("no certificates in \"{path}\""));
+    }
+    let list = Arc::new(list);
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), list.clone());
+    Ok(list)
+}
+
+/// PEM private key (PKCS#8, PKCS#1 or SEC1) → DER (not cached: secrets stay in the client certificate only).
+fn load_key(path: &str) -> Result<Vec<u8>, String> {
+    use rustls_pki_types::pem::PemObject;
+    let full = crate::util::conf_path(path);
+    let k = rustls_pki_types::PrivateKeyDer::from_pem_file(&full).map_err(|e| format!("cannot load key \"{path}\": {e}"))?;
+    Ok(k.secret_der().to_vec())
+}
+
+/// Client certificate of `cert` + `key` (cached per pair of paths; the key must match the certificate).
+pub fn load_client_cert(cert: &str, key: &str) -> Result<Arc<pingora::utils::tls::CertKey>, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Ck = Arc<pingora::utils::tls::CertKey>;
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), Ck>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let id = (cert.to_string(), key.to_string());
+    if let Some(c) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+        return Ok(c.clone());
+    }
+    let chain = load_chain(cert)?;
+    let der = load_key(key)?;
+    // the TLS client converts the key again for every handshake: check here that it can, and that it matches
+    let pk = rustls_pki_types::PrivateKeyDer::try_from(der.clone()).map_err(|e| format!("cannot load key \"{key}\": {e}"))?;
+    let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&pk).map_err(|e| format!("cannot load key \"{key}\": {e}"))?;
+    let certs: Vec<rustls_pki_types::CertificateDer<'static>> = chain.iter().map(|c| rustls_pki_types::CertificateDer::from(c.clone())).collect();
+    rustls::sign::CertifiedKey::new(certs, signing).keys_match().map_err(|e| format!("key \"{key}\" does not match certificate \"{cert}\": {e}"))?;
+    let ck: Ck = Arc::new(pingora::utils::tls::CertKey::new(chain.to_vec(), der));
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(id, ck.clone());
+    Ok(ck)
+}
+
+/// `proxy_ssl_certificate` + `proxy_ssl_certificate_key` of the scope (`p` = "proxy_" or "grpc_"); variables are
+/// evaluated per request. One without the other is an error (500, logged).
+fn client_cert_of(scope: &Scope, ctx: &mut Ctx, p: &str) -> Result<Option<Arc<pingora::utils::tls::CertKey>>, String> {
+    let cert = scope.first(ctx, &format!("{p}ssl_certificate")).and_then(|d| d.arg(0)).map(str::to_string);
+    let key = scope.first(ctx, &format!("{p}ssl_certificate_key")).and_then(|d| d.arg(0)).map(str::to_string);
+    match (cert, key) {
+        (None, None) => Ok(None),
+        (Some(c), Some(k)) => {
+            let (c, k) = (Template::new(&c).eval(ctx), Template::new(&k).eval(ctx));
+            if c.is_empty() && k.is_empty() {
+                return Ok(None);
+            }
+            load_client_cert(&c, &k).map(Some)
+        }
+        _ => Err(format!("\"{p}ssl_certificate\" and \"{p}ssl_certificate_key\" go together")),
+    }
+}
+
+/// `proxy_bind` / `grpc_bind` of the scope, evaluated. None: off, not set, or an empty / invalid value.
+fn bind_of(scope: &Scope, ctx: &mut Ctx, p: &str) -> Option<(std::net::SocketAddr, bool)> {
+    let b = super::bind::parse(scope.first(ctx, &format!("{p}bind"))?).ok()??;
+    let v = Template::new(&b.addr).eval(ctx);
+    match super::bind::address(&v) {
+        Some(a) => Some((a, b.transparent)),
+        None => {
+            if !v.is_empty() {
+                log::warn!("{p}bind: \"{v}\" is not an address; connecting without bind");
+            }
+            None
+        }
+    }
+}
+
 /// Signature algorithm list of the scope (`proxy_ssl_sigalgs` wins over
 /// `proxy_ssl_conf_command SignatureAlgorithms`).
 fn sigalgs_of(scope: &Scope, ctx: &Ctx) -> Option<String> {
@@ -267,9 +366,18 @@ pub fn validate(directives: &[crate::conf::parse::Directive]) -> Result<(), Stri
     for d in directives {
         // the grpc_ upstream directives share the syntax of their proxy_ counterparts
         let name = match d.name.strip_prefix("grpc_") {
-            Some(r @ ("ssl_verify" | "ssl_trusted_certificate" | "ssl_name" | "next_upstream" | "next_upstream_tries" | "next_upstream_timeout")) => {
-                format!("proxy_{r}")
-            }
+            Some(
+                r @ ("ssl_verify"
+                | "ssl_trusted_certificate"
+                | "ssl_name"
+                | "next_upstream"
+                | "next_upstream_tries"
+                | "next_upstream_timeout"
+                | "ssl_certificate"
+                | "ssl_certificate_key"
+                | "bind"
+                | "intercept_errors"),
+            ) => format!("proxy_{r}"),
             Some("pass") => {
                 grpc_url(d.arg(0).unwrap_or("")).map_err(|e| format!("{e} in {}", d.at()))?;
                 String::new()
@@ -323,6 +431,35 @@ pub fn validate(directives: &[crate::conf::parse::Directive]) -> Result<(), Stri
             }
             "proxy_header_timeout" => {
                 d.arg(0).and_then(parse_time).ok_or_else(|| format!("invalid proxy_header_timeout in {}", d.at()))?;
+            }
+            "proxy_bind" => {
+                super::bind::parse(d)?;
+            }
+            "limit_rate" | "limit_rate_after" | "proxy_limit_rate" => crate::limit::validate_rate(d)?,
+            "proxy_method" => {
+                let m = d.arg(0).filter(|_| d.args.len() == 1).ok_or_else(|| format!("invalid number of arguments in \"proxy_method\" in {}", d.at()))?;
+                if !m.contains('$') && (m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))) {
+                    return Err(format!("invalid method \"{m}\" in \"proxy_method\" in {}", d.at()));
+                }
+            }
+            "proxy_set_body" if d.args.len() != 1 => {
+                return Err(format!("invalid number of arguments in \"proxy_set_body\" in {}", d.at()));
+            }
+            "ssl_reject_handshake" if !matches!(d.arg(0), Some("on" | "off")) || d.args.len() != 1 => {
+                return Err(format!("invalid value in \"ssl_reject_handshake\" (on or off) in {}", d.at()));
+            }
+            "h2c_upgrade" if !matches!(d.arg(0), Some("on" | "off")) || d.args.len() != 1 => {
+                return Err(format!("invalid value in \"h2c_upgrade\" (on or off) in {}", d.at()));
+            }
+            "proxy_intercept_errors" if !matches!(d.arg(0), Some("on" | "off")) || d.args.len() != 1 => {
+                return Err(format!("invalid value in \"{}\" (on or off) in {}", d.name, d.at()));
+            }
+            "proxy_ssl_certificate" | "proxy_ssl_certificate_key" => {
+                let f = d.arg(0).filter(|_| d.args.len() == 1).ok_or_else(|| format!("invalid number of arguments in \"{}\" in {}", d.name, d.at()))?;
+                if !f.contains('$') {
+                    let r = if d.name.ends_with("_key") { load_key(f).map(|_| ()) } else { load_chain(f).map(|_| ()) };
+                    r.map_err(|e| format!("{e} in {}", d.at()))?;
+                }
             }
             "proxy_cookie_domain" | "proxy_cookie_path" | "proxy_cookie_flags" => super::cookie::validate(d)?,
             "autoindex_format" if !matches!(d.arg(0), Some("html" | "json")) || d.args.len() != 1 => {
@@ -447,8 +584,9 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         let tail = ctx.uri.strip_prefix(prefix).unwrap_or(&ctx.uri);
         format!("{uri_part}{}{args_q}", escape_uri(tail))
     };
+    let client_cert = if tls { client_cert_of(scope, ctx, p)? } else { None };
+    let bind = bind_of(scope, ctx, p);
     let off = |n: &str| scope.first(ctx, &format!("{p}{n}")).and_then(|d| d.arg(0)) == Some("off");
-    let on = |n: &str| !grpc && scope.first(ctx, &format!("{p}{n}")).and_then(|d| d.arg(0)) == Some("on");
     let arg = |n: &str| scope.first(ctx, &format!("{p}{n}")).and_then(|d| d.arg(0));
     let read_timeout = time_of(scope, ctx, &format!("{p}read_timeout"), 60);
     let scheme = match (grpc, tls) {
@@ -467,7 +605,7 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         connect_timeout: time_of(scope, ctx, &format!("{p}connect_timeout"), 60),
         read_timeout,
         send_timeout: time_of(scope, ctx, &format!("{p}send_timeout"), 60),
-        intercept_errors: on("intercept_errors"),
+        intercept_errors: scope.first(ctx, &format!("{p}intercept_errors")).and_then(|d| d.arg(0)) == Some("on"),
         buffering: !grpc && !off("buffering"),
         read_ahead: read_ahead_of(scope, ctx, !grpc && !off("buffering")),
         read_ahead_limit: scope
@@ -481,6 +619,8 @@ pub fn target(ctx: &mut Ctx, scope: &Scope) -> Result<Option<Target>, String> {
         ssl_verify: !off("ssl_verify"),
         ssl_ca: arg("ssl_trusted_certificate").and_then(|f| load_ca(f).ok().map(|c| (f.to_string(), c))),
         ssl_name: arg("ssl_name").map(str::to_string),
+        client_cert,
+        bind,
         next: NextUpstream::of(scope, ctx, read_timeout, p),
         grpc,
     };
@@ -518,7 +658,12 @@ fn connection_nominated(client: &RequestHeader) -> Vec<String> {
 
 /// Builds the upstream request from the client request header.
 pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &RequestHeader) -> Result<RequestHeader, String> {
-    let mut req = RequestHeader::build(ctx.method.as_str(), t.request_uri.as_bytes(), None).map_err(|e| e.to_string())?;
+    // proxy_method: another method for the upstream (variables allowed; empty = the client's)
+    let method = match scope.first(ctx, "proxy_method").and_then(|d| d.arg(0)).filter(|_| !t.grpc).map(str::to_string) {
+        Some(m) => Some(Template::new(&m).eval(ctx)).filter(|m| !m.is_empty()).unwrap_or_else(|| ctx.method.clone()),
+        None => ctx.method.clone(),
+    };
+    let mut req = RequestHeader::build(method.as_str(), t.request_uri.as_bytes(), None).map_err(|e| e.to_string())?;
     let p = if t.grpc { "grpc_" } else { "proxy_" };
     // proxy_set_header: configured list (innermost level) + defaults Host/Connection unless overridden.
     // grpc_set_header: the default :authority is the client's host; no Connection (HTTP/2).
@@ -546,10 +691,19 @@ pub fn upstream_request(ctx: &mut Ctx, scope: &Scope, t: &Target, client: &Reque
     }
     if pass_headers {
         let nominated = connection_nominated(client);
+        // `Upgrade: h2c` is between the client and the edge (RFC 9113 §3.1): never asked of the upstream
+        let h2c_only =
+            client.headers.get_all("upgrade").iter().flat_map(|v| v.as_bytes().split(|b| *b == b',')).all(|t| t.trim_ascii().eq_ignore_ascii_case(b"h2c"));
         let mut cookie_done = false;
         for (name, value) in client.headers.iter() {
             let ln = name.as_str();
-            if HOP.contains(&ln) || ln == "content-length" || nominated.iter().any(|n| n == ln) || sets.iter().any(|(n, _)| n.eq_ignore_ascii_case(ln)) {
+            if HOP.contains(&ln)
+                || ln == "content-length"
+                || ln == "http2-settings"
+                || (ln == "upgrade" && h2c_only)
+                || nominated.iter().any(|n| n == ln)
+                || sets.iter().any(|(n, _)| n.eq_ignore_ascii_case(ln))
+            {
                 continue;
             }
             if ln == "cookie" {
@@ -693,6 +847,17 @@ pub fn upstream_response(ctx: &mut Ctx, scope: &Scope, t: &Target, resp: &mut Re
     }
     if let Some(c) = ctx.vars.remove(STICKY_VAR) {
         let _ = resp.append_header("Set-Cookie", c);
+    }
+    // X-Accel-Limit-Rate: limit_rate of this response (bytes per second), unless ignored
+    if let Some(v) = resp.headers.get("x-accel-limit-rate").and_then(|v| v.to_str().ok()) {
+        let ignored = scope
+            .get(ctx, &format!("{}ignore_headers", if t.grpc { "grpc_" } else { "proxy_" }))
+            .iter()
+            .flat_map(|d| d.args.iter())
+            .any(|a| a.eq_ignore_ascii_case("X-Accel-Limit-Rate"));
+        if !ignored {
+            ctx.upstream_limit_rate = if v.trim().eq_ignore_ascii_case("off") { Some(0) } else { v.trim().parse().ok() };
+        }
     }
     ctx.resp.upstream_headers = resp.headers.iter().map(|(n, v)| (n.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
     let p = if t.grpc { "grpc_" } else { "proxy_" };

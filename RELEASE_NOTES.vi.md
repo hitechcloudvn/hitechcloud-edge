@@ -1,5 +1,43 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
+# hitechcloud-edge v1.6.1
+
+Lấp các khoảng trống còn lại của 1.5.x–1.6.0: các directive trước đây cảnh báo "not implemented" nay đã hoạt động.
+Cấu hình hiện có không đổi, trừ điểm đầu ở mục **Thay đổi hành vi**.
+
+- **HTTP/2 không mã hoá từ client (h2c)**: socket không mã hoá có `http2 on` (hoặc `listen … http2`) nhận HTTP/2 prior
+  knowledge bên cạnh HTTP/1.1 (nhận ra preface ngay từ byte đầu khác nhau, client HTTP/1.1 không bị trễ);
+  `h2c_upgrade on` (mặc định tắt) nhận thêm bắt tay HTTP/1.1 `Upgrade: h2c` (request đầu của kết nối, không có body;
+  response trả về trên stream 1 của HTTP/2). `Upgrade: h2c` và `HTTP2-Settings` không bao giờ được gửi tới upstream.
+- **gRPC**: `grpc_intercept_errors` (lỗi HTTP của upstream đi qua `error_page`; body request được đọc trước),
+  `grpc_bind`, `grpc_ssl_certificate` / `grpc_ssl_certificate_key`. Đường gRPC có đệm (cũng dùng khi WAF đọc body
+  request) nay chuyển trailers, làm cầu nối gRPC-Web và trả lỗi upstream dưới dạng status gRPC — trước đây các lời gọi
+  này mất `grpc-status`.
+- **Kết nối tới upstream**: `proxy_ssl_certificate` / `proxy_ssl_certificate_key` (chứng chỉ client cho upstream
+  HTTPS, kiểm khớp khoá khi nạp), `proxy_bind <address>[:port] [transparent] | off` cho upstream HTTP và stream (TCP
+  và UDP). Kết nối khác chứng chỉ client hay địa chỉ nguồn không bao giờ dùng chung trong pool.
+- **Viết lại request**: `proxy_method`, `proxy_set_body` (cho phép biến).
+- **Băng thông**: `limit_rate`, `limit_rate_after`, `$limit_rate` (`set`), `X-Accel-Limit-Rate` của upstream và
+  `proxy_limit_rate` — cho response proxy, file tĩnh và FastCGI.
+- **Ngắt mạch**: `circuit_breaker max_pending=N` (số request chờ trong `queue` của nhóm; thêm nữa nhận 503) và
+  `max_retries=N` (số request của nhóm cùng lúc đang thử lại; vượt thì trả lỗi), cho nhóm HTTP và stream. Metric
+  `hitechcloud_edge_upstream_circuit_breaker_pending_rejected_total`, `_retries_rejected_total`, `_retries_active`;
+  `hitechcloud_edge_upstream_retries_limited_total{limit="circuit_breaker"}`.
+- **TLS**: `ssl_reject_handshake on` từ chối bắt tay cho một server (thường là server mặc định, cho tên lạ); server
+  như vậy không cần chứng chỉ.
+- **HTTP/3**: GET (hoặc HEAD, OPTIONS, DELETE, TRACE) không có `Content-Length` mà tín hiệu kết thúc stream đến ở gói
+  sau phần header không còn bị chuyển lên upstream với body chunked rỗng (edge chờ tối đa 200 ms cho phần kết thúc
+  của các request này).
+- **Queue**: request không còn chờ hết thời gian queue cho peer đang ở `max_conns` nhưng đã lỗi, không khoẻ hay bị
+  loại tạm; nó được trả lời ngay.
+
+Thay đổi hành vi:
+
+- Socket không mã hoá có server bật `http2 on` nay nhận thêm HTTP/2 prior knowledge (như server cổ điển). Request
+  HTTP/1.1 không bị ảnh hưởng.
+
+Vẫn chưa hiện thực (cảnh báo khi nạp): `ssi`, `add_trailer`, `proxy_store`, `secure_link`.
+
 # hitechcloud-edge v1.6.0
 
 Cân tải, gRPC, cache và TLS. Cấu hình hiện có giữ nguyên hành vi, trừ ba điểm ở mục **Thay đổi hành vi**.

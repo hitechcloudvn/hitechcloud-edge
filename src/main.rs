@@ -122,6 +122,11 @@ fn serve(args: &[String], rt: engine::Runtime, tree: Vec<conf::parse::Directive>
             quic.push(h3::Listener { addr, app, tls: Arc::new(tls) });
             continue;
         }
+        // cleartext HTTP/2 (h2c): `listen … http2` or `http2 on` in a server of this socket — prior knowledge (the
+        // preface is recognised on the first byte that differs from it) and, with `h2c_upgrade on`, the HTTP/1.1
+        // `Upgrade: h2c` handshake
+        let h2c = !l.ssl && servers.iter().any(|s| tls::http2_on(s, &rt.http.directives, l.http2));
+        let h2c_upgrade = h2c && servers.iter().any(|s| tls::h2c_upgrade_on(s, &rt.http.directives));
         let Some(vh) = conf::model::VirtualHosts::new(l.addr, false, servers) else { continue };
         let vh = Arc::new(vh);
         let edge = server::Edge { rt: rt.clone(), vhosts: vh.clone(), https: l.ssl, connector: connector.clone(), conn_seq: seq.clone() };
@@ -136,6 +141,8 @@ fn serve(args: &[String], rt: engine::Runtime, tree: Vec<conf::parse::Directive>
             // the requests of one connection when set.
             o.h2_idle_timeout = Some(std::time::Duration::from_secs(server::keepalive_timeout(&rt).unwrap_or(75))).filter(|d| !d.is_zero());
             o.keepalive_request_limit = server::keepalive_requests(&rt);
+            o.h2c = h2c;
+            o.h2c_upgrade = h2c_upgrade;
             app.server_options = Some(o);
         }
         if l.proxy_protocol {

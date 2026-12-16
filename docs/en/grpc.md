@@ -63,9 +63,15 @@ server {
 | `grpc_ssl_name <name>` | http, server, location | host of `grpc_pass` | Name sent as SNI and verified. |
 
 Accepted without effect (listed by `hitechcloud-edge -t --stats`): `grpc_buffer_size`, `grpc_socket_keepalive`,
-`grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`, `grpc_ssl_ciphers`. Not implemented yet (a
-warning at start, the directive does nothing): `grpc_intercept_errors`, `grpc_bind`, `grpc_ssl_certificate`,
-`grpc_ssl_certificate_key`.
+`grpc_ssl_session_reuse`, `grpc_ssl_server_name`, `grpc_ssl_protocols`, `grpc_ssl_ciphers`.
+
+Since 1.6.1:
+
+| Directive | Context | Default | Meaning |
+|---|---|---|---|
+| `grpc_ssl_certificate <file>`, `grpc_ssl_certificate_key <file>` | http, server, location | — | Client certificate presented to a `grpcs://` upstream (mutual TLS); the key is checked against the certificate at load time. |
+| `grpc_bind <address>[:port] [transparent] \| off` | http, server, location | — | Source address of upstream connections (variables allowed), like `proxy_bind`. |
+| `grpc_intercept_errors on\|off` | http, server, location | `off` | An upstream response with HTTP status 300 or more (a proxy or load balancer in front of the gRPC server answering 503, a 404 from a non-gRPC server…) goes to `error_page` for that status. The request body is read before the call, so use it for unary, server-streaming and client-streaming calls, not for interactive bidirectional streams. Responses with status 200 keep their messages and trailers. |
 
 The `proxy_` directives do not apply to a `grpc_pass` location (except `proxy_ssl_sigalgs`,
 `proxy_ssl_trusted_public_key` and `proxy_header_timeout`, shared by both).
@@ -107,9 +113,11 @@ stream reset). Codes appear once they occurred.
 
 ## Limits
 
-- Clients reach the edge over HTTP/2 with TLS (ALPN `h2`); plaintext HTTP/2 (h2c) to the edge is not accepted.
-  gRPC-Web also works over HTTP/1.1.
-- ModSecurity request-body inspection reads the whole body before the upstream: a gRPC call with it goes through the
-  buffered path, which does not pass trailers. Keep request-body inspection off for gRPC locations.
-- `proxy_cache`, `error_page` / `grpc_intercept_errors` and `sub_filter` do not apply to gRPC.
+- Clients reach the edge over HTTP/2 with TLS (ALPN `h2`) or, since 1.6.1, over cleartext HTTP/2 (h2c, prior
+  knowledge) on a socket with `http2 on`. gRPC-Web also works over HTTP/1.1.
+- ModSecurity request-body inspection reads the whole body before the upstream: such calls go through the buffered
+  path (since 1.6.1 it passes the trailers and bridges gRPC-Web), which suits unary and streaming calls but not
+  interactive bidirectional streams.
+- `proxy_cache` and `sub_filter` do not apply to gRPC; `error_page` applies to upstream HTTP errors only with
+  `grpc_intercept_errors on`.
 - Compressed gRPC-Web trailers (flag `0x81`) are not produced; the upstream's compressed messages are passed as is.

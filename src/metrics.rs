@@ -412,6 +412,12 @@ fn outlier(o: &mut String, prefix: &str, u: &crate::proxy::upstream::Upstream) {
         }
     }
     if let Some(b) = &u.breaker {
-        let _ = writeln!(o, "hitechcloud_edge_{prefix}_circuit_breaker_rejected_total{{upstream=\"{}\"}} {}", u.name, b.rejected.load(Ordering::Relaxed));
+        let n = &u.name;
+        let _ = writeln!(o, "hitechcloud_edge_{prefix}_circuit_breaker_rejected_total{{upstream=\"{n}\"}} {}", b.rejected.load(Ordering::Relaxed));
+        let _ =
+            writeln!(o, "hitechcloud_edge_{prefix}_circuit_breaker_pending_rejected_total{{upstream=\"{n}\"}} {}", b.pending_rejected.load(Ordering::Relaxed));
+        let _ =
+            writeln!(o, "hitechcloud_edge_{prefix}_circuit_breaker_retries_rejected_total{{upstream=\"{n}\"}} {}", b.retries_rejected.load(Ordering::Relaxed));
+        let _ = writeln!(o, "hitechcloud_edge_{prefix}_circuit_breaker_retries_active{{upstream=\"{n}\"}} {}", b.retries_active.load(Ordering::Relaxed));
     }
 }

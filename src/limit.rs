@@ -342,3 +342,103 @@ mod tests {
         assert_eq!(zone_arg("zone=A:10m").unwrap(), ("A".into(), 10 * 1024 * 1024));
     }
 }
+
+/// Response body pacing of one request: `limit_rate` (after `limit_rate_after` bytes) and, for proxied responses,
+/// `proxy_limit_rate`. The rate of `limit_rate` comes, in this order, from `set $limit_rate …`, the upstream's
+/// `X-Accel-Limit-Rate` (unless `proxy_ignore_headers X-Accel-Limit-Rate`) and the directive (variables allowed).
+/// Sizes per second; `0` = no limit.
+#[derive(Debug)]
+pub struct Pacing {
+    client: Option<Pace>,
+    upstream: Option<Pace>,
+}
+
+#[derive(Debug)]
+struct Pace {
+    rate: u64,
+    after: u64,
+    sent: u64,
+    start: Instant,
+}
+
+impl Pace {
+    fn new(rate: u64, after: u64) -> Option<Pace> {
+        (rate > 0).then(|| Pace { rate, after, sent: 0, start: Instant::now() })
+    }
+
+    /// Records `n` more bytes; how long to wait so the average since the start stays at `rate`.
+    fn take(&mut self, n: usize) -> Duration {
+        self.sent += n as u64;
+        if self.sent <= self.after {
+            self.start = Instant::now();
+            return Duration::ZERO;
+        }
+        let due = Duration::from_secs_f64((self.sent - self.after) as f64 / self.rate as f64);
+        due.saturating_sub(self.start.elapsed())
+    }
+}
+
+impl Pacing {
+    fn of(ctx: &mut Ctx, scope: &Scope, proxied: bool) -> Pacing {
+        let size = |v: &str| crate::content::parse_size(v.trim());
+        let rate = match ctx.vars.get("limit_rate").and_then(|v| size(v)) {
+            Some(r) => r,
+            None => match ctx.upstream_limit_rate {
+                Some(r) => r,
+                None => match scope.first(ctx, "limit_rate").and_then(|d| d.arg(0)).map(str::to_string) {
+                    Some(t) => size(&Template::new(&t).eval(ctx)).unwrap_or(0),
+                    None => 0,
+                },
+            },
+        };
+        let after = match scope.first(ctx, "limit_rate_after").and_then(|d| d.arg(0)).map(str::to_string) {
+            Some(t) => size(&Template::new(&t).eval(ctx)).unwrap_or(0),
+            None => 0,
+        };
+        let up = if proxied { scope.first(ctx, "proxy_limit_rate").and_then(|d| d.arg(0)).and_then(size).unwrap_or(0) } else { 0 };
+        Pacing { client: Pace::new(rate, after), upstream: Pace::new(up, 0) }
+    }
+}
+
+/// Delay before passing on a body chunk of `n` bytes (None = none). `proxied`: the body comes from an upstream.
+pub fn body_delay(ctx: &mut Ctx, scope: &Scope, n: usize, proxied: bool) -> Option<Duration> {
+    if ctx.pacing.is_none() {
+        let p = Pacing::of(ctx, scope, proxied);
+        ctx.pacing = Some(p);
+    }
+    let p = ctx.pacing.as_mut()?;
+    let a = p.client.as_mut().map(|c| c.take(n)).unwrap_or_default();
+    let b = p.upstream.as_mut().map(|c| c.take(n)).unwrap_or_default();
+    Some(a.max(b)).filter(|d| !d.is_zero())
+}
+
+/// [`body_delay`] for handlers that write the body themselves: waits.
+pub async fn pace(ctx: &mut Ctx, scope: &Scope, n: usize, proxied: bool) {
+    if let Some(d) = body_delay(ctx, scope, n, proxied) {
+        tokio::time::sleep(d).await;
+    }
+}
+
+/// `limit_rate` / `limit_rate_after` / `proxy_limit_rate` values (`-t`).
+pub fn validate_rate(d: &Directive) -> Result<(), String> {
+    let v = d.arg(0).filter(|_| d.args.len() == 1).ok_or_else(|| format!("invalid number of arguments in \"{}\" in {}", d.name, d.at()))?;
+    if (d.name == "proxy_limit_rate" || !v.contains('$')) && crate::content::parse_size(v).is_none() {
+        return Err(format!("invalid value \"{v}\" in \"{}\" in {}", d.name, d.at()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::Pace;
+    use std::time::Duration;
+
+    #[test]
+    fn pace_after_and_rate() {
+        assert!(Pace::new(0, 0).is_none());
+        let mut p = Pace::new(1000, 500).unwrap();
+        assert_eq!(p.take(500), Duration::ZERO);
+        let d = p.take(1000);
+        assert!(d > Duration::from_millis(900) && d <= Duration::from_millis(1000), "{d:?}");
+    }
+}
