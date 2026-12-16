@@ -2,7 +2,7 @@
 
 > English: [../en/directives.md](../en/directives.md)
 
-Toàn bộ directive mà hitechcloud-edge 1.6.1 hỗ trợ, nhóm theo chủ đề. Viết tắt cho **ngữ cảnh**: `main`, `http`,
+Toàn bộ directive mà hitechcloud-edge 1.7.0 hỗ trợ, nhóm theo chủ đề. Viết tắt cho **ngữ cảnh**: `main`, `http`,
 `server`, `location` (`loc`), `if`, `upstream`. "—" ở cột Mặc định nghĩa là "không đặt". Quy ước cú pháp được
 giải thích trong [hướng dẫn đọc tài liệu](README.md#quy-ước).
 
