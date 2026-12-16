@@ -3,7 +3,7 @@
 > English: [../en/README.md](../en/README.md)
 
 Trang này giải thích cách tổ chức tài liệu, trang nào trả lời câu hỏi nào và các quy ước dùng trong ví dụ. Tài liệu
-mô tả phiên bản **1.6.1**.
+mô tả phiên bản **1.7.0**.
 
 ## Tôi cần đọc trang nào?
 
