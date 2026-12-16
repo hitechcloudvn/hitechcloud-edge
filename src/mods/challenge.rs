@@ -502,7 +502,7 @@ mod tests {
         let n = solve(&t, 8);
         assert_eq!(h.check_token(&t, &n, &bind), Some((8, 60)));
         assert!(h.check_token(&t, &n, &binding("198.51.100.1".parse().unwrap(), "Mozilla/5.0", "example.com")).is_none(), "other network");
-        assert!(h.check_token(&t, "x1", &bind).is_none());
+        assert!(h.check_token(&t, &format!("{n}x"), &bind).is_none(), "not a number");
         assert!(h.check_token(&t.replacen('.', ".9", 1), &n, &bind).is_none(), "tampered level");
         let c = h.cookie_value(now() + 60, 8, &bind);
         assert_eq!(h.clearance(&c, &bind), Some(true));

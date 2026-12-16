@@ -387,10 +387,13 @@ fn open(enc: Enc, cek: &[u8], iv: &[u8], aad: &[u8], ct: &[u8], tag: &[u8]) -> R
 
 // --- key management ----------------------------------------------------------------------------------------------
 
+/// `n` random bytes (at most 64: the largest content encryption key, A256CBC-HS512).
 fn random(n: usize) -> Result<Vec<u8>, String> {
-    let mut v = vec![0u8; n];
-    rand::fill(&mut v).map_err(|_| "random generator failed".to_string())?;
-    Ok(v)
+    if n > 64 {
+        return Err(format!("{n} random bytes asked, at most 64"));
+    }
+    let bytes: [u8; 64] = rand::generate(&rand::SystemRandom::new()).map_err(|_| "random generator failed".to_string())?.expose();
+    Ok(bytes[..n].to_vec())
 }
 
 fn kw_cipher(len: usize) -> &'static key_wrap::AesBlockCipher {

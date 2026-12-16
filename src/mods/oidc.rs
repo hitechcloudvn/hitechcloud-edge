@@ -822,9 +822,13 @@ impl OidcHooks {
         let query = x.query().to_string();
         let tx = cookie_values(x, &self.p.cookie).into_iter().find_map(|v| unseal(&self.key, TX_TYPE, &self.p.name, &v, now).ok());
         let Some(tx) = tx else { return self.fail(x, Failure::State, "no login transaction (cookie missing or expired)") };
-        let field = |k: &str| tx.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let state = query_param(&query, "state").unwrap_or_default();
-        if aws_lc_rs::constant_time::verify_slices_are_equal(state.as_bytes(), field("st").as_bytes()).is_err() {
+        let field = |k: &str| tx.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+        let (Some(expected), Some(redirect_uri), Some(verifier), Some(target), Some(nonce)) = (field("st"), field("r"), field("v"), field("u"), field("n"))
+        else {
+            return self.fail(x, Failure::State, "incomplete login transaction");
+        };
+        let Some(state) = query_param(&query, "state") else { return self.fail(x, Failure::State, "no state") };
+        if aws_lc_rs::constant_time::verify_slices_are_equal(state.as_bytes(), expected.as_bytes()).is_err() {
             return self.fail(x, Failure::State, "state mismatch");
         }
         if let Some(e) = query_param(&query, "error") {
@@ -838,11 +842,11 @@ impl OidcHooks {
             Ok(m) => m,
             Err(e) => return self.fail(x, Failure::Discovery, &e),
         };
-        let id_token = match self.exchange(&meta, &code, &field("r"), &field("v")).await {
+        let id_token = match self.exchange(&meta, &code, redirect_uri, verifier).await {
             Ok(t) => t,
             Err(e) => return self.fail(x, Failure::TokenEndpoint, &e),
         };
-        let claims = match self.validate(&meta, &id_token, &field("n"), now).await {
+        let claims = match self.validate(&meta, &id_token, nonce, now).await {
             Ok(c) => c,
             Err((why, e)) => return self.fail(x, why, &e),
         };
@@ -852,7 +856,7 @@ impl OidcHooks {
         SUCCEEDED.fetch_add(1, Relaxed);
         Flow::Respond(
             Response::status(302)
-                .header("Location", safe_target(&field("u")))
+                .header("Location", safe_target(target))
                 .header("Set-Cookie", self.cookie(x, &cookie, self.p.session_ttl))
                 .header("Cache-Control", "no-store"),
         )
