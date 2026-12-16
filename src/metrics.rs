@@ -190,6 +190,10 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         l(&crate::mods::jwt::JWKS_FETCHES[0]),
         l(&crate::mods::jwt::JWKS_FETCHES[1])
     );
+    crate::mods::crowdsec::prometheus(&mut o);
+    crate::mods::challenge::prometheus(&mut o);
+    crate::mods::oidc::prometheus(&mut o);
+    crate::mods::envoy::prometheus(&mut o);
     let _ = writeln!(o, "# TYPE hitechcloud_edge_auth_requests_total counter");
     for (i, r) in ["allowed", "denied", "error"].iter().enumerate() {
         let _ = writeln!(o, "hitechcloud_edge_auth_requests_total{{result=\"{r}\"}} {}", l(&AUTH_REQUESTS[i]));
@@ -289,6 +293,8 @@ pub fn prometheus(rt: &crate::engine::Runtime) -> String {
         let _ = writeln!(o, "hitechcloud_edge_limit_req_total{{zone=\"{}\",result=\"delayed\"}} {}", z.name, l(&z.delayed));
         let _ = writeln!(o, "hitechcloud_edge_limit_req_total{{zone=\"{}\",result=\"rejected\"}} {}", z.name, l(&z.rejected));
     }
+    let shared: Vec<&crate::limit::ReqZone> = rt.limits.req.values().map(|z| z.as_ref()).collect();
+    crate::limit_shared::prometheus(&mut o, &shared);
     for z in rt.limits.conn.values() {
         let _ = writeln!(o, "hitechcloud_edge_limit_conn_rejected_total{{zone=\"{}\"}} {}", z.name, l(&z.rejected));
     }

@@ -67,6 +67,8 @@ pub struct Runtime {
     pub sinks: Vec<crate::events::Sink>,
     /// `admin_api` (None = off).
     pub admin: Option<crate::admin::Conf>,
+    /// Fingerprint variables used by the configuration (`$ja4`…).
+    pub fingerprints: crate::ja4::Usage,
 }
 
 impl Runtime {
@@ -109,11 +111,31 @@ impl Runtime {
         let stream = crate::stream::Stream::build(&http.main, &hostname, &ext)?.map(std::sync::Arc::new);
         let sinks = crate::events::sinks(&http.main)?;
         let admin = crate::admin::Conf::build(&http.main)?;
+        let fingerprints = crate::ja4::Usage::scan(&http);
         #[cfg(not(feature = "wasm"))]
         if let Some(d) = find_wasm(&http) {
             return Err(format!("\"{}\" needs a binary built with the \"wasm\" feature in {}", d.name, d.at()));
         }
-        Ok(Runtime { http, tables, geoip, scripts, upstreams, types, cache_zones, limits, waf, log_formats, hostname, ext, acme, otel, stream, sinks, admin })
+        Ok(Runtime {
+            http,
+            tables,
+            geoip,
+            scripts,
+            upstreams,
+            types,
+            cache_zones,
+            limits,
+            waf,
+            log_formats,
+            hostname,
+            ext,
+            acme,
+            otel,
+            stream,
+            sinks,
+            admin,
+            fingerprints,
+        })
     }
 }
 

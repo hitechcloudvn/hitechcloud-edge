@@ -48,6 +48,8 @@ pub struct ReqInfo {
     pub connection_requests: u64,
     /// Client / destination announced by a PROXY protocol header (`listen ... proxy_protocol`).
     pub proxy_protocol: Option<crate::proxyproto::ProxyAddr>,
+    /// JA4 fingerprint of the TLS ClientHello (only read when the configuration uses `$ja4` / `$ja4_r`).
+    pub ja4: Option<Arc<crate::ja4::Fingerprint>>,
 }
 
 impl ReqInfo {
@@ -267,6 +269,8 @@ impl Ctx {
                 IpAddr::V6(v) => String::from_utf8_lossy(&v.octets()).into_owned(),
             },
             "realip_remote_addr" => self.req.peer.ip().to_string(),
+            "ja4" => self.req.ja4.as_ref().map(|f| f.ja4.clone()).unwrap_or_default(),
+            "ja4_r" => self.req.ja4.as_ref().map(|f| f.ja4_r.clone()).unwrap_or_default(),
             "proxy_protocol_addr" => self.req.proxy_protocol.map(|p| p.src.ip().to_string()).unwrap_or_default(),
             "proxy_protocol_port" => self.req.proxy_protocol.map(|p| p.src.port().to_string()).unwrap_or_default(),
             "proxy_protocol_server_addr" => self.req.proxy_protocol.map(|p| p.dst.ip().to_string()).unwrap_or_default(),

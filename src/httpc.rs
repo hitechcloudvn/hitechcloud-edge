@@ -1,4 +1,4 @@
-//! Small HTTP client for the edge's own outgoing requests (forward_auth, JWKS, OTLP export): HTTP/1.1 and HTTP/2
+//! Small HTTP client for the edge's own outgoing requests (forward_auth, JWKS, OTLP export, ext_authz, ext_proc): HTTP/1.1 and HTTP/2
 //! (ALPN over TLS, prior knowledge for `h2c`), TLS verified against the system trust store, bounded response
 //! bodies, a deadline per request.
 
@@ -44,6 +44,24 @@ pub fn client() -> Result<&'static Client, String> {
 /// Shared HTTP/2-only client (gRPC: prior knowledge over plain TCP, ALPN h2 over TLS).
 pub fn h2_client() -> Result<&'static Client, String> {
     static C: OnceLock<Result<Client, String>> = OnceLock::new();
+    C.get_or_init(|| {
+        let c = connector(true)?;
+        Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .http2_only(true)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .build(c))
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+/// Body of a streamed request (gRPC bidirectional streams of `ext_proc`).
+pub type StreamBody = http_body_util::combinators::UnsyncBoxBody<Bytes, std::convert::Infallible>;
+pub type StreamClient = hyper_util::client::legacy::Client<Connector, StreamBody>;
+
+/// Shared HTTP/2-only client with streamed request bodies (prior knowledge over plain TCP, ALPN h2 over TLS).
+pub fn h2_stream_client() -> Result<&'static StreamClient, String> {
+    static C: OnceLock<Result<StreamClient, String>> = OnceLock::new();
     C.get_or_init(|| {
         let c = connector(true)?;
         Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())

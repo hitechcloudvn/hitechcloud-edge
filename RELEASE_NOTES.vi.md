@@ -1,5 +1,51 @@
 > [English](RELEASE_NOTES.md) | **Tiếng Việt**
 
+# hitechcloud-edge v1.7.0
+
+Bảo mật và định danh. Mọi tính năng mới **mặc định tắt**: cấu hình hiện có giữ nguyên hành vi.
+
+- **Bouncer CrowdSec** (module `http.security.crowdsec`): `crowdsec_lapi <url> api_key_file=…` kéo luồng quyết định
+  của CrowdSec Local API (toàn bộ khi khởi động, sau đó phần thay đổi mỗi `interval`), `crowdsec on` kiểm tra địa chỉ
+  client sau luật real IP — nên dùng được sau CDN hoặc WAF, khác với bouncer tường lửa — theo quyết định `Ip` và
+  `Range` (IPv4/IPv6, tối đa 1.000.000), `crowdsec_status` (mặc định 403). Quyết định `captcha` được chuyển sang thử
+  thách bot khi bật. `failure_mode=open` (mặc định) giữ quyết định gần nhất khi không tới được LAPI;
+  `failure_mode=closed` trả 503 khi chúng cũ hơn `max_stale`. `$crowdsec_decision`, metric `hitechcloud_edge_crowdsec_*`.
+- **Thử thách bot** (module `http.security.challenge`): `bot_challenge js | pow [difficulty=N]` trả một trang nhỏ
+  chứng minh JavaScript chạy (hoặc giải proof of work SHA-256), rồi đặt cookie thông hành ký HMAC gắn với mạng của
+  client, User-Agent và host (`bot_challenge_secret_file`, `bot_challenge_ttl`); miễn trừ (`bot_challenge_exempt`)
+  và dải IP crawler đã xác minh (`bot_challenge_verified_ranges`, JSON do máy tìm kiếm công bố hoặc danh sách CIDR).
+  `$bot_challenge`, `$bot_verified`, `hitechcloud_edge_bot_challenge_total{result}`.
+- **Giới hạn tốc độ phân tán**: `limit_req_zone … backend=redis://[user@]host[:port][/db]` (kèm
+  `backend_password_file`, `backend_timeout` mặc định 50 ms, `backend_prefix`) giữ zone trong Valkey/Redis, dùng
+  chung cho mọi process và máy cùng backend: cùng thuật toán leaky bucket như zone cục bộ, chạy bằng một script Lua
+  cho mỗi request và backend, theo đồng hồ của máy chủ. Khi backend không trả lời kịp, trạng thái cục bộ của zone quyết
+  định (request vẫn bị giới hạn). Metric `hitechcloud_edge_limit_req_backend_*`.
+- **Dấu vân tay TLS JA4**: `$ja4` và `$ja4_r` (dạng thô), tính từ ClientHello của listener TLS TCP (cả sau PROXY
+  protocol), chỉ khi cấu hình tham chiếu tới chúng hoặc có `ja4 on;`; dùng được trong `log_format`, `map`, `if`, khoá
+  giới hạn, header, và trường firewall `tls.ja4`. JA4H và các phương pháp JA4+ khác theo giấy phép không phải mã nguồn
+  mở nên không được cung cấp (`$ja4h` cảnh báo khi nạp cấu hình).
+- **OpenID Connect** (module `http.auth.oidc`): `oidc_provider` (discovery, `client_secret_basic|post`) và
+  `auth_oidc <provider>`: authorization code flow với PKCE, `state` và `nonce`, kiểm tra ID token (JWKS có xoay khoá,
+  hoặc client secret với HS*), cookie phiên mã hoá (JWE `dir`/`A256GCM`, `oidc_cookie_key_file`),
+  `auth_oidc_claim_header`, `auth_oidc_require` (403), `$oidc_claim_*`, đăng xuất qua `end_session_endpoint` của nhà
+  cung cấp. Request không phải trình duyệt nhận 401. Metric `hitechcloud_edge_oidc_*`. Giải mã JWE (`dir`,
+  `A128KW`/`A256KW`, `RSA-OAEP(-256)`, `ECDH-ES(+A*KW)` với GCM và CBC-HMAC) cũng được module JWT dùng cho token mã hoá.
+- **Dịch vụ ngoài tương thích Envoy**: `ext_authz grpc://… | grpcs://…` (Check của `envoy.service.auth.v3`: thay đổi
+  header, response từ chối, `with_request_body`, `ext_authz_context`, `failure_mode_allow`) và biến thể HTTP
+  `ext_authz http[s]://host[/prefix]` (request được gửi lại cho dịch vụ; 200 là cho phép, `allowed_upstream_headers`;
+  câu trả lời khác được gửi cho client); `ext_proc grpc://…` (stream `envoy.service.ext_proc.v3`: header request, body
+  request có đệm, header response của upstream, response tức thời). Metric `hitechcloud_edge_ext_authz_*`,
+  `hitechcloud_edge_ext_proc_*`.
+- **API module**: `edge-api` 0.1.4 thêm `Hooks::upstream_response_hook` / `on_upstream_response` (hook bất đồng bộ trên
+  header response của upstream).
+
+Thay đổi hành vi: không có với cấu hình hiện có. `limit_req_zone … sync` vẫn không có tác dụng nhưng nay ghi cảnh báo
+chỉ sang `backend=`.
+
+Giới hạn: chưa hỗ trợ backend Valkey qua TLS (`rediss://`) (dùng endpoint cục bộ hoặc đường hầm TLS); phiên OIDC không
+được gia hạn (đăng nhập lại sau `session_ttl`) và không thu hồi được phía máy chủ trước đó; `ext_proc` không stream
+body và không xử lý body response; không có CAPTCHA hình ảnh (thử thách chặn script, không chặn trình duyệt headless).
+
 # hitechcloud-edge v1.6.1
 
 Lấp các khoảng trống còn lại của 1.5.x–1.6.0: các directive trước đây cảnh báo "not implemented" nay đã hoạt động.

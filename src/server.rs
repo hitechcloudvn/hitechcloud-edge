@@ -144,6 +144,7 @@ impl Edge {
                 .and_then(|d| d.socket_digest.as_ref())
                 .and_then(|s| s.extensions.get::<crate::proxyproto::ProxyAddr>())
                 .map(|a| *a),
+            ja4: session.digest().and_then(|d| d.socket_digest.as_ref()).and_then(|s| s.extensions.get::<crate::ja4::Fingerprint>()),
         }
     }
 
@@ -249,7 +250,7 @@ impl Edge {
                     let ctx = st.ctx.as_mut().expect("ctx");
                     if !st.limited {
                         st.limited = true;
-                        match crate::limit::check(ctx, &st.scope) {
+                        match crate::limit::check(ctx, &st.scope).await {
                             crate::limit::Verdict::Reject(code) => {
                                 decision = Decision::Respond { status: code, body: None, location: None };
                                 continue;
@@ -348,7 +349,7 @@ impl Edge {
                             let buffered = if t.grpc {
                                 // gRPC streams both ways with trailers: only a body already read (WAF) is buffered,
                                 // or with grpc_intercept_errors (the status is seen before anything is sent)
-                                ctx.prebody.is_some() || t.intercept_errors
+                                ctx.prebody.is_some() || t.intercept_errors || crate::ext::wants_upstream_response(ctx, &st.scope)
                             } else {
                                 t.intercept_errors
                                     || status_override.is_some()
@@ -357,6 +358,7 @@ impl Edge {
                                     || cached
                                     || next_status
                                     || st.scope.first(ctx, "proxy_set_body").is_some()
+                                    || crate::ext::wants_upstream_response(ctx, &st.scope)
                             };
                             st.target = Some(t);
                             if !buffered {
@@ -1075,6 +1077,11 @@ impl Edge {
                 let _ = p;
                 return Ok(Some(x));
             }
+        }
+        // module hooks on the upstream response (ext_proc): may change its header or answer instead
+        if let Some(r) = crate::ext::upstream_response(ctx, &st.scope, &mut resp).await {
+            up.shutdown().await;
+            return Ok(Some((None, hook_response(ctx, r))));
         }
         if let Some(o) = status_override {
             resp.set_status(o)?;

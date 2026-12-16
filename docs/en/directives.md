@@ -80,7 +80,13 @@ compatibility only (listed by `-t --stats`). Directives of compiled-in modules a
 | `auth_request <uri> \| off;` | http, server, loc | — | Sub-request that decides access: 2xx allowed, 401 (with its `WWW-Authenticate`) and 403 passed on, anything else 500. Since 1.5.0. See [Authentication](auth.md#auth_request). |
 | `auth_request_set $<var> <value>;` | http, server, loc | — | Set a variable from the sub-request's result (`$upstream_http_*`, `$upstream_status`). Since 1.5.0. |
 | `forward_auth <url> [copy_headers=…] [cache=…] [cache_key=…] [timeout=…] \| off;` | http, server, loc | — | External authentication service; its denial (redirect, 401…) goes back to the client. Module `http.auth.forward`, since 1.5.0. See [Authentication](auth.md#forward_auth-module-httpauthforward). |
-| `auth_jwt <realm> [token=…] \| off;` and `auth_jwt_key_file`, `auth_jwt_key_url`, `auth_jwt_algorithms`, `auth_jwt_issuer`, `auth_jwt_audience`, `auth_jwt_leeway`, `auth_jwt_claim_set`, `auth_jwt_claim_header` | http, server, loc | — | JSON Web Token validation (HS/RS/PS/ES/EdDSA, JWKS with rotation, claims to variables/headers). Module `http.auth.jwt`, since 1.5.0. See [Authentication](auth.md#jwt-module-httpauthjwt). |
+| `auth_jwt <realm> [token=…] \| off;` and `auth_jwt_key_file`, `auth_jwt_key_url`, `auth_jwt_algorithms`, `auth_jwt_issuer`, `auth_jwt_audience`, `auth_jwt_leeway`, `auth_jwt_claim_set`, `auth_jwt_claim_header`, `auth_jwt_decrypt_key_file`, `auth_jwt_allow_unsigned_jwe` | http, server, loc | — | JSON Web Token validation (HS/RS/PS/ES/EdDSA, JWKS with rotation, claims to variables/headers). Module `http.auth.jwt`, since 1.5.0. See [Authentication](auth.md#jwt-module-httpauthjwt). |
+| `ext_authz grpc://<host>:<port> \| grpcs://<host>[:port] \| http[s]://<host>[:port][/prefix] \| off [timeout=200ms] [failure_mode_allow=on\|off] [with_request_body=<size>] [include_peer_certificate=off] [allowed_upstream_headers=<name>,…];` | http, server, loc | — | Access decided by an Envoy-compatible gRPC authorization service (`envoy.service.auth.v3.Authorization/Check`). Module `http.auth.ext_authz`, since 1.7.0. See [External services](external-services.md#ext_authz). |
+| `ext_authz_context <key> <template>;` | http, server, loc | — | Adds an entry to `context_extensions` of the `CheckRequest` (variables allowed; repeatable). Since 1.7.0. |
+| `ext_proc grpc://<host>:<port> \| grpcs://<host>[:port] \| off [timeout=200ms] [failure_mode_allow=on\|off] [request_header_mode=send\|skip] [response_header_mode=send\|skip] [request_body_mode=none\|buffered] [response_body_mode=none] [max_body=1m];` | http, server, loc | — | Requests and responses changed by an Envoy-compatible gRPC external processor (`envoy.service.ext_proc.v3.ExternalProcessor/Process`). Module `http.ext_proc`, since 1.7.0. See [External services](external-services.md#ext_proc). |
+| `oidc_provider <name> issuer=<url> client_id=<id> client_secret_file=<file> […];` | http | — | An OpenID Connect provider (discovery, code flow + PKCE). Module `http.auth.oidc`, since 1.7.0. See [Authentication](auth.md#openid-connect-module-httpauthoidc). |
+| `oidc_cookie_key_file <file>;` | http | random per process (warning) | 32-byte key of the encrypted session cookies. Since 1.7.0. |
+| `auth_oidc <provider> \| off;` and `auth_oidc_claim_header <Header> <claim>;`, `auth_oidc_require <claim> <value>…;` | http, server, loc | — | Require an OpenID Connect session (browsers are sent to the provider, other clients get 401); claims to request headers; required claim values (403). Since 1.7.0. |
 
 ## Real client address
 
@@ -265,7 +271,7 @@ See [Rate limiting](rate-limiting.md).
 
 | Directive | Context | Default | Description |
 |---|---|---|---|
-| `limit_req_zone <key> zone=<name>:<size> rate=<n>r/s \| <n>r/m [sync];` | http | — | Request rate zone (`sync` accepted, no effect). |
+| `limit_req_zone <key> zone=<name>:<size> rate=<n>r/s \| <n>r/m [backend=redis://[user@]host[:port][/db]] [backend_password_file=<file>] [backend_timeout=<time>] [backend_prefix=<string>] [sync];` | http | — | Request rate zone. `backend=` keeps the state in Valkey/Redis, shared by every edge (fails to the local state when the backend does not answer); `sync` accepted, no effect (warning). Backend since 1.7.0. See [Rate limiting](rate-limiting.md#sharing-a-zone-between-processes-and-machines-backend). |
 | `limit_req zone=<name> [burst=<n>] [nodelay \| delay=<n>];` | http, server, loc, if | — | Apply a request limit. |
 | `limit_req_status <code>;` | http, server, loc | `503` | Status for rejected requests. |
 | `limit_req_dry_run on \| off;` | http, server, loc | `off` | Count and log only. |
@@ -286,6 +292,12 @@ See [WAF and firewall rules](waf.md).
 | `modsecurity_rules_file <file>;` | http, server, loc | — | Load a rules file (e.g. OWASP CRS setup). |
 | `modsecurity_rules '<rules>';` | http, server, loc | — | Inline rules. |
 | `modsecurity_rules_remote` | — | — | Rejected (not supported). |
+| `crowdsec_lapi <url> api_key_file=<file> [interval=10s] [timeout=5s] [failure_mode=open\|closed] [max_stale=<time>];` | http | — | CrowdSec Local API whose decisions stream is pulled. Module `http.security.crowdsec`, since 1.7.0. See [Bot protection](bot-protection.md). |
+| `crowdsec on \| off;` | http, server, loc | `off` | Check the client address against the CrowdSec decisions. Since 1.7.0. |
+| `crowdsec_status <code>;` | http, server, loc | `403` | Status sent to banned clients. Since 1.7.0. |
+| `bot_challenge off \| js \| pow [difficulty=<bits>];` | http, server, loc, if | `off` | JavaScript / proof-of-work challenge with a signed clearance cookie. Module `http.security.challenge`, since 1.7.0. See [Bot protection](bot-protection.md#bot-challenge-module-httpsecuritychallenge). |
+| `bot_challenge_status`, `bot_challenge_ttl`, `bot_challenge_secret_file` (http), `bot_challenge_exempt`, `bot_challenge_verified_ranges` | http, server, loc | `403`, `1h`, —, —, — | Status of the challenge, cookie lifetime, HMAC key, exemptions, verified crawler ranges. Since 1.7.0. |
+| `ja4 on \| off;` | http | `off` | Read the TLS ClientHello for the firewall field `tls.ja4` even when no `$ja4` / `$ja4_r` is referenced. Since 1.7.0. See [Client fingerprints](fingerprints.md). |
 
 ## Logging
 

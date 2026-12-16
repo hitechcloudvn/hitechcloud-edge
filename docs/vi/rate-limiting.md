@@ -134,6 +134,65 @@ không giới hạn. Áp dụng cho response proxy, file tĩnh và FastCGI; resp
 một lần. `proxy_limit_rate <rate>` giới hạn tốc độ đọc một response từ upstream (giới hạn chậm hơn thắng). Giới hạn
 tính theo từng response: client mở nhiều kết nối được tốc độ đó trên mỗi kết nối — kết hợp với `limit_conn`.
 
+## Chia sẻ một vùng giữa các tiến trình và máy (backend)
+
+Từ 1.7.0. Mặc định một vùng `limit_req` nằm trong bộ nhớ của một tiến trình edge: hai edge sau một bộ cân bằng tải
+mỗi bên đều cho phép trọn tốc độ. Với `backend=`, trạng thái của mọi khoá trong vùng được giữ trong Valkey hoặc Redis,
+nên mọi edge dùng cùng backend (và cùng tên vùng) áp dụng **một** giới hạn chung:
+
+```
+limit_req_zone $binary_remote_addr zone=login:10m rate=5r/m
+               backend=redis://edge@127.0.0.1:6379/2
+               backend_password_file=/etc/hitechcloud-edge/valkey.pass
+               backend_timeout=50ms;
+
+location /login {
+    limit_req zone=login burst=10 nodelay;
+    limit_req_status 429;
+}
+```
+
+| Tham số | Mặc định | Ý nghĩa |
+|---|---|---|
+| `backend=redis://[user@]host[:port][/db]` | — (vùng cục bộ) | Máy chủ Valkey/Redis (chấp nhận cả `valkey://`). Mặc định cổng 6379, database 0. Một máy chủ đơn hoặc primary: không hỗ trợ Redis Cluster / Sentinel. |
+| `backend_password_file=<file>` | — | File chứa mật khẩu (một dòng; tương đối theo thư mục cấu hình). Gửi bằng `AUTH` (`AUTH user password` khi URL có user). Mật khẩu trong URL bị từ chối, để nó không bao giờ xuất hiện trong cấu hình. |
+| `backend_timeout=<time>` | `50ms` | Hạn chót của một lần gọi backend (1ms … 10s). |
+| `backend_prefix=<string>` | `hitechcloud-edge:lr:` | Tiền tố của các khoá; khoá của một client là `<prefix><zone>:<key>`. |
+
+Cách hoạt động:
+
+- Thuật toán giống hệt bản cục bộ (rate, `burst`, `nodelay`, `delay=N`, dry run): một script Lua chạy bằng
+  `EVALSHA` (nạp bằng `EVAL` khi máy chủ trả `NOSCRIPT`) tính phần vượt theo đồng hồ **của máy chủ**, nên các edge có
+  đồng hồ lệch nhau một chút vẫn thống nhất. Độ trễ (delay) do edge áp dụng, như với vùng cục bộ.
+- Mọi giới hạn dùng chung của một request trên cùng một backend được kiểm tra và ghi nhận trong một lần gọi (một
+  lượt khứ hồi). Vùng cục bộ được kiểm tra trước; request bị vùng cục bộ từ chối không đi tới backend. Khi một
+  request dùng nhiều backend, backend sau có thể từ chối một request mà backend trước đã đếm.
+- Mỗi khoá là một hash nhỏ tự hết hạn khi thùng đã rò hết (`PEXPIRE`), nên client không hoạt động không tốn gì. Kích
+  thước vùng (`:10m`) vẫn giới hạn trạng thái dự phòng cục bộ; bộ nhớ của backend do `maxmemory` của nó giới hạn.
+- Kết nối: một pool nhỏ cho mỗi backend (tối đa 32 kết nối), dùng lại giữa các request; chỉ TCP — `rediss://` (TLS)
+  bị từ chối khi nạp cấu hình: đặt máy chủ trên cùng host hoặc mạng riêng, hoặc dùng một đường hầm TLS cục bộ.
+- **Dự phòng cục bộ (fail to local)**: khi backend không trả lời trong `backend_timeout` (bị từ chối kết nối, quá
+  hạn, trả lỗi), request được quyết định bằng trạng thái của vùng trong tiến trình này, nên client vẫn bị giới hạn
+  (theo từng tiến trình) trong lúc backend ngừng. Sau một lần kết nối hỏng, các lần kết nối mới chờ một khoảng lùi
+  (100 ms, gấp đôi tới 5 s) và trong lúc đó request được quyết định cục bộ ngay. Cảnh báo được ghi tối đa 10 s một
+  lần cho mỗi backend:
+
+  ```
+  limit_req backend redis://127.0.0.1:6379/2: connection refused; zone "login" is limited by this process only until it answers again
+  ```
+
+- Tham số `sync` cũ không có tác dụng (có cảnh báo): `backend=` là cách chia sẻ một vùng.
+- Vùng `limit_conn` luôn cục bộ trong một tiến trình (không có backend).
+
+Metrics của vùng dùng chung (theo vùng): `hitechcloud_edge_limit_req_backend_errors_total` (lần gọi hỏng),
+`hitechcloud_edge_limit_req_backend_fallback_total` (request được quyết định cục bộ vì backend hỏng) và summary
+`hitechcloud_edge_limit_req_backend_latency_seconds_sum` / `_count`. `hitechcloud_edge_limit_req_total` đếm cả quyết
+định dùng chung lẫn cục bộ.
+
+Gợi ý cho Valkey/Redis: cấp cho edge một user riêng chỉ được dùng tiền tố và các lệnh cần thiết
+(`ACL SETUSER edge on >… ~hitechcloud-edge:lr:* +evalsha +eval +hmget +hset +pexpire +time +select +ping`), tắt lưu
+trữ bền vững cho database chỉ dùng cho giới hạn, và đặt máy chủ ở gần (hạn chót mặc định là 50 ms).
+
 ## Log và metrics
 
 Các lần từ chối được ghi vào log daemon / log lỗi ở mức `warn`:
@@ -148,4 +207,5 @@ Metrics: `hitechcloud_edge_limit_req_total{zone, result="passed|delayed|rejected
 ## Thay đổi một vùng
 
 Các vùng được dựng lại khi nạp lại. Để đổi khoá hoặc kích thước của một vùng đang được dùng, hãy đặt cho nó một
-**tên mới** và chuyển các directive `limit_req` sang tên đó; bộ đếm bắt đầu lại từ không.
+**tên mới** và chuyển các directive `limit_req` sang tên đó; bộ đếm bắt đầu lại từ không. Vùng dùng chung
+(`backend=`) giữ trạng thái trong backend qua các lần nạp lại và khởi động lại.

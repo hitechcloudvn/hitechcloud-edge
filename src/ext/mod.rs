@@ -32,7 +32,17 @@ pub struct Compiled {
 /// The modules of this binary (first-party and from `edge-build`).
 pub fn compiled() -> Vec<Compiled> {
     #[allow(unused_mut)]
-    let mut list = vec![crate::mods::headers::module(), crate::mods::forward_auth::module(), crate::mods::jwt::module()];
+    // the CrowdSec bouncer runs before the bot challenge (a `captcha` decision is handed to it)
+    let mut list = vec![
+        crate::mods::headers::module(),
+        crate::mods::forward_auth::module(),
+        crate::mods::jwt::module(),
+        crate::mods::crowdsec::module(),
+        crate::mods::challenge::module(),
+        crate::mods::oidc::module(),
+        crate::mods::ext_authz::module(),
+        crate::mods::ext_proc::module(),
+    ];
     #[cfg(feature = "wasm")]
     list.push(crate::mods::wasm::module());
     let first_party = list.into_iter().map(|module| Compiled { module, krate: "hitechcloud-edge" });
@@ -245,6 +255,13 @@ pub struct Extensions {
     _instances: Vec<Box<dyn Instance>>,
     /// Pipeline per server / location, keyed by the address of the `Arc<Server>` / `Arc<Location>`.
     pipelines: HashMap<usize, Arc<[Step]>>,
+    /// Pipeline of the `if` blocks of a location that hold module directives, keyed by [`if_key`].
+    if_pipelines: HashMap<(usize, usize, usize), Arc<[Step]>>,
+}
+
+/// Key of an `if` block of a location: the location, then the block's file and line.
+fn if_key(l: &Arc<Location>, d: &Directive) -> (usize, usize, usize) {
+    (Arc::as_ptr(l) as usize, Arc::as_ptr(&d.file) as *const u8 as usize, d.line)
 }
 
 impl std::fmt::Debug for Extensions {
@@ -268,16 +285,21 @@ impl Extensions {
             let inst = m.module.provision(&cx).map_err(|e| format!("{}: {e}", m.module.info().id))?;
             instances.push(inst);
         }
-        let mut pipelines = HashMap::new();
+        let owned = modules.iter().flat_map(|m| m.module.directives().iter().map(|d| d.name)).collect();
+        let mut p = Pipelines { instances: &instances, modules: &modules, owned, by_scope: HashMap::new(), by_if: HashMap::new() };
         for s in &http.servers {
             let server_ds = to_api(&s.directives);
             let levels: [&[ConfigDirective]; 2] = [&server_ds, &http_ds];
-            add_pipeline(&mut pipelines, Arc::as_ptr(s) as usize, &instances, &levels, &modules)?;
+            p.add(Arc::as_ptr(s) as usize, &levels)?;
+            for d in s.directives.iter().filter(|d| d.name == "if" && p.has_module_directive(d)) {
+                log::warn!("module directives in an \"if\" block at the server level have no effect (put the \"if\" in a location) in {}", d.at());
+            }
             let mut outer: Vec<Vec<ConfigDirective>> = Vec::new();
             for l in s.locations.iter().chain(s.named.values()) {
-                walk_location(l, &mut outer, &server_ds, &http_ds, &instances, &modules, &mut pipelines)?;
+                p.walk_location(l, &mut outer, &server_ds, &http_ds)?;
             }
         }
+        let (pipelines, if_pipelines) = (p.by_scope, p.by_if);
         let info = modules
             .iter()
             .map(|m| {
@@ -286,7 +308,7 @@ impl Extensions {
             })
             .collect();
         let stats = Arc::new(modules.iter().map(|_| Stats::default()).collect());
-        Ok(Extensions { info, stats, _instances: instances, pipelines })
+        Ok(Extensions { info, stats, _instances: instances, pipelines, if_pipelines })
     }
 
     /// Stream hooks of the modules for one stream `server` block (`stream` = the directives of the stream level).
@@ -321,8 +343,13 @@ impl Extensions {
     }
 
     fn pipeline(&self, ctx: &Ctx, scope: &crate::engine::phase::Scope) -> Option<Arc<[Step]>> {
-        if self.pipelines.is_empty() {
+        if self.pipelines.is_empty() && self.if_pipelines.is_empty() {
             return None;
+        }
+        if let (Some(i), Some(l)) = (&scope.if_block, scope.chain.last()) {
+            if let Some(p) = self.if_pipelines.get(&if_key(l, i)) {
+                return Some(p.clone());
+            }
         }
         let key = match scope.chain.last() {
             Some(l) => Arc::as_ptr(l) as usize,
@@ -332,49 +359,76 @@ impl Extensions {
     }
 }
 
-fn walk_location(
-    l: &Arc<Location>,
-    outer: &mut Vec<Vec<ConfigDirective>>,
-    server_ds: &[ConfigDirective],
-    http_ds: &[ConfigDirective],
-    instances: &[Box<dyn Instance>],
-    modules: &[Compiled],
-    pipelines: &mut HashMap<usize, Arc<[Step]>>,
-) -> Result<(), String> {
-    let own = to_api(&l.directives);
-    {
-        let mut levels: Vec<&[ConfigDirective]> = vec![&own];
-        levels.extend(outer.iter().rev().map(Vec::as_slice));
-        levels.push(server_ds);
-        levels.push(http_ds);
-        add_pipeline(pipelines, Arc::as_ptr(l) as usize, instances, &levels, modules)?;
-    }
-    outer.push(own);
-    for c in &l.children {
-        walk_location(c, outer, server_ds, http_ds, instances, modules, pipelines)?;
-    }
-    outer.pop();
-    Ok(())
+/// Builds the hook pipelines of a configuration.
+struct Pipelines<'a> {
+    instances: &'a [Box<dyn Instance>],
+    modules: &'a [Compiled],
+    /// Names of the module directives.
+    owned: std::collections::HashSet<&'static str>,
+    by_scope: HashMap<usize, Arc<[Step]>>,
+    by_if: HashMap<(usize, usize, usize), Arc<[Step]>>,
 }
 
-fn add_pipeline(
-    pipelines: &mut HashMap<usize, Arc<[Step]>>,
-    key: usize,
-    instances: &[Box<dyn Instance>],
-    levels: &[&[ConfigDirective]],
-    modules: &[Compiled],
-) -> Result<(), String> {
-    let scope = edge_api::Scope::new(levels);
-    let mut steps = Vec::new();
-    for (i, inst) in instances.iter().enumerate() {
-        if let Some(h) = inst.hooks(&scope).map_err(|e| format!("{}: {e}", modules[i].module.info().id))? {
-            steps.push(Step { module: i, hooks: h });
+impl Pipelines<'_> {
+    fn has_module_directive(&self, d: &Directive) -> bool {
+        d.children().iter().any(|c| self.owned.contains(c.name.as_str()))
+    }
+
+    fn walk_location(
+        &mut self,
+        l: &Arc<Location>,
+        outer: &mut Vec<Vec<ConfigDirective>>,
+        server_ds: &[ConfigDirective],
+        http_ds: &[ConfigDirective],
+    ) -> Result<(), String> {
+        let own = to_api(&l.directives);
+        {
+            let mut levels: Vec<&[ConfigDirective]> = vec![&own];
+            levels.extend(outer.iter().rev().map(Vec::as_slice));
+            levels.push(server_ds);
+            levels.push(http_ds);
+            self.add(Arc::as_ptr(l) as usize, &levels)?;
+            // An `if` block holding module directives gets its own pipeline (the block is the innermost level);
+            // other `if` blocks use the location's pipeline.
+            let mut ifs: Vec<&Directive> = l.directives.iter().filter(|d| d.name == "if").collect();
+            while let Some(d) = ifs.pop() {
+                ifs.extend(d.children().iter().filter(|c| c.name == "if"));
+                if !self.has_module_directive(d) {
+                    continue;
+                }
+                let inner = to_api(d.children());
+                let mut if_levels = vec![inner.as_slice()];
+                if_levels.extend_from_slice(&levels);
+                if let Some(steps) = self.steps(&if_levels)? {
+                    self.by_if.insert(if_key(l, d), steps);
+                }
+            }
         }
+        outer.push(own);
+        for c in &l.children {
+            self.walk_location(c, outer, server_ds, http_ds)?;
+        }
+        outer.pop();
+        Ok(())
     }
-    if !steps.is_empty() {
-        pipelines.insert(key, steps.into());
+
+    fn add(&mut self, key: usize, levels: &[&[ConfigDirective]]) -> Result<(), String> {
+        if let Some(steps) = self.steps(levels)? {
+            self.by_scope.insert(key, steps);
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn steps(&self, levels: &[&[ConfigDirective]]) -> Result<Option<Arc<[Step]>>, String> {
+        let scope = edge_api::Scope::new(levels);
+        let mut steps = Vec::new();
+        for (i, inst) in self.instances.iter().enumerate() {
+            if let Some(h) = inst.hooks(&scope).map_err(|e| format!("{}: {e}", self.modules[i].module.info().id))? {
+                steps.push(Step { module: i, hooks: h });
+            }
+        }
+        Ok((!steps.is_empty()).then(|| steps.into()))
+    }
 }
 
 /// [`edge_api::Exchange`] over the request context.
@@ -508,6 +562,37 @@ pub fn response_headers(ctx: &mut Ctx, scope: &crate::engine::phase::Scope, resp
         }
     }
     response_body_filters(ctx, &steps, resp);
+}
+
+/// Whether a hook of the scope wants the upstream response header (`Hooks::upstream_response_hook`): the request is
+/// then proxied through the buffered path.
+pub fn wants_upstream_response(ctx: &Ctx, scope: &crate::engine::phase::Scope) -> bool {
+    ctx.rt.ext.pipeline(ctx, scope).is_some_and(|steps| steps.iter().any(|s| s.hooks.upstream_response_hook()))
+}
+
+/// Runs the upstream response hooks of the scope (buffered proxy path). `Some(response)` = answer with it instead.
+pub async fn upstream_response(ctx: &mut Ctx, scope: &crate::engine::phase::Scope, resp: &mut pingora::http::ResponseHeader) -> Option<Response> {
+    let rt = ctx.rt.clone();
+    let steps = rt.ext.pipeline(ctx, scope)?;
+    for s in steps.iter().filter(|s| s.hooks.upstream_response_hook()) {
+        let stats = &rt.ext.stats[s.module];
+        stats.header_calls.fetch_add(1, Ordering::Relaxed);
+        let mut x = Exch(ctx);
+        let mut r = Resp(resp);
+        match std::panic::AssertUnwindSafe(s.hooks.on_upstream_response(&mut x, &mut r)).catch_unwind().await {
+            Ok(Flow::Continue) => {}
+            Ok(Flow::Respond(r)) => {
+                stats.access_responses.fetch_add(1, Ordering::Relaxed);
+                return Some(r);
+            }
+            Err(_) => {
+                stats.panics.fetch_add(1, Ordering::Relaxed);
+                log::error!("module {}: panic in the upstream response hook ({} {})", rt.ext.info[s.module].0, ctx.method, ctx.uri);
+                return Some(Response::status(500));
+            }
+        }
+    }
+    None
 }
 
 /// Largest request body the hooks of the scope want to see whole (`Hooks::request_body_limit`); None = none does.

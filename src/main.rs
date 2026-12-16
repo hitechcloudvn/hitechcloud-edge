@@ -18,7 +18,9 @@ mod firewall;
 mod geoip;
 mod h3;
 mod httpc;
+mod ja4;
 mod limit;
+mod limit_shared;
 mod log;
 mod metrics;
 mod mods;
@@ -26,6 +28,7 @@ mod ocsp;
 mod otel;
 mod proxy;
 mod proxyproto;
+mod resp;
 mod server;
 mod stream;
 mod subfilter;
@@ -145,8 +148,9 @@ fn serve(args: &[String], rt: engine::Runtime, tree: Vec<conf::parse::Directive>
             o.h2c_upgrade = h2c_upgrade;
             app.server_options = Some(o);
         }
-        if l.proxy_protocol {
-            svc.endpoints().set_pre_tls_callback(Arc::new(proxyproto::ProxyProtocol));
+        // PROXY protocol header and/or the ClientHello read for $ja4 (TLS sockets only)
+        if let Some(cb) = ja4::pre_tls(l.proxy_protocol, l.ssl && !plain_tls && rt.fingerprints.ja4) {
+            svc.endpoints().set_pre_tls_callback(cb);
         }
         let mut so = TcpSocketOptions::default();
         if addr.is_ipv6() {
@@ -480,6 +484,7 @@ impl pingora::services::background::BackgroundService for Startup {
             tokio::spawn(ocsp::run(shutdown.clone()));
         }
         tokio::spawn(events::run(self.rt.sinks.clone(), self.rt.clone(), shutdown.clone()));
+        mods::crowdsec::spawn(shutdown.clone());
         if self.upgrade {
             events::emit(
                 events::Kind::ConfigReloaded,

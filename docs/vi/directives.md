@@ -80,7 +80,13 @@ tương thích (`-t --stats` liệt kê). Directive của các module đã biên
 | `auth_request <uri> \| off;` | http, server, loc | — | Sub-request quyết định truy cập: 2xx cho phép, 401 (kèm `WWW-Authenticate` của nó) và 403 được chuyển tiếp, mọi mã khác 500. Từ 1.5.0. Xem [Xác thực](auth.md#auth_request). |
 | `auth_request_set $<var> <value>;` | http, server, loc | — | Gán biến từ kết quả sub-request (`$upstream_http_*`, `$upstream_status`). Từ 1.5.0. |
 | `forward_auth <url> [copy_headers=…] [cache=…] [cache_key=…] [timeout=…] \| off;` | http, server, loc | — | Dịch vụ xác thực bên ngoài; lần từ chối của nó (chuyển hướng, 401…) được gửi lại client. Module `http.auth.forward`, từ 1.5.0. Xem [Xác thực](auth.md#forward_auth-module-httpauthforward). |
-| `auth_jwt <realm> [token=…] \| off;` và `auth_jwt_key_file`, `auth_jwt_key_url`, `auth_jwt_algorithms`, `auth_jwt_issuer`, `auth_jwt_audience`, `auth_jwt_leeway`, `auth_jwt_claim_set`, `auth_jwt_claim_header` | http, server, loc | — | Kiểm tra JSON Web Token (HS/RS/PS/ES/EdDSA, JWKS có xoay khoá, claim vào biến/header). Module `http.auth.jwt`, từ 1.5.0. Xem [Xác thực](auth.md#jwt-module-httpauthjwt). |
+| `auth_jwt <realm> [token=…] \| off;` và `auth_jwt_key_file`, `auth_jwt_key_url`, `auth_jwt_algorithms`, `auth_jwt_issuer`, `auth_jwt_audience`, `auth_jwt_leeway`, `auth_jwt_claim_set`, `auth_jwt_claim_header`, `auth_jwt_decrypt_key_file`, `auth_jwt_allow_unsigned_jwe` | http, server, loc | — | Kiểm tra JSON Web Token (HS/RS/PS/ES/EdDSA, JWKS có xoay khoá, claim vào biến/header). Module `http.auth.jwt`, từ 1.5.0. Xem [Xác thực](auth.md#jwt-module-httpauthjwt). |
+| `ext_authz grpc://<host>:<port> \| grpcs://<host>[:port] \| http[s]://<host>[:port][/prefix] \| off [timeout=200ms] [failure_mode_allow=on\|off] [with_request_body=<size>] [include_peer_certificate=off] [allowed_upstream_headers=<name>,…];` | http, server, loc | — | Quyền truy cập do dịch vụ phân quyền gRPC tương thích Envoy quyết định (`envoy.service.auth.v3.Authorization/Check`). Module `http.auth.ext_authz`, từ 1.7.0. Xem [Dịch vụ ngoài](external-services.md#ext_authz). |
+| `ext_authz_context <key> <template>;` | http, server, loc | — | Thêm một mục vào `context_extensions` của `CheckRequest` (dùng được biến; lặp được). Từ 1.7.0. |
+| `ext_proc grpc://<host>:<port> \| grpcs://<host>[:port] \| off [timeout=200ms] [failure_mode_allow=on\|off] [request_header_mode=send\|skip] [response_header_mode=send\|skip] [request_body_mode=none\|buffered] [response_body_mode=none] [max_body=1m];` | http, server, loc | — | Request và response được thay đổi bởi bộ xử lý ngoài gRPC tương thích Envoy (`envoy.service.ext_proc.v3.ExternalProcessor/Process`). Module `http.ext_proc`, từ 1.7.0. Xem [Dịch vụ ngoài](external-services.md#ext_proc). |
+| `oidc_provider <name> issuer=<url> client_id=<id> client_secret_file=<file> […];` | http | — | Một nhà cung cấp OpenID Connect (discovery, code flow + PKCE). Module `http.auth.oidc`, từ 1.7.0. Xem [Xác thực](auth.md#openid-connect-module-httpauthoidc). |
+| `oidc_cookie_key_file <file>;` | http | ngẫu nhiên theo tiến trình (cảnh báo) | Khoá 32 byte của cookie phiên được mã hoá. Từ 1.7.0. |
+| `auth_oidc <provider> \| off;` và `auth_oidc_claim_header <Header> <claim>;`, `auth_oidc_require <claim> <value>…;` | http, server, loc | — | Yêu cầu phiên OpenID Connect (trình duyệt được chuyển tới nhà cung cấp, client khác nhận 401); claim vào header request; giá trị claim bắt buộc (403). Từ 1.7.0. |
 
 ## IP thật của client
 
@@ -269,7 +275,7 @@ Xem [Giới hạn tốc độ](rate-limiting.md).
 
 | Directive | Ngữ cảnh | Mặc định | Mô tả |
 |---|---|---|---|
-| `limit_req_zone <key> zone=<name>:<size> rate=<n>r/s \| <n>r/m [sync];` | http | — | Vùng giới hạn tốc độ request (`sync` được chấp nhận, không có tác dụng). |
+| `limit_req_zone <key> zone=<name>:<size> rate=<n>r/s \| <n>r/m [backend=redis://[user@]host[:port][/db]] [backend_password_file=<file>] [backend_timeout=<time>] [backend_prefix=<string>] [sync];` | http | — | Vùng giới hạn tốc độ request. `backend=` giữ trạng thái trong Valkey/Redis, dùng chung cho mọi edge (dự phòng bằng trạng thái cục bộ khi backend không trả lời); `sync` được chấp nhận, không có tác dụng (cảnh báo). Backend từ 1.7.0. Xem [Giới hạn tốc độ](rate-limiting.md#chia-sẻ-một-vùng-giữa-các-tiến-trình-và-máy-backend). |
 | `limit_req zone=<name> [burst=<n>] [nodelay \| delay=<n>];` | http, server, loc, if | — | Áp dụng giới hạn request. |
 | `limit_req_status <code>;` | http, server, loc | `503` | Mã trạng thái cho request bị từ chối. |
 | `limit_req_dry_run on \| off;` | http, server, loc | `off` | Chỉ đếm và ghi log. |
@@ -290,6 +296,12 @@ Xem [WAF và luật tường lửa](waf.md).
 | `modsecurity_rules_file <file>;` | http, server, loc | — | Nạp một file luật (ví dụ phần thiết lập OWASP CRS). |
 | `modsecurity_rules '<rules>';` | http, server, loc | — | Luật viết trực tiếp. |
 | `modsecurity_rules_remote` | — | — | Bị từ chối (không hỗ trợ). |
+| `crowdsec_lapi <url> api_key_file=<file> [interval=10s] [timeout=5s] [failure_mode=open\|closed] [max_stale=<time>];` | http | — | CrowdSec Local API có luồng quyết định được kéo về. Module `http.security.crowdsec`, từ 1.7.0. Xem [Chống bot](bot-protection.md). |
+| `crowdsec on \| off;` | http, server, loc | `off` | Kiểm tra địa chỉ client theo các quyết định CrowdSec. Từ 1.7.0. |
+| `crowdsec_status <code>;` | http, server, loc | `403` | Mã trạng thái gửi cho client bị cấm. Từ 1.7.0. |
+| `bot_challenge off \| js \| pow [difficulty=<bits>];` | http, server, loc, if | `off` | Thử thách JavaScript / proof-of-work với cookie thông hành được ký. Module `http.security.challenge`, từ 1.7.0. Xem [Chống bot](bot-protection.md). |
+| `bot_challenge_status`, `bot_challenge_ttl`, `bot_challenge_secret_file` (http), `bot_challenge_exempt`, `bot_challenge_verified_ranges` | http, server, loc | `403`, `1h`, —, —, — | Mã trạng thái của thử thách, thời hạn cookie, khoá HMAC, miễn trừ, dải IP crawler đã xác minh. Từ 1.7.0. |
+| `ja4 on \| off;` | http | `off` | Đọc TLS ClientHello cho trường firewall `tls.ja4` kể cả khi cấu hình không dùng `$ja4` / `$ja4_r`. Từ 1.7.0. Xem [Dấu vân tay client](fingerprints.md). |
 
 ## Log
 

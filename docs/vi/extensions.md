@@ -117,6 +117,13 @@ Module ví dụ minh hoạ cả hai (`hello_stream_set`, `hello_stream_reject`).
 `edge-api` 0.1.3 (1.5.1) thêm các hook body, đều có cài đặt mặc định: `Hooks::request_body_limit`,
 `Hooks::on_request_body`, `Hooks::response_body` và trait `BodyFilter` (`limit`, `on_body`, `on_overflow`).
 
+`edge-api` 0.1.4 (1.7.0) thêm một hook bất đồng bộ trên response của upstream, có cài đặt mặc định:
+`Hooks::upstream_response_hook` (true = chạy hook ở phạm vi này; location khi đó proxy qua đường đệm) và
+`Hooks::on_upstream_response(x, resp)`, được gọi với header response của upstream của `proxy_pass` / `grpc_pass`
+trước khi edge tự xử lý header. Hook có thể chờ (gọi ra ngoài), sửa các trường header, hoặc tự trả lời
+(`Flow::Respond` bỏ response của upstream). Module `ext_proc` ([Dịch vụ ngoài](external-services.md)) dựng trên hook
+này.
+
 **Lỗi được khoanh vùng.** Panic trong hook bị bắt lại: request nhận 500 (`on_access`) hoặc giữ các header đã đặt
 đến lúc đó (`on_response_headers`), log lỗi ghi tên module, và `hitechcloud_edge_module_panics_total` đếm lại. Tiến
 trình và các request khác không bị ảnh hưởng. Hook không được chặn (block); việc chặn phải đưa vào

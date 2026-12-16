@@ -6,6 +6,9 @@
 //! passes. An empty key is not limited (classic: trusted clients map to ""). Checked once per main request.
 //!
 //! limit_conn: concurrent requests per key, released when the request finishes (guard dropped).
+//!
+//! A limit_req zone with `backend=redis://…` keeps its state in Valkey/Redis instead ([`crate::limit_shared`]),
+//! with this process's state as the fallback when the backend does not answer. limit_conn is always local.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +40,8 @@ pub struct ReqZone {
     pub passed: AtomicU64,
     pub rejected: AtomicU64,
     pub delayed: AtomicU64,
+    /// State shared through Valkey/Redis (`backend=`); None = this process only.
+    pub shared: Option<crate::limit_shared::Shared>,
 }
 
 pub struct ConnZone {
@@ -85,13 +90,18 @@ fn now_ms() -> u64 {
 impl Zones {
     pub fn build(http: &[Directive]) -> Result<Zones, String> {
         let mut z = Zones::default();
+        let mut backends = Vec::new();
         for d in http {
             match d.name.as_str() {
                 "limit_req_zone" => {
                     let key = d.arg(0).ok_or("limit_req_zone needs a key")?;
                     let mut zone = None;
                     let mut rate = None;
+                    let mut backend = crate::limit_shared::Params::default();
                     for a in &d.args[1..] {
+                        if backend.take(a, &d.at())? {
+                            continue;
+                        }
                         if a.starts_with("zone=") {
                             zone = Some(zone_arg(a)?);
                         } else if let Some(r) = a.strip_prefix("rate=") {
@@ -102,11 +112,14 @@ impl Zones {
                                 .ok_or_else(|| format!("invalid rate \"{r}\""))?;
                             let n: u64 = n.parse().map_err(|_| format!("invalid rate \"{r}\""))?;
                             rate = Some(n * 1000 / per);
-                        } else if a != "sync" {
+                        } else if a == "sync" {
+                            log::warn!("\"sync\" of \"limit_req_zone\" has no effect (use backend=redis://… to share a zone) in {}", d.at());
+                        } else {
                             return Err(format!("invalid parameter \"{a}\" in {}", d.at()));
                         }
                     }
                     let (name, bytes) = zone.ok_or("limit_req_zone needs zone=")?;
+                    let shared = backend.build(&name, &d.at(), &mut backends)?;
                     let rate = rate.ok_or("limit_req_zone needs rate=")?.max(1);
                     let max_entries = (bytes / BYTES_PER_ENTRY).max(SHARDS as u64) as usize;
                     z.req.insert(
@@ -120,6 +133,7 @@ impl Zones {
                             passed: 0.into(),
                             rejected: 0.into(),
                             delayed: 0.into(),
+                            shared,
                         }),
                     );
                 }
@@ -184,8 +198,9 @@ fn status_of(ctx: &Ctx, scope: &Scope, name: &str) -> u16 {
     scope.first(ctx, name).and_then(|d| d.arg(0)).and_then(|v| v.parse().ok()).unwrap_or(503)
 }
 
-/// Preaccess phase (limit_conn first, then limit_req, like the classic server's module order).
-pub fn check(ctx: &mut Ctx, scope: &Scope) -> Verdict {
+/// Preaccess phase (limit_conn first, then limit_req, like the classic server's module order). Local limit_req
+/// zones are checked before shared ones; a request is committed to the local zones only when every limit passes.
+pub async fn check(ctx: &mut Ctx, scope: &Scope) -> Verdict {
     let rt = ctx.rt.clone();
     let zones = &rt.limits;
     let dry_req = scope.first(ctx, "limit_req_dry_run").and_then(|d| d.arg(0)) == Some("on");
@@ -245,47 +260,84 @@ pub fn check(ctx: &mut Ctx, scope: &Scope) -> Verdict {
             limits.push(ReqLimit { zone, burst: burst * 1000, nodelay_upto });
         }
     }
+    let mut keyed: Vec<(&ReqLimit, String)> = Vec::with_capacity(limits.len());
+    for l in &limits {
+        let key = l.zone.key.eval(ctx);
+        if !key.is_empty() {
+            keyed.push((l, key));
+        }
+    }
     let now = now_ms();
     let mut pending: Vec<(Arc<ReqZone>, String, Bucket)> = Vec::new();
     let mut delay_ms = 0u64;
-    for l in &limits {
-        let key = l.zone.key.eval(ctx);
-        if key.is_empty() {
-            continue;
-        }
-        let m = l.zone.shards[shard_of(&key)].lock().unwrap();
-        let b = m.get(&key).copied();
-        drop(m);
-        let excess = match b {
-            Some(b) => {
-                let ms = now.saturating_sub(b.last);
-                (b.excess as i128 - (l.zone.rate as i128 * ms as i128 / 1000) + 1000).max(0) as u64
+    // zones of this process first: a local rejection spares the backend call
+    for (l, key) in keyed.iter().filter(|(l, _)| l.zone.shared.is_none()) {
+        match local_excess(l, key, now) {
+            Ok(excess) => {
+                delay_ms = delay_ms.max(delay_of(l, excess));
+                pending.push((l.zone.clone(), key.clone(), Bucket { excess, last: now }));
             }
-            None => 0,
-        };
-        if excess > l.burst {
-            l.zone.rejected.fetch_add(1, Ordering::Relaxed);
-            log::warn!(
-                "limiting requests{}, excess: {}.{:03} by zone \"{}\", client: {}, server: {}, request: \"{} {}\"",
-                if dry_req { ", dry run" } else { "" },
-                excess / 1000,
-                excess % 1000,
-                l.zone.name,
-                ctx.remote.ip(),
-                ctx.server.primary_name,
-                ctx.method,
-                ctx.req.request_uri
-            );
-            if dry_req {
-                continue;
+            Err(excess) => {
+                if let Some(v) = reject(ctx, scope, &l.zone, excess, dry_req) {
+                    return v;
+                }
             }
-            return Verdict::Reject(status_of(ctx, scope, "limit_req_status"));
         }
-        if excess > l.nodelay_upto {
-            let over = excess - if l.nodelay_upto == u64::MAX { 0 } else { l.nodelay_upto };
-            delay_ms = delay_ms.max(over * 1000 / l.zone.rate);
+    }
+    // shared zones: one call per backend
+    let mut groups: Vec<Vec<&(&ReqLimit, String)>> = Vec::new();
+    for k in keyed.iter().filter(|(l, _)| l.zone.shared.is_some()) {
+        let b = |k: &(&ReqLimit, String)| k.0.zone.shared.as_ref().map(|s| Arc::as_ptr(&s.backend));
+        match groups.iter_mut().find(|g| b(g[0]) == b(k)) {
+            Some(g) => g.push(k),
+            None => groups.push(vec![k]),
         }
-        pending.push((l.zone.clone(), key, Bucket { excess, last: now }));
+    }
+    for group in groups {
+        let items: Vec<crate::limit_shared::Item> = group
+            .iter()
+            .filter_map(|(l, key)| {
+                Some(crate::limit_shared::Item { shared: l.zone.shared.as_ref()?, zone: &l.zone.name, key, rate: l.zone.rate, burst: l.burst })
+            })
+            .collect();
+        match crate::limit_shared::decide(&items, dry_req).await {
+            Ok(outcomes) => {
+                let mut rejected = None;
+                for ((l, _), o) in group.iter().zip(outcomes) {
+                    match o {
+                        crate::limit_shared::Outcome::Pass(excess) => {
+                            delay_ms = delay_ms.max(delay_of(l, excess));
+                            l.zone.passed.fetch_add(1, Ordering::Relaxed);
+                        }
+                        crate::limit_shared::Outcome::Reject(excess) => {
+                            rejected = rejected.or(reject(ctx, scope, &l.zone, excess, dry_req));
+                        }
+                    }
+                }
+                if let Some(v) = rejected {
+                    return v;
+                }
+            }
+            // fail to local: the backend did not answer
+            Err(()) => {
+                for (l, key) in group {
+                    if let Some(s) = &l.zone.shared {
+                        s.fallbacks.fetch_add(1, Ordering::Relaxed);
+                    }
+                    match local_excess(l, key, now) {
+                        Ok(excess) => {
+                            delay_ms = delay_ms.max(delay_of(l, excess));
+                            pending.push((l.zone.clone(), key.clone(), Bucket { excess, last: now }));
+                        }
+                        Err(excess) => {
+                            if let Some(v) = reject(ctx, scope, &l.zone, excess, dry_req) {
+                                return v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     for (z, key, b) in pending {
         let mut m = z.shards[shard_of(&key)].lock().unwrap();
@@ -297,13 +349,59 @@ pub fn check(ctx: &mut Ctx, scope: &Scope) -> Verdict {
         m.insert(key, b);
         z.passed.fetch_add(1, Ordering::Relaxed);
     }
+    let guard = (!guard.0.is_empty()).then_some(guard);
     if delay_ms > 0 && !dry_req {
         limits.iter().for_each(|l| {
             l.zone.delayed.fetch_add(1, Ordering::Relaxed);
         });
-        return Verdict::Pass { delay: Duration::from_millis(delay_ms), guard: (!guard.0.is_empty()).then_some(guard) };
+        return Verdict::Pass { delay: Duration::from_millis(delay_ms), guard };
     }
-    Verdict::Pass { delay: Duration::ZERO, guard: (!guard.0.is_empty()).then_some(guard) }
+    Verdict::Pass { delay: Duration::ZERO, guard }
+}
+
+/// Excess of `key` in the local state of the zone if the request were accepted now: Ok (within the burst) or
+/// Err (over it). Nothing is committed.
+fn local_excess(l: &ReqLimit, key: &str, now: u64) -> Result<u64, u64> {
+    let b = l.zone.shards[shard_of(key)].lock().unwrap().get(key).copied();
+    let excess = match b {
+        Some(b) => {
+            let ms = now.saturating_sub(b.last);
+            (b.excess as i128 - (l.zone.rate as i128 * ms as i128 / 1000) + 1000).max(0) as u64
+        }
+        None => 0,
+    };
+    if excess > l.burst {
+        Err(excess)
+    } else {
+        Ok(excess)
+    }
+}
+
+/// Delay (ms) of an accepted request with this excess.
+fn delay_of(l: &ReqLimit, excess: u64) -> u64 {
+    if excess > l.nodelay_upto {
+        let over = excess - if l.nodelay_upto == u64::MAX { 0 } else { l.nodelay_upto };
+        over * 1000 / l.zone.rate
+    } else {
+        0
+    }
+}
+
+/// Counts and logs a rejection; the verdict unless this is a dry run.
+fn reject(ctx: &Ctx, scope: &Scope, zone: &ReqZone, excess: u64, dry: bool) -> Option<Verdict> {
+    zone.rejected.fetch_add(1, Ordering::Relaxed);
+    log::warn!(
+        "limiting requests{}, excess: {}.{:03} by zone \"{}\", client: {}, server: {}, request: \"{} {}\"",
+        if dry { ", dry run" } else { "" },
+        excess / 1000,
+        excess % 1000,
+        zone.name,
+        ctx.remote.ip(),
+        ctx.server.primary_name,
+        ctx.method,
+        ctx.req.request_uri
+    );
+    (!dry).then(|| Verdict::Reject(status_of(ctx, scope, "limit_req_status")))
 }
 
 #[cfg(test)]

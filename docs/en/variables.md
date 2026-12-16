@@ -65,6 +65,7 @@ regex captures (`$1`…`$9`, named groups) are available as well.
 | `$ssl_early_data` | `1` when the request arrived as TLS early data, else empty |
 | `$ssl_client_verify` | `SUCCESS`, `FAILED:…` or `NONE` |
 | `$ssl_client_s_dn` | Subject DN of the client certificate |
+| `$ja4`, `$ja4_r` | JA4 fingerprint of the TLS ClientHello (hashed / raw); empty on cleartext and HTTP/3. Read only when referenced. Since 1.7.0. See [Client fingerprints](fingerprints.md) |
 
 ## Files and FastCGI
 
@@ -99,6 +100,9 @@ regex captures (`$1`…`$9`, named groups) are available as well.
 |---|---|
 | `$edge_accept_encoding` | Best coding the client accepts: `br`, `zstd`, `gzip` or empty (see [Compression](compression.md#micro-cache-and-encodings)) |
 | `$jwt_claim_<name>` | Top-level claim of a validated JWT; `$jwt_header_alg`, `$jwt_header_kid`, `$jwt_header_typ` (see [Authentication](auth.md#jwt-module-httpauthjwt)) |
+| `$oidc_claim_<name>` | Claim of the OpenID Connect session (`auth_oidc`; arrays comma-joined). Since 1.7.0. See [Authentication](auth.md#openid-connect-module-httpauthoidc) |
+| `$crowdsec_decision` | `ban` / `captcha` for a client with a CrowdSec decision, `unavailable` when refused by `failure_mode=closed`, else empty. Since 1.7.0. See [Bot protection](bot-protection.md) |
+| `$bot_challenge`, `$bot_verified` | Outcome of `bot_challenge` (`passed`, `challenged`, `exempt` or empty); `1` for a client in `bot_challenge_verified_ranges`. Since 1.7.0 |
 | `$otel_trace_id`, `$otel_span_id`, `$otel_parent_id`, `$otel_parent_sampled` | Trace of the request; empty when not traced (see [OpenTelemetry](opentelemetry.md)) |
 
 GeoIP variables have the names you declare in the `geoip2` block (for example `$geoip2_data_country_code`).
