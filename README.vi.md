@@ -1,14 +1,18 @@
+<p align="center"><img src="docs/presentation/images/banner-vi.png" alt="hitechcloud-edge: Máy chủ web và reverse proxy viết bằng Rust, có sẵn tường lửa, HTTP/3 và chứng chỉ tự động"></p>
+
 # hitechcloud-edge
 
-> [English](README.md) | **Tiếng Việt**
+[English](README.md) · **Tiếng Việt**
 
-**hitechcloud-edge** là máy chủ web và reverse proxy (proxy ngược) viết bằng Rust trên nền
-[Pingora](https://github.com/cloudflare/pingora). Chương trình đọc cấu hình dạng khối/directive quen thuộc
-(`http { server { location … } }`) và bổ sung những gì một máy chủ biên hiện đại cần: TLS hậu lượng tử, HTTP/3,
-WAF (tường lửa ứng dụng web) ModSecurity v3, micro-cache, giới hạn tốc độ, luật tường lửa và danh sách IP CDN nạp lại
-nóng được, cùng khả năng nâng cấp không gián đoạn.
+hitechcloud-edge đứng trước website và ứng dụng của bạn. Phần mềm phục vụ tệp, chuyển yêu cầu tới máy chủ phía sau, xử lý HTTPS và lọc tấn công. Cấu hình viết theo các khối http, server và location nên quen thuộc với người vận hành máy chủ web. Dự án xây trên Pingora, do HiTechCloud phát triển và đang chạy thật ở cổng 80 và 443. Giấy phép Apache-2.0.
 
-Dự án do HiTechCloud phát triển và đang chạy production trên cổng 80/443.
+**Showcase**: [tính năng, luồng xử lý, thành phần](docs/presentation/SHOWCASE.vi.md) · **Bài giới thiệu**: [PowerPoint](docs/presentation/hitechcloud-edge-vi.pptx), [PDF](docs/presentation/hitechcloud-edge-vi.pdf)
+
+<p align="center"><img src="docs/presentation/images/features-vi.png" alt="Làm được những gì: Proxy; Tường lửa; HTTPS; Bộ đệm, giới hạn; Thêm giao thức; Vận hành"></p>
+
+## Cách hoạt động
+
+<p align="center"><img src="docs/presentation/images/flow-vi.png" alt="Kết nối → Lọc → Xác thực → Trả lời → Ghi lại"></p>
 
 ## Điểm nổi bật
 
@@ -54,7 +58,7 @@ sudo dnf install ./hitechcloud-edge-<version>-1.x86_64.rpm        # RHEL / AlmaL
 Các gói cài binary (`/usr/sbin/hitechcloud-edge`), công cụ hỗ trợ nạp lại, một unit systemd (không được bật
 cũng không được khởi động), file cấu hình mẫu `/etc/hitechcloud-edge/hitechcloud-edge.conf` và file tuỳ chọn
 `/etc/hitechcloud-edge/hitechcloud-edge.env`. Các tarball (musl, macOS, FreeBSD) chứa binary và chính các file đó
-để sao chép thủ công — xem [Cài đặt](docs/vi/installation.md).
+để sao chép thủ công, xem [Cài đặt](docs/vi/installation.md).
 
 ## Chạy
 
@@ -117,3 +121,7 @@ chứa Pingora 0.9.1 và TinyUFO (Apache-2.0), h2 và wirefilter-engine (MIT) k�
 `vendor/PATCHES.md`; bản phát hành Linux liên kết tĩnh ModSecurity v3 (Apache-2.0), PCRE2 (BSD-3-Clause) và YAJL
 (ISC); chương trình XDP trong `xdp/` theo giấy phép kép MIT hoặc GPL-2.0 (section license `Dual MIT/GPL`, tương thích GPL với kernel). Giấy phép của các dependency được kiểm trong
 CI (`cargo deny check licenses`, xem `deny.toml`).
+
+## Tài liệu dự án
+
+[Giấy phép](LICENSE) · [Thông báo pháp lý](NOTICE) · [Chính sách bảo mật](SECURITY.vi.md) · [Đóng góp](CONTRIBUTING.vi.md) · [Quy tắc ứng xử](CODE_OF_CONDUCT.md) · [Hỗ trợ](SUPPORT.md)
