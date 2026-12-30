@@ -1,14 +1,18 @@
+<p align="center"><img src="docs/presentation/images/banner-en.png" alt="hitechcloud-edge: Web server and reverse proxy in Rust with a built-in firewall, HTTP/3 and automatic certificates"></p>
+
 # hitechcloud-edge
 
-> **English** | [Tiếng Việt](README.vi.md)
+**English** · [Tiếng Việt](README.vi.md)
 
-**hitechcloud-edge** is a web server and reverse proxy written in Rust on top of
-[Pingora](https://github.com/cloudflare/pingora). It reads a familiar block/directive configuration
-(`http { server { location … } }`) and adds what a modern edge needs: post-quantum TLS, HTTP/3, a ModSecurity v3
-web application firewall, micro-caching, rate limiting, hot-reloadable firewall rules and CDN address lists, and
-zero-downtime upgrades.
+hitechcloud-edge stands at the front of your websites and applications. It serves files, passes requests to your servers, handles HTTPS and filters attacks. It reads configuration made of http, server and location blocks, so the layout is familiar to people who run web servers. It is built on Pingora, is developed by HiTechCloud and runs in production on ports 80 and 443. The licence is Apache-2.0.
 
-It is developed by HiTechCloud and runs in production on ports 80/443.
+**Showcase**: [features, flow, components](docs/presentation/SHOWCASE.md) · **Overview deck**: [PowerPoint](docs/presentation/hitechcloud-edge-en.pptx), [PDF](docs/presentation/hitechcloud-edge-en.pdf)
+
+<p align="center"><img src="docs/presentation/images/features-en.png" alt="What it does: Proxy; Firewall; HTTPS; Cache and limits; More protocols; Operation"></p>
+
+## How it works
+
+<p align="center"><img src="docs/presentation/images/flow-en.png" alt="Connect → Filter → Identify → Answer → Record"></p>
 
 ## Highlights
 
@@ -54,7 +58,7 @@ sudo dnf install ./hitechcloud-edge-<version>-1.x86_64.rpm        # RHEL / AlmaL
 The packages install the binary (`/usr/sbin/hitechcloud-edge`), the reload helper, a systemd unit (neither
 enabled nor started), a sample configuration `/etc/hitechcloud-edge/hitechcloud-edge.conf` and the options file
 `/etc/hitechcloud-edge/hitechcloud-edge.env`. Tarballs (musl, macOS, FreeBSD) contain the binary and the same
-files to copy by hand — see [Installation](docs/en/installation.md).
+files to copy by hand, see [Installation](docs/en/installation.md).
 
 ## Run
 
@@ -117,3 +121,7 @@ components and their licenses; it must accompany redistributions. Third-party co
 in `vendor/PATCHES.md`; the Linux release binaries link ModSecurity v3 (Apache-2.0), PCRE2 (BSD-3-Clause) and YAJL
 (ISC) statically; the XDP program in `xdp/` is dual-licensed MIT or GPL-2.0 (license section `Dual MIT/GPL`, GPL-compatible for the kernel). Dependency licenses are checked
 in CI (`cargo deny check licenses`, see `deny.toml`).
+
+## Project documents
+
+[License](LICENSE) · [Notices](NOTICE) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Support](SUPPORT.md)

@@ -89,6 +89,8 @@ use (lru/ketama/limits/cache/header-serde), OpenSSL/BoringSSL/s2n.
 - **Dependabot** (this repo): `failure` 0.1 (critical, RUSTSEC-2019-0036/2020-0036, no patched release) pulled in by
   wirefilter-engine 0.6.1 (the last release) → vendored `vendor/wirefilter-engine`, replaced `failure` with
   `thiserror`; `maxminddb` 0.24 → 0.27.3 (low, `Reader::open_mmap`). `7475eac`
+- **cargo-audit** (this repo, 30 Dec 2026): `wasmtime` 51.0.1 → 51.0.2 (RUSTSEC-2026-0691, -0692, -0693; feature `wasm`
+  only) and `maxminddb` 0.27.3 → 0.31.0 (RUSTSEC-2026-0712).
 
 ## Upstream main commits (after 0.9.1) not backported
 

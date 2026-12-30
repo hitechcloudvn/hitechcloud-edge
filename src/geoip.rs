@@ -82,7 +82,7 @@ impl GeoIp {
 mod tests {
     use super::*;
 
-    /// maxminddb 0.27 lookup/decode path, against the database installed on the build host when
+    /// maxminddb 0.31 lookup/decode path, against the database installed on the build host when
     /// there is one (CI runners have none: the test is then a no-op).
     #[test]
     fn country_lookup() {

@@ -88,6 +88,8 @@ dùng preStop + readiness), #764 (đã làm theo hướng khác), #1198 (vendor 
 - **Dependabot** (repo này): `failure` 0.1 (critical, RUSTSEC-2019-0036/2020-0036, không có bản vá) kéo vào bởi
   wirefilter-engine 0.6.1 (bản cuối) → vendored `vendor/wirefilter-engine`, thay `failure` bằng `thiserror`;
   `maxminddb` 0.24 → 0.27.3 (low, `Reader::open_mmap`). `7475eac`
+- **cargo-audit** (repo này, 30/12/2026): `wasmtime` 51.0.1 → 51.0.2 (RUSTSEC-2026-0691, -0692, -0693; chỉ khi bật
+  feature `wasm`) và `maxminddb` 0.27.3 → 0.31.0 (RUSTSEC-2026-0712).
 
 ## Commit trên main upstream (sau 0.9.1) không backport
 
